@@ -71,9 +71,28 @@ pub async fn count(server: &MockServer) -> usize {
 pub async fn flaky_server(
     drops: usize,
 ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    scripted_server(vec![Connection::Drop; drops]).await
+}
+
+/// What a raw server does with one of its connections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connection {
+    /// It closes the connection without an answer.
+    Drop,
+    /// It answers with the head of `200 {"status":"ok"}` and the start of its
+    /// body, then closes the connection: a body that breaks off.
+    Break,
+}
+
+/// A server that does what `script` says with its first connections, one
+/// each, and answers the others `200 {"status":"ok"}`. It returns its URL and
+/// the number of connections it accepted.
+pub async fn scripted_server(
+    script: Vec<Connection>,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -83,22 +102,20 @@ pub async fn flaky_server(
     let counter = accepted.clone();
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
-            if counter.fetch_add(1, Ordering::SeqCst) < drops {
+            let what = script.get(counter.fetch_add(1, Ordering::SeqCst)).copied();
+            if what == Some(Connection::Drop) {
                 drop(socket);
                 continue;
             }
             tokio::spawn(async move {
-                let mut buffer = vec![0u8; 16 * 1024];
-                let mut read = 0;
-                while let Ok(n) = socket.read(&mut buffer[read..]).await {
-                    read += n;
-                    if n == 0 || buffer[..read].windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
+                read_request(&mut socket).await;
                 let body = r#"{"status":"ok"}"#;
+                let sent = match what {
+                    Some(Connection::Break) => &body[..body.len() / 2],
+                    _ => body,
+                };
                 let answer = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sent}",
                     body.len()
                 );
                 let _ = socket.write_all(answer.as_bytes()).await;
@@ -106,4 +123,30 @@ pub async fn flaky_server(
         }
     });
     (format!("http://{addr}"), accepted)
+}
+
+/// Reads a request whole, its body included, so that closing the connection
+/// after the answer does not reset it.
+async fn read_request(socket: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+
+    let mut read = Vec::new();
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        if let Some(end) = read.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&read[..end]).to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(0);
+            if read.len() >= end + 4 + length {
+                return;
+            }
+        }
+        match socket.read(&mut buffer).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => read.extend_from_slice(&buffer[..n]),
+        }
+    }
 }

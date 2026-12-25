@@ -1,5 +1,5 @@
 //! A call is repeated only when repeating it cannot do the work twice, and
-//! only after a network failure, 429 or 503.
+//! only after an attempt that got no complete answer, 429 or 503.
 
 mod common;
 
@@ -462,6 +462,86 @@ async fn a_network_failure_is_repeated_for_a_post_only_with_a_key() {
         .expect_err("not a subscription");
     assert!(matches!(err, Error::Decode { .. }), "{err:?}");
     assert_eq!(accepted.load(Ordering::SeqCst), 2);
+}
+
+/// An answer whose body broke off while it was read is no complete answer:
+/// a call that may be repeated is repeated, as after a network failure.
+#[tokio::test]
+async fn a_get_is_repeated_after_an_answer_whose_body_broke_off() {
+    let (url, accepted) = scripted_server(vec![Connection::Break, Connection::Break]).await;
+    let client = Client::builder()
+        .base_url(url)
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let status = client.health().live().await.expect("the third answer");
+    assert_eq!(status.status, "ok");
+    assert_eq!(accepted.load(Ordering::SeqCst), 3);
+}
+
+/// Through the gateway too: an answer of the function that broke off is no
+/// answer of the function.
+#[tokio::test]
+async fn through_the_gateway_a_get_is_repeated_after_an_answer_whose_body_broke_off() {
+    let (url, accepted) = scripted_server(vec![Connection::Break]).await;
+    let client = Client::builder()
+        .base_url(url.as_str())
+        .gateway_url(url.as_str())
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let answer = client
+        .invocations()
+        .http(Method::GET, "hello", "prod")
+        .await
+        .expect("the second answer");
+    assert_eq!(answer.text(), r#"{"status":"ok"}"#);
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+}
+
+/// A call that must not be sent twice is not, and its error is that of the
+/// body. The last attempt of a call that may be repeated ends the same way.
+#[tokio::test]
+async fn an_answer_whose_body_broke_off_is_repeated_for_a_post_only_with_a_key() {
+    let client_of = |url: String| {
+        Client::builder()
+            .base_url(url)
+            .tenant("acme")
+            .retry(fast_retries())
+            .build()
+            .expect("client")
+    };
+    let (url, accepted) = scripted_server(vec![Connection::Break]).await;
+    let err = client_of(url)
+        .subscriptions()
+        .disable("orders")
+        .await
+        .expect_err("broke off");
+    assert!(matches!(err, Error::Http(_)), "{err:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    let (url, accepted) = scripted_server(vec![Connection::Break]).await;
+    // The answer is no subscription, so it fails to decode: what counts is
+    // that the call was repeated.
+    let err = client_of(url)
+        .subscriptions()
+        .disable("orders")
+        .idempotency_key("disable-orders-1")
+        .await
+        .expect_err("not a subscription");
+    assert!(matches!(err, Error::Decode { .. }), "{err:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+
+    let (url, accepted) = scripted_server(vec![Connection::Break; 3]).await;
+    let err = client_of(url)
+        .health()
+        .live()
+        .await
+        .expect_err("broke off three times");
+    assert!(matches!(err, Error::Http(_)), "{err:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 3);
 }
 
 /// A token source whose first token is refused, and that counts renewals.

@@ -2,7 +2,7 @@ use std::future::IntoFuture;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use futures::stream::{self, BoxStream, Stream, StreamExt};
+use futures::stream::{self, Stream};
 use reqwest::Method;
 use serde::Deserialize;
 
@@ -197,29 +197,25 @@ struct Line {
     next_cursor: Option<String>,
 }
 
-/// The lines of the body of an answer, as they arrive.
+/// The lines of the body of a page, which the client read whole, so that a
+/// page whose body broke off is read again as any call is.
 struct Lines {
-    body: BoxStream<'static, reqwest::Result<Bytes>>,
-    buffer: Vec<u8>,
-    ended: bool,
+    body: Bytes,
 }
 
 impl Lines {
-    async fn next(&mut self) -> Result<Option<Vec<u8>>> {
-        loop {
-            if let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
-                let line = self.buffer.drain(..=end).collect();
-                return Ok(Some(line));
-            }
-            if self.ended {
-                return Ok((!self.buffer.is_empty()).then(|| std::mem::take(&mut self.buffer)));
-            }
-            match self.body.next().await {
-                Some(Ok(chunk)) => self.buffer.extend_from_slice(&chunk),
-                Some(Err(err)) => return Err(Error::Http(err)),
-                None => self.ended = true,
-            }
+    /// The next line, its line break included, or `None` at the end of the
+    /// body.
+    fn next(&mut self) -> Option<Bytes> {
+        if self.body.is_empty() {
+            return None;
         }
+        let end = self
+            .body
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(self.body.len(), |at| at + 1);
+        Some(self.body.split_to(end))
     }
 }
 
@@ -311,14 +307,10 @@ impl LogStream {
                         .await?;
                     self.entries = 0;
                     self.last_offset = None;
-                    self.phase = Phase::Read(Lines {
-                        body: answer.bytes_stream().boxed(),
-                        buffer: Vec::new(),
-                        ended: false,
-                    });
+                    self.phase = Phase::Read(Lines { body: answer.body });
                 }
                 Phase::Read(lines) => {
-                    let Some(raw) = lines.next().await? else {
+                    let Some(raw) = lines.next() else {
                         return Err(Error::Protocol {
                             operation: "getActivationLogs",
                             reason: "the page of the log ended without its trailer".into(),

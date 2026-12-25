@@ -214,8 +214,8 @@ impl Client {
     }
 
     /// Sends a request, with its token and retries, and returns the answer
-    /// whatever its status.
-    pub(crate) async fn send_raw(&self, request: &Request) -> Result<reqwest::Response> {
+    /// whatever its status, its body read whole.
+    pub(crate) async fn send_raw(&self, request: &Request) -> Result<Answer> {
         let shared = &*self.shared;
         let policy = &shared.retry;
         let tokens = if request.authenticated {
@@ -233,78 +233,81 @@ impl Client {
         let mut renewed = false;
         loop {
             let built = self.build(request, token.as_deref())?;
-            match shared.http.execute(built).await {
+            // The body is read within its attempt. An answer whose body broke
+            // off while it was read is no complete answer, any more than no
+            // answer at all, and a call that may be repeated is repeated
+            // after either.
+            let complete = match shared.http.execute(built).await {
+                Ok(response) => Answer::read(response).await,
+                Err(err) if no_answer(&err) => Err(err),
+                Err(err) => return Err(Error::Http(err)),
+            };
+            let answer = match complete {
+                Ok(answer) => answer,
                 Err(err) => {
-                    if repeatable && attempt < policy.max_attempts() && no_answer(&err) {
+                    if repeatable && attempt < policy.max_attempts() {
                         sleep(policy.backoff(attempt)).await;
                         attempt += 1;
                         continue;
                     }
                     return Err(Error::Http(err));
                 }
-                Ok(answer) => {
-                    let status = answer.status();
-                    let unauthorized = status == StatusCode::UNAUTHORIZED;
-                    let unavailable = matches!(
-                        status,
-                        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-                    );
-                    if !unauthorized && !unavailable {
-                        return Ok(answer);
-                    }
-                    // Through the gateway only its own error asks for a new
-                    // token or for another attempt: any other answer is the
-                    // function's, and is returned as it is. The answer to a
-                    // HEAD has no body to tell the two apart, so it is the
-                    // function's.
-                    let answer = if request.gateway {
-                        if !crate::error::may_be_gateway_error(status.as_u16(), answer.headers()) {
-                            return Ok(answer);
-                        }
-                        let (answer, own_error) = buffer(answer).await?;
-                        if !own_error {
-                            return Ok(answer);
-                        }
-                        answer
-                    } else {
-                        answer
-                    };
-                    if unauthorized {
-                        if !renewed {
-                            if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
-                                renewed = true;
-                                if let Some(fresh) = source.renew(rejected).await? {
-                                    token = Some(fresh);
-                                    continue;
-                                }
-                            }
-                        }
-                        return Ok(answer);
-                    }
-                    if repeatable && attempt < policy.max_attempts() {
-                        if let Some(wait) =
-                            policy.wait_after(crate::error::retry_after(answer.headers()), attempt)
-                        {
-                            drop(answer);
-                            sleep(wait).await;
-                            attempt += 1;
+            };
+            let status = answer.status;
+            let unauthorized = status == StatusCode::UNAUTHORIZED;
+            let unavailable = matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            );
+            if !unauthorized && !unavailable {
+                return Ok(answer);
+            }
+            // Through the gateway only its own error asks for a new token or
+            // for another attempt: any other answer is the function's, and is
+            // returned as it is. The answer to a HEAD has no body to tell the
+            // two apart, so it is the function's.
+            if request.gateway
+                && !crate::error::is_gateway_error(status.as_u16(), &answer.headers, &answer.body)
+            {
+                return Ok(answer);
+            }
+            if unauthorized {
+                if !renewed {
+                    if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
+                        renewed = true;
+                        if let Some(fresh) = source.renew(rejected).await? {
+                            token = Some(fresh);
                             continue;
                         }
                     }
-                    return Ok(answer);
+                }
+                return Ok(answer);
+            }
+            if repeatable && attempt < policy.max_attempts() {
+                if let Some(wait) =
+                    policy.wait_after(crate::error::retry_after(&answer.headers), attempt)
+                {
+                    sleep(wait).await;
+                    attempt += 1;
+                    continue;
                 }
             }
+            return Ok(answer);
         }
     }
 
     /// Sends a request and returns an answer in 2xx, or the error of any
     /// other.
-    pub(crate) async fn send(&self, request: &Request) -> Result<reqwest::Response> {
+    pub(crate) async fn send(&self, request: &Request) -> Result<Answer> {
         let answer = self.send_raw(request).await?;
-        if answer.status().is_success() {
+        if answer.status.is_success() {
             Ok(answer)
         } else {
-            Err(Error::from_response(answer).await)
+            Err(Error::from_answer(
+                answer.status.as_u16(),
+                &answer.headers,
+                &answer.body,
+            ))
         }
     }
 
@@ -344,23 +347,31 @@ impl Client {
     }
 }
 
-/// Reads the body of an answer, and returns the answer again with whether
-/// it is the gateway's own error.
-async fn buffer(answer: reqwest::Response) -> Result<(reqwest::Response, bool)> {
-    let status = answer.status();
-    let version = answer.version();
-    let headers = answer.headers().clone();
-    let body = answer.bytes().await?;
-    let own_error = crate::error::is_gateway_error(status.as_u16(), &headers, &body);
-    let mut rebuilt = http::Response::new(body);
-    *rebuilt.status_mut() = status;
-    *rebuilt.version_mut() = version;
-    *rebuilt.headers_mut() = headers;
-    Ok((reqwest::Response::from(rebuilt), own_error))
+/// An answer of the server, its body read whole within its attempt.
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Bytes,
 }
 
-/// Whether a failure of `reqwest` got no answer from the server, so that the
-/// request may be repeated.
+impl Answer {
+    /// Reads the body of `response` whole. A body that breaks off while it is
+    /// read, or that the HTTP client gives up on, is an error: the attempt got
+    /// no complete answer.
+    async fn read(mut response: reqwest::Response) -> reqwest::Result<Answer> {
+        let status = response.status();
+        let headers = std::mem::take(response.headers_mut());
+        let body = response.bytes().await?;
+        Ok(Answer {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+/// Whether a failure of `reqwest` to send a request got no answer from the
+/// server, so that the request may be repeated.
 fn no_answer(err: &reqwest::Error) -> bool {
     !err.is_builder()
         && !err.is_redirect()
@@ -623,9 +634,9 @@ impl<T> Call<T> {
         self
     }
 
-    /// Sends the call and returns its answer, whatever its status: used by the
-    /// streams, which read the body as it comes.
-    pub(crate) async fn response(self) -> Result<reqwest::Response> {
+    /// Sends the call and returns its answer in 2xx, or the error of any
+    /// other: used by the streams of a log, which read the lines of its body.
+    pub(crate) async fn response(self) -> Result<Answer> {
         let request = self.request?;
         self.client.send(&request).await
     }
@@ -639,8 +650,7 @@ impl<T: Send + 'static> IntoFuture for Call<T> {
         Box::pin(async move {
             let request = self.request?;
             let answer = self.client.send(&request).await?;
-            let body = answer.bytes().await?;
-            (self.decode)(request.operation, body)
+            (self.decode)(request.operation, answer.body)
         })
     }
 }

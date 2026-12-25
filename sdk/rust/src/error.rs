@@ -2,7 +2,6 @@
 
 use std::time::{Duration, SystemTime};
 
-use bytes::Bytes;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
 
@@ -18,8 +17,9 @@ const MESSAGE_PREFIX_BYTES: usize = 512;
 /// What went wrong with a call.
 ///
 /// An answer of the server outside 2xx is always [`Error::Api`], whether its
-/// body is the error envelope of the API or not. A call that got no answer at
-/// all is [`Error::Http`].
+/// body is the error envelope of the API or not. A call that got no complete
+/// answer, none at all or one whose body broke off while it was read, is
+/// [`Error::Http`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -53,8 +53,10 @@ pub enum Error {
         violations: Vec<DeterminismViolation>,
     },
 
-    /// The call got no answer: the connection failed, timed out or was cut,
-    /// or the body of the answer could not be read.
+    /// The call got no complete answer: the connection failed, timed out or
+    /// was cut, or the body of the answer, whatever its status, broke off
+    /// while it was read. The last attempt's failure, when the call was
+    /// repeated.
     #[error("the call to Sous failed: {0}")]
     Http(#[from] reqwest::Error),
 
@@ -239,14 +241,6 @@ impl Error {
             violations: Vec::new(),
         }
     }
-
-    /// The error of a [`reqwest::Response`] outside 2xx, whose body is read.
-    pub(crate) async fn from_response(response: reqwest::Response) -> Error {
-        let status = response.status().as_u16();
-        let headers = response.headers().clone();
-        let body = response.bytes().await.unwrap_or_else(|_| Bytes::new());
-        Error::from_answer(status, &headers, &body)
-    }
 }
 
 /// The message of an answer that is not an envelope: the start of its body,
@@ -281,8 +275,8 @@ pub(crate) fn is_gateway_error(status: u16, headers: &HeaderMap, body: &[u8]) ->
 }
 
 /// What the status and the headers of an answer of the gateway say of
-/// [`is_gateway_error`], before its body is read.
-pub(crate) fn may_be_gateway_error(status: u16, headers: &HeaderMap) -> bool {
+/// [`is_gateway_error`], whatever its body.
+fn may_be_gateway_error(status: u16, headers: &HeaderMap) -> bool {
     status >= 400 && !is_marked_as_function(headers) && is_json(headers)
 }
 

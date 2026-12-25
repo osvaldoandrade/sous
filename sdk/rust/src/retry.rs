@@ -22,13 +22,15 @@ use crate::error::{Error, Result};
 /// repeated, and sends no key even when given one: the server does not honour
 /// a key there, so a repeat would rotate twice.
 ///
-/// It is repeated after a network failure that got no answer, and after an
-/// answer 429 or 503, waiting for the answer's `Retry-After` when it has one
-/// and otherwise for an exponential backoff with jitter. Through the gateway
-/// only the gateway's own 429 and 503 count, not the function's; the
-/// answer to a `HEAD` has no body to tell them from the function's, so a
-/// `HEAD` is repeated after a network failure only. A call is never repeated
-/// after 500 or 504: 504 means that the function itself ran out of time.
+/// It is repeated after an attempt that got no complete answer: no answer at
+/// all, or one whose body broke off while it was read, whatever its status.
+/// It is also repeated after an answer 429 or 503, waiting for the answer's
+/// `Retry-After` when it has one and otherwise for an exponential backoff
+/// with jitter. Through the gateway only the gateway's own 429 and 503 count,
+/// not the function's; the answer to a `HEAD` has no body to tell them from
+/// the function's, so a `HEAD` is repeated only after an attempt that got no
+/// answer. A call is never repeated after 500 or 504: 504 means that the
+/// function itself ran out of time.
 ///
 /// A `Retry-After` is a whole number of seconds, written in digits alone, or
 /// an HTTP date; anything else, such as `+3` or `1.5`, counts as absent, and
