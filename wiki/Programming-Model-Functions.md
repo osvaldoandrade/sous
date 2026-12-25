@@ -114,7 +114,7 @@ There is no implicit filesystem, no implicit process spawn, no implicit network.
 
 Every side effect flows through host APIs surfaced as `cs.*`, and every host API checks the running version's manifest before it acts.
 
-`cs-python` is different: it runs the host's CPython as a separate interpreter process, with resource limits and an audit hook that refuses process spawn and sockets. The function has no `cs.*` host APIs. On Linux the interpreter runs in namespaces of its own, which keep it from the host's files, from every other process and from the network; elsewhere, or with `cs_invoker_pool.isolation.python: none`, it runs as the server's user and reads what that user reads. See [Security](Operators-Security#the-runtimes).
+`cs-python` is different: it runs the host's CPython as a separate interpreter process, with resource limits and an audit hook that refuses process spawn and sockets. The function reaches the same host APIs through the module `cs` (see [Host calls: the module cs](Creating-Functions-Python#host-calls-the-module-cs)), whose calls the runner checks against the manifest as it does those of cs-js. On Linux the interpreter runs in namespaces of its own, which keep it from the host's files, from every other process and from the network; elsewhere, or with `cs_invoker_pool.isolation.python: none`, it runs as the server's user and reads what that user reads. See [Security](Operators-Security#the-runtimes).
 
 See [Reference: Schemas](Reference-Schemas) for the full manifest specification and field-by-field semantics.
 
@@ -393,7 +393,7 @@ The CLI runner exercises the same adapter the cluster uses, so a function valida
 
 Cross-runtime determinism is not a free property of the runtimes themselves — it is a property of the host API surface.
 
-The handler is allowed to do anything the runtime permits, but only the host APIs (`cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`) interact with the rest of the system.
+The handler is allowed to do anything the runtime permits, but only the host APIs (`cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`, `cs.invoke`, `cs.env`) interact with the rest of the system.
 
 Two runtimes that implement the same host API surface produce indistinguishable activations for the same input.
 
