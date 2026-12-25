@@ -58,6 +58,7 @@ var statuses = map[cserrors.Code]int{
 	cserrors.CSStorageUnavailable:  http.StatusServiceUnavailable,
 	cserrors.CSCodeQUnavailable:    http.StatusServiceUnavailable,
 	cserrors.CSSecretUnavailable:   http.StatusServiceUnavailable,
+	cserrors.CSCadenceUnavailable:  http.StatusServiceUnavailable,
 
 	cserrors.CSCodeQTimeout:   http.StatusGatewayTimeout,
 	cserrors.CSRuntimeTimeout: http.StatusGatewayTimeout,
