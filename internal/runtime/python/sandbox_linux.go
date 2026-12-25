@@ -75,10 +75,13 @@ type outerIDs struct {
 }
 
 // openPlace makes the place of one interpreter: closed off in namespaces of
-// its own when isolate says so, or the user of the server otherwise.
-func openPlace(isolate bool) (place, error) {
+// its own when isolate says so, or the user of the server otherwise, with a
+// scratch directory that may hold quota bytes besides the files the
+// interpreter starts with. Nothing holds the scratch directory of a sandbox
+// to the quota yet.
+func openPlace(isolate bool, quota int64) (place, error) {
 	if !isolate {
-		return newSharedPlace()
+		return newSharedPlace(quota)
 	}
 	return newSandboxPlace()
 }
@@ -116,6 +119,11 @@ func newSandboxPlace() (*sandboxPlace, error) {
 func (p *sandboxPlace) scratch() string { return p.work }
 func (p *sandboxPlace) workDir() string { return sandboxWork }
 func (p *sandboxPlace) remove()         { _ = os.RemoveAll(p.base) }
+
+// begin has nothing to note, and withinQuota nothing to measure: the scratch
+// directory of a sandbox has no quota yet.
+func (p *sandboxPlace) begin()            {}
+func (p *sandboxPlace) withinQuota() bool { return true }
 
 // run starts cmd in the sandbox and waits for it. c is told once the sandbox
 // runs, as the process that becomes the interpreter.
