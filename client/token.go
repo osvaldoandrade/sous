@@ -77,6 +77,20 @@ type APIKeyOptions struct {
 	RenewBefore time.Duration
 	// UserAgent is put before sous-go/<version> in the User-Agent header.
 	UserAgent string
+	// Now is the clock of the source, which the expiry of its tokens is on:
+	// a caller that compares that expiry with a clock of its own gives it
+	// here. When nil it is time.Now.
+	Now func() time.Time
+}
+
+// AccessToken is an access token and when it expires.
+type AccessToken struct {
+	// Token is the bearer token.
+	Token string
+	// ExpiresAt is when the token expires: the time of the exchange plus the
+	// lifetime the token URL answered, its expires_in. It is a time of the
+	// wall clock, without a monotonic reading, to store or to show.
+	ExpiresAt time.Time
 }
 
 // APIKeySource is a TokenSource that exchanges a Tikti API key of the tenant
@@ -112,8 +126,11 @@ func NewAPIKeySource(key string, opts APIKeyOptions) (*APIKeySource, error) {
 		key:         key,
 		renewBefore: opts.RenewBefore,
 		userAgent:   userAgent(opts.UserAgent),
-		now:         time.Now,
+		now:         opts.Now,
 		lock:        make(chan struct{}, 1),
+	}
+	if s.now == nil {
+		s.now = time.Now
 	}
 	switch {
 	case opts.TokenURL != "":
@@ -137,25 +154,37 @@ func NewAPIKeySource(key string, opts APIKeyOptions) (*APIKeySource, error) {
 // new one when needed. While an exchange fails, a token that has not expired
 // yet is still returned.
 func (s *APIKeySource) Token(ctx context.Context) (string, error) {
+	token, err := s.AccessToken(ctx)
+	return token.Token, err
+}
+
+// AccessToken returns the token that Token returns, with when it expires,
+// for a caller that stores the token or shows how long it lasts.
+func (s *APIKeySource) AccessToken(ctx context.Context) (AccessToken, error) {
 	if err := s.acquire(ctx); err != nil {
-		return "", err
+		return AccessToken{}, err
 	}
 	defer s.release()
 	now := s.now()
 	if s.token != "" && now.Before(s.renewAt) {
-		return s.token, nil
+		return s.current(), nil
 	}
-	token, err := s.exchange(ctx)
-	if err != nil {
+	if _, err := s.exchange(ctx); err != nil {
 		if s.token != "" && now.Before(s.expiresAt) {
 			// Calls go on with the token they have, and the next exchange
 			// waits a while instead of following each of them.
 			s.renewAt = now.Add(min(renewalPause, s.expiresAt.Sub(now)/2))
-			return s.token, nil
+			return s.current(), nil
 		}
-		return "", err
+		return AccessToken{}, err
 	}
-	return token, nil
+	return s.current(), nil
+}
+
+// current is the token the source keeps, with its expiry on the wall clock.
+// The caller holds the lock.
+func (s *APIKeySource) current() AccessToken {
+	return AccessToken{Token: s.token, ExpiresAt: s.expiresAt.Round(0)}
 }
 
 // Refresh returns a token other than refused: the one another call already

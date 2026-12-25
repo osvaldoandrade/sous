@@ -95,9 +95,18 @@ const tokenSource = new ApiKeyTokenSource({
 });
 ```
 
-The token is cached and replaced shortly before it expires: a minute before, or a fifth of its lifetime for a short-lived token. Calls go on with the token while its replacement is fetched, and calls that wait for a token share one exchange. A key that Tikti refuses is a `TokenExchangeError` whose `refused` is true.
+The token is cached and replaced shortly before it expires: a minute before, or a fifth of its lifetime for a short-lived token. Calls go on with the token while its replacement is fetched, and calls that wait for a token share one exchange. A key that Tikti refuses is a `TokenExchangeError` whose `refused` is true. Each request of an exchange may take 15 seconds and follows no redirect, and the source reads 64 KiB of its answer at most: a longer one is an error.
 
-A call answered with 401 asks the source for a new token once, and is sent once more with it. A source of your own implements one method:
+`accessToken()` gives the same token with when it expires, for a program that stores the token or shows how long it lasts:
+
+```ts
+const { token, expiresAt } = await tokenSource.accessToken();
+console.log(`a token until ${expiresAt.toISOString()}`);
+```
+
+`expiresAt` is a `Date`: the `expires_in` of the exchange, counted from its start on the clock of the source, which is `Date.now` unless the `now` option gives another.
+
+A call answered with 401 asks the source for a new token once, and is sent once more with it. A source that gives an empty token sends none: the call carries no `Authorization` header. A source of your own implements one method:
 
 ```ts
 import type { TokenRequest, TokenSource } from "@osvaldoandrade/sous";
@@ -157,7 +166,7 @@ A call is retried only when repeating it cannot do the work twice:
 - a `GET`, `PUT` or `DELETE` of the control plane;
 - a `GET` or `HEAD` through the gateway (`invocations.http`). Its other methods are retried only with a key, since the function behind them may not be idempotent.
 
-It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. It is never retried after 500 or 504. A wait is never longer than `maxBackoffMs`, 30 s by default as in the Go SDK: an answer whose `Retry-After` asks for longer is not waited for, and its `SousApiError` carries the `retryAfter` for the caller to decide on. The call's signal ends a wait at once. Through the gateway, only the gateway's own 429 and 503 count: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark so is any answer outside the error envelope. The function's answer is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
+It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. A `Retry-After` of 0, or of a time that has passed, counts as absent. It is never retried after 500 or 504. A wait is never longer than `maxBackoffMs`, 30 s by default as in the Go SDK: an answer whose `Retry-After` asks for longer is not waited for, and its `SousApiError` carries the `retryAfter` for the caller to decide on. The call's signal ends a wait at once. Through the gateway, only the gateway's own 429 and 503 count: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark an answer is the gateway's only with a status of 400 or more, a JSON content type and the error envelope with a `CS_` code. The function's answer is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
 
 The default policy is 3 attempts in all; `{ maxAttempts: 1 }` turns retries off. The calls that change something take an `idempotencyKey`, which makes them safe to retry:
 
@@ -218,7 +227,7 @@ console.log(response.status, await response.json());
 
 ## Logs
 
-The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, each read held by the server until there is a line, and reads the log to its end: the server stores a log whole once the function returned, and the lines of a function whose log is live (`"logs": "live"`) as they are written.
+The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive; a line of another kind, which a later server may add, is skipped. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, each read held by the server until there is a line, and reads the log to its end: the server stores a log whole once the function returned, and the lines of a function whose log is live (`"logs": "live"`) as they are written.
 
 ```ts
 for await (const entry of sous.logs.follow(activation_id)) {
@@ -242,8 +251,8 @@ await sous.functions.uploadDraft("hello", { archive: tarBytes, format: "tar" });
 
 `deploy` of `@osvaldoandrade/sous/node` publishes the function in a directory, as `cs fn deploy` does:
 1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
-2. It creates the function when it is missing.
-3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
+2. It creates the function when it is missing, and refuses one that exists on another runtime than the manifest's, before it uploads anything.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory, nor be read through a symbolic link that leads out of it. A `path` is a clean relative one, such as `lib/zod.js`: `./lib/zod.js`, a `..` segment and an absolute path are refused before anything is sent, since the server takes no file under such a name.
 4. It publishes the draft, and points the alias at the new version.
 
 The creation and the publish each carry a random Idempotency-Key, so they are retried as the other steps are. The keys last for one `deploy`: calling it again makes new ones.
@@ -258,11 +267,11 @@ const result = await deploy(sous, "./hello", {
 console.log(result.created, result.version.version);
 ```
 
-The name of the function is the `name` of the manifest, or the `name` option. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
+The function is the one the `name` option names, or else the `name` of the manifest, or else the one named as the directory, by the base name of its absolute path. An empty `name` option and a blank `name` of the manifest count as none. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
 
 The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, a `durability` or a `sampling` policy left out takes the manifest's (its `sampling` in camelCase becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`), and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
-`sous.functions.deploy({ files })` does the same with files already read, on any runtime.
+`sous.functions.deploy({ files })` does the same with files already read, on any runtime. It has no directory to take a name from: it needs the `name` option or the `name` of the manifest, and throws a `TypeError` before it sends anything without both.
 
 ## Signing
 

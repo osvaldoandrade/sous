@@ -244,48 +244,52 @@ impl Client {
                 }
                 Ok(answer) => {
                     let status = answer.status();
-                    // What the gateway marked as the function's is its answer.
-                    if request.gateway && crate::error::is_marked_as_function(answer.headers()) {
-                        return Ok(answer);
-                    }
-                    if status == StatusCode::UNAUTHORIZED && !renewed {
-                        if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
-                            renewed = true;
-                            if let Some(fresh) = source.renew(rejected).await? {
-                                token = Some(fresh);
-                                continue;
-                            }
-                        }
-                    }
-                    // The answer to a HEAD through the gateway has no body,
-                    // so its 429 or 503 may be the function's: it is not
-                    // repeated.
-                    let head_through_gateway = request.gateway && request.method == Method::HEAD;
-                    if matches!(
+                    let unauthorized = status == StatusCode::UNAUTHORIZED;
+                    let unavailable = matches!(
                         status,
                         StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-                    ) && repeatable
-                        && !head_through_gateway
-                        && attempt < policy.max_attempts()
-                    {
-                        let Some(wait) =
-                            policy.wait_after(crate::error::retry_after(answer.headers()), attempt)
-                        else {
+                    );
+                    if !unauthorized && !unavailable {
+                        return Ok(answer);
+                    }
+                    // Through the gateway only its own error asks for a new
+                    // token or for another attempt: any other answer is the
+                    // function's, and is returned as it is. The answer to a
+                    // HEAD has no body to tell the two apart, so it is the
+                    // function's.
+                    let answer = if request.gateway {
+                        if !crate::error::may_be_gateway_error(status.as_u16(), answer.headers()) {
                             return Ok(answer);
-                        };
-                        // Through the gateway only its own error counts: any
-                        // other answer is the function's, returned as it is.
-                        if request.gateway {
-                            let (answer, own_error) = buffer(answer).await?;
-                            if !own_error {
-                                return Ok(answer);
-                            }
-                        } else {
-                            drop(answer);
                         }
-                        sleep(wait).await;
-                        attempt += 1;
-                        continue;
+                        let (answer, own_error) = buffer(answer).await?;
+                        if !own_error {
+                            return Ok(answer);
+                        }
+                        answer
+                    } else {
+                        answer
+                    };
+                    if unauthorized {
+                        if !renewed {
+                            if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
+                                renewed = true;
+                                if let Some(fresh) = source.renew(rejected).await? {
+                                    token = Some(fresh);
+                                    continue;
+                                }
+                            }
+                        }
+                        return Ok(answer);
+                    }
+                    if repeatable && attempt < policy.max_attempts() {
+                        if let Some(wait) =
+                            policy.wait_after(crate::error::retry_after(answer.headers()), attempt)
+                        {
+                            drop(answer);
+                            sleep(wait).await;
+                            attempt += 1;
+                            continue;
+                        }
                     }
                     return Ok(answer);
                 }
@@ -313,7 +317,8 @@ impl Client {
         if let Some(accept) = request.accept {
             builder = builder.header(ACCEPT, accept);
         }
-        if let Some(token) = token {
+        // A source with no token to give says so with an empty one.
+        if let Some(token) = token.filter(|token| !token.is_empty()) {
             let mut value = HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| {
                 Error::InvalidArgument("the token holds characters a header cannot".into())
             })?;
@@ -346,7 +351,7 @@ async fn buffer(answer: reqwest::Response) -> Result<(reqwest::Response, bool)> 
     let version = answer.version();
     let headers = answer.headers().clone();
     let body = answer.bytes().await?;
-    let own_error = crate::error::is_gateway_error(&headers, &body);
+    let own_error = crate::error::is_gateway_error(status.as_u16(), &headers, &body);
     let mut rebuilt = http::Response::new(body);
     *rebuilt.status_mut() = status;
     *rebuilt.version_mut() = version;
@@ -739,9 +744,9 @@ impl ClientBuilder {
 
     /// A Tikti API key of the tenant, exchanged where the control plane's
     /// `GET /v1/auth/provider` says: [`ApiKey::from_provider`] with the base
-    /// URL and the HTTP client of this builder. Build an [`ApiKey`] and pass
-    /// it to [`token_source`](ClientBuilder::token_source) to name the token
-    /// URL yourself.
+    /// URL of this builder. Build an [`ApiKey`] and pass it to
+    /// [`token_source`](ClientBuilder::token_source) to name the token URL
+    /// yourself, or to give the exchange an HTTP client of your making.
     pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
         self.tokens = None;
@@ -751,6 +756,12 @@ impl ClientBuilder {
     /// The HTTP client to send the calls with, instead of one of the crate's
     /// own. Its own timeouts, proxies and TLS settings apply. The crate's own
     /// client does not follow redirects, since calls carry a bearer token.
+    ///
+    /// The source of [`api_key`](ClientBuilder::api_key) does not use this
+    /// client: it exchanges the key with a client it holds to no redirects,
+    /// so the proxies, the certificates and the timeouts given here do not
+    /// apply to the exchange. [`ApiKey::with_http_client_builder`] gives
+    /// them to it.
     pub fn http_client(mut self, http: reqwest::Client) -> Self {
         self.http = Some(http);
         self
@@ -785,14 +796,20 @@ impl ClientBuilder {
         let namespace = self
             .namespace
             .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned());
-        let http = match self.http {
-            Some(http) => http,
-            None => default_http_client()?,
+        // The source of an API key shares the client of the crate's own,
+        // which follows no redirects. It makes one of its own instead of
+        // using a client the caller gave, which may follow them with the key.
+        let (http, own) = match self.http {
+            Some(http) => (http, false),
+            None => (default_http_client()?, true),
         };
         let tokens = match (self.tokens, self.api_key) {
             (Some(tokens), _) => Some(tokens),
             (None, Some(key)) => {
-                let source = ApiKey::from_provider(base_url.as_str(), key)?.http_client_or(&http);
+                let mut source = ApiKey::from_provider(base_url.as_str(), key)?;
+                if own {
+                    source = source.sharing_own_client(&http);
+                }
                 Some(Arc::new(source) as Arc<dyn TokenSource>)
             }
             (None, None) => None,

@@ -15,7 +15,7 @@ use sous_client::services::{DeployOptions, DraftUpload};
 use sous_client::signing::SignRequest;
 use sous_client::types::{VersionAuthz, VersionConfig};
 use sous_client::{Bytes, Error};
-use wiremock::matchers::{body_json, header, method, path};
+use wiremock::matchers::{body_json, header, method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const FUNCTIONS: &str = "/v1/tenants/acme/namespaces/default/functions";
@@ -60,7 +60,7 @@ const MANIFEST: &str = r#"{
   "handler": "default",
   "limits": { "timeoutMs": 3000, "memoryMb": 64, "maxConcurrency": 0 },
   "capabilities": { "kv": { "prefixes": [], "ops": [] }, "codeq": { "publishTopics": [] }, "http": { "allowHosts": [], "timeoutMs": 1500 } },
-  "imports": { "greet": { "path": "./lib/greet.js" }, "zod": { "url": "https://mirror.example/zod.js" } }
+  "imports": { "greet": { "path": "lib/greet.js" }, "zod": { "url": "https://mirror.example/zod.js" } }
 }"#;
 
 /// A manifest without imports, which a deploy can sign.
@@ -242,6 +242,437 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
         .await
         .expect("deployed");
     assert!(!deployed.created);
+}
+
+/// A control plane that has every function, of the runtime given, and
+/// answers each step of a deploy of it.
+async fn every_function(server: &MockServer, runtime: &'static str) {
+    Mock::given(method("GET"))
+        .and(path_regex(format!("^{FUNCTIONS}/[^/]+$")))
+        .respond_with(move |request: &Request| {
+            let name = request.url.path().rsplit('/').next().unwrap_or_default();
+            let mut function = function(name);
+            function["runtime"] = json!(runtime);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "function": function, "aliases": [], "latest_version": null
+            }))
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(format!("^{FUNCTIONS}/[^/]+/draft$")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "draft_id": "drf_1", "sha256": "ab", "size_bytes": 9, "expires_at_ms": 5
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(format!("^{FUNCTIONS}/[^/]+/versions$")))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "version": 7, "sha256": "cd", "published_at_ms": 6
+        })))
+        .mount(server)
+        .await;
+}
+
+/// A deploy names the function as its options do, or else as the manifest
+/// does, or else by the base name of the directory.
+#[tokio::test]
+async fn deploy_names_the_function_as_its_options_its_manifest_or_its_directory() {
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    // The function a deploy of a directory named from-directory, with this
+    // manifest, publishes.
+    let deployed = async |manifest: &str, name: Option<&str>, inside: &str| {
+        let parent = TempDir::new(&[
+            ("from-directory/manifest.json", manifest.as_bytes()),
+            ("from-directory/function.js", b"x"),
+            ("from-directory/lib/notes.txt", b"x"),
+        ]);
+        let options = DeployOptions {
+            name: name.map(str::to_owned),
+            ..Default::default()
+        };
+        client
+            .functions()
+            .deploy(parent.path().join("from-directory").join(inside), options)
+            .await
+            .map(|deployed| deployed.function.name)
+    };
+    for (manifest, name, inside, want) in [
+        (
+            r#"{"name":"from-manifest"}"#,
+            Some("from-options"),
+            "",
+            "from-options",
+        ),
+        (r#"{"name":"from-manifest"}"#, None, "", "from-manifest"),
+        ("{}", None, "", "from-directory"),
+        // An empty name in the options is none.
+        (r#"{"name":"from-manifest"}"#, Some(""), "", "from-manifest"),
+        // A blank name in the manifest is none, and so is null.
+        (r#"{"name":"  "}"#, None, "", "from-directory"),
+        (r#"{"name":null}"#, None, "", "from-directory"),
+        // The base name is that of the absolute path.
+        ("{}", None, "lib/..", "from-directory"),
+    ] {
+        let got = deployed(manifest, name, inside).await;
+        assert_eq!(
+            got.as_deref().map_err(ToString::to_string),
+            Ok(want),
+            "{manifest} with the name {name:?} of the options"
+        );
+    }
+    let before = count(&server).await;
+    let err = deployed(r#"{"name":5}"#, None, "")
+        .await
+        .expect_err("a name that is not a string");
+    assert!(matches!(err, Error::Manifest { .. }), "{err:?}");
+    assert_eq!(count(&server).await, before);
+}
+
+/// The server takes a file of a bundle only under a clean relative path, and
+/// reads an import by its path as the manifest writes it. An import whose
+/// path is no such name is refused before anything is sent, in the words the
+/// three SDKs share.
+#[tokio::test]
+async fn deploy_refuses_an_import_that_is_no_clean_relative_path() {
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    for path in [
+        "./lib/x.js",
+        "lib/../lib/x.js",
+        "../secret.js",
+        "/etc/hosts",
+        "lib//x.js",
+        "lib/./x.js",
+        "lib\\x.js",
+        "lib/",
+    ] {
+        let manifest = json!({"name": "hello", "imports": {"util": {"path": path}}}).to_string();
+        let dir = TempDir::new(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("function.js", b"x"),
+            ("lib/x.js", b"x"),
+        ]);
+        let err = client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+            .expect_err("an import that is no clean relative path");
+        let want = format!(
+            "the import \"util\" names {path:?}, which is not a clean relative path inside \
+             the function directory: the server refuses such a file name"
+        );
+        assert!(
+            matches!(&err, Error::Manifest { reason, .. } if *reason == want),
+            "{path}: {err:?}"
+        );
+    }
+    assert_eq!(count(&server).await, 0);
+
+    // A blank path names no file, as on the server.
+    let dir = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","imports":{"zod":{"path":"  ","url":"https://mirror.example/zod.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+    ]);
+    client
+        .functions()
+        .deploy(dir.path(), DeployOptions::default())
+        .await
+        .expect("an import with a blank path");
+}
+
+/// No file of the bundle is read through a symbolic link that leads out of
+/// the directory: the function of a repository from somewhere else would send
+/// a file of this machine as its code.
+#[cfg(unix)]
+#[tokio::test]
+async fn deploy_reads_no_file_through_a_link_out_of_the_directory() {
+    use std::os::unix::fs::symlink;
+
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    let outside = TempDir::new(&[
+        ("secret.js", b"a file of this machine"),
+        ("manifest.json", br#"{"name":"hello"}"#),
+        ("lib/secret.js", b"a file of this machine"),
+    ]);
+    let refused = async |dir: &TempDir, file: &str| {
+        let err = client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+            .expect_err("a link out of the directory");
+        assert!(
+            matches!(&err, Error::Io { path, source }
+                if path.ends_with(file) && source.kind() == std::io::ErrorKind::InvalidInput),
+            "{file}: {err:?}"
+        );
+    };
+
+    let entry = TempDir::new(&[("manifest.json", br#"{"name":"hello"}"#)]);
+    symlink(
+        outside.path().join("secret.js"),
+        entry.path().join("function.js"),
+    )
+    .expect("link");
+    refused(&entry, "function.js").await;
+
+    let manifest = TempDir::new(&[("function.js", b"x")]);
+    symlink(
+        outside.path().join("manifest.json"),
+        manifest.path().join("manifest.json"),
+    )
+    .expect("link");
+    refused(&manifest, "manifest.json").await;
+
+    let on_the_way = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","imports":{"s":{"path":"lib/secret.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+    ]);
+    symlink(outside.path().join("lib"), on_the_way.path().join("lib")).expect("link");
+    refused(&on_the_way, "lib/secret.js").await;
+    assert_eq!(count(&server).await, 0);
+
+    // A link that stays inside is followed, and so is a directory that is
+    // itself a link.
+    let inside = TempDir::new(&[
+        ("manifest.json", br#"{"name":"hello"}"#),
+        ("src/function.js", b"inside"),
+    ]);
+    symlink("src/function.js", inside.path().join("function.js")).expect("link");
+    let via_link = outside.path().join("current");
+    symlink(inside.path(), &via_link).expect("link");
+    for dir in [inside.path(), via_link.as_path()] {
+        client
+            .functions()
+            .deploy(dir, DeployOptions::default())
+            .await
+            .expect("a link inside the directory");
+    }
+    let uploads: Vec<Value> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .map(|r| serde_json::from_slice(&r.body).expect("json"))
+        .collect();
+    assert_eq!(uploads.len(), 2);
+    for upload in uploads {
+        assert_eq!(decoded(&upload["files"], "function.js"), b"inside");
+    }
+}
+
+/// A function that exists runs on the runtime it was created with: a deploy
+/// of a manifest that names another is refused before anything is uploaded.
+#[tokio::test]
+async fn deploy_refuses_a_function_of_another_runtime_than_the_manifests() {
+    let server = MockServer::start().await;
+    every_function(&server, "cs-python").await;
+    let client = client(&server);
+    for manifest in [
+        r#"{"name":"hello"}"#,
+        r#"{"name":"hello","runtime":"cs-js"}"#,
+    ] {
+        let dir = TempDir::new(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("function.js", b"x"),
+        ]);
+        let err = client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+            .expect_err("a function of another runtime");
+        assert!(
+            matches!(&err, Error::Manifest { reason, .. }
+                if reason == "it names the runtime cs-js, and the function hello runs on cs-python"),
+            "{manifest}: {err:?}"
+        );
+    }
+    let sent: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    assert_eq!(sent, [format!("GET {HELLO}"), format!("GET {HELLO}")]);
+
+    // The runtime of the function is deployed.
+    let dir = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","runtime":"cs-python"}"#,
+        ),
+        ("function.py", b"x"),
+    ]);
+    client
+        .functions()
+        .deploy(dir.path(), DeployOptions::default())
+        .await
+        .expect("the same runtime");
+}
+
+/// A control plane where `hello` does not exist, which answers every step of
+/// its deploy. The steps in `unavailable`, each a method and a path, are
+/// answered 503 once before.
+async fn control_plane(server: &MockServer, unavailable: &[(&str, &str)]) {
+    for (verb, to) in unavailable {
+        Mock::given(method(*verb))
+            .and(path(*to))
+            .respond_with(ResponseTemplate::new(503).set_body_json(envelope(
+                "CS_STORAGE_UNAVAILABLE",
+                "CefasDB is out of reach",
+            )))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(server)
+            .await;
+    }
+    let steps = [
+        (
+            "GET",
+            HELLO.to_owned(),
+            ResponseTemplate::new(404)
+                .set_body_json(envelope("CS_NOT_FOUND", "function not found")),
+        ),
+        (
+            "POST",
+            FUNCTIONS.to_owned(),
+            ResponseTemplate::new(201).set_body_json(function("hello")),
+        ),
+        (
+            "PUT",
+            format!("{HELLO}/draft"),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "draft_id": "drf_1", "sha256": "ab", "size_bytes": 99, "expires_at_ms": 5
+            })),
+        ),
+        (
+            "POST",
+            format!("{HELLO}/versions"),
+            ResponseTemplate::new(201).set_body_json(json!({
+                "version": 7, "sha256": "cd", "published_at_ms": 6
+            })),
+        ),
+        (
+            "PUT",
+            format!("{HELLO}/aliases/prod"),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "alias": "prod", "version": 7, "updated_at_ms": 8
+            })),
+        ),
+    ];
+    for (verb, to, answer) in steps {
+        Mock::given(method(verb))
+            .and(path(to))
+            .respond_with(answer)
+            .mount(server)
+            .await;
+    }
+}
+
+/// The `Idempotency-Key` of a request, if it carries one.
+fn idempotency_key(request: &Request) -> Option<String> {
+    let key = request.headers.get("idempotency-key")?;
+    Some(key.to_str().expect("a key in ASCII").to_owned())
+}
+
+fn plain_dir() -> TempDir {
+    TempDir::new(&[
+        ("manifest.json", PLAIN_MANIFEST.as_bytes()),
+        ("function.js", CODE),
+    ])
+}
+
+/// A POST of the control plane is repeated only with a key, so the create
+/// and the publish of a deploy each carry one, made anew for each deploy.
+#[tokio::test]
+async fn deploy_gives_its_create_and_its_publish_keys_of_their_own() {
+    let server = MockServer::start().await;
+    control_plane(&server, &[]).await;
+    let dir = plain_dir();
+    let functions = client(&server).functions();
+    for _ in 0..2 {
+        functions
+            .deploy(dir.path(), DeployOptions::with_alias("prod"))
+            .await
+            .expect("deployed");
+    }
+
+    let mut keys = Vec::new();
+    for request in server.received_requests().await.unwrap_or_default() {
+        let sent = format!("{} {}", request.method, request.url.path());
+        match (request.method.as_str(), idempotency_key(&request)) {
+            ("POST", Some(key)) => {
+                // 32 hexadecimal characters, as the Go and TypeScript SDKs
+                // make them: within the [A-Za-z0-9_-]{8,128} of the server.
+                assert!(
+                    key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                    "{sent} carries the key {key:?}"
+                );
+                keys.push(key);
+            }
+            ("POST", None) => panic!("{sent} carries no Idempotency-Key"),
+            // A GET and a PUT of the control plane are repeated as they are.
+            (_, key) => assert_eq!(key, None, "{sent}"),
+        }
+    }
+    // The create and the publish of each of the two deploys.
+    assert_eq!(keys.len(), 4, "{keys:?}");
+    let distinct: std::collections::HashSet<&String> = keys.iter().collect();
+    assert_eq!(distinct.len(), 4, "{keys:?}");
+}
+
+#[tokio::test]
+async fn deploy_repeats_a_create_and_a_publish_answered_503_under_the_same_key() {
+    let versions = format!("{HELLO}/versions");
+    let cases: [(&str, Vec<(&str, &str)>); 3] = [
+        ("the create", vec![("POST", FUNCTIONS)]),
+        ("the publish", vec![("POST", &versions)]),
+        ("both", vec![("POST", FUNCTIONS), ("POST", &versions)]),
+    ];
+    for (name, unavailable) in cases {
+        let server = MockServer::start().await;
+        control_plane(&server, &unavailable).await;
+        let dir = plain_dir();
+        let deployed = client(&server)
+            .functions()
+            .deploy(dir.path(), DeployOptions::with_alias("prod"))
+            .await
+            .unwrap_or_else(|err| panic!("a 503 on {name} ended the deploy: {err}"));
+        assert!(deployed.created, "{name}");
+        assert_eq!(deployed.version.version, 7, "{name}");
+        assert_eq!(deployed.alias.map(|a| a.version), Some(7), "{name}");
+
+        let requests = server.received_requests().await.unwrap_or_default();
+        // Each step once, and the refused ones once more.
+        assert_eq!(requests.len(), 5 + unavailable.len(), "{name}");
+        for (verb, to) in unavailable {
+            let keys: Vec<Option<String>> = requests
+                .iter()
+                .filter(|r| r.method.as_str() == verb && r.url.path() == to)
+                .map(idempotency_key)
+                .collect();
+            assert_eq!(keys.len(), 2, "{name}: {verb} {to}");
+            assert!(keys[0].is_some(), "{name}: {verb} {to} carries no key");
+            assert_eq!(
+                keys[0], keys[1],
+                "{name}: {verb} {to} is repeated under its key"
+            );
+        }
+    }
 }
 
 #[tokio::test]

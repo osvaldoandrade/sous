@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/osvaldoandrade/sous/api"
@@ -224,13 +225,35 @@ func (t *transport) send(ctx context.Context, c *call, target string, header htt
 // not one.
 func (t *transport) failure(c *call, a *answer) *APIError {
 	if c.web {
-		if a.status < 400 || a.header.Get(api.HeaderAnswerFrom) == api.AnswerFromFunction || !isEnvelope(a.body) {
+		if !gatewaysOwn(a) {
 			return nil
 		}
 	} else if a.status >= 200 && a.status < 300 {
 		return nil
 	}
 	return decodeError(a.status, a.header, a.body, t.now())
+}
+
+// gatewaysOwn reports whether an answer through the gateway is the gateway's
+// own error, and not what a function answered. The gateway marks the answers
+// of functions (api.HeaderAnswerFrom). An answer without the mark, as every
+// answer of a gateway older than it, is the gateway's only with a status of
+// 400 or more, a JSON content type and the error envelope: a function may
+// answer anything else, and its answer is never an error, a reason to renew
+// a token or a reason to send the request again.
+func gatewaysOwn(a *answer) bool {
+	return a.status >= http.StatusBadRequest &&
+		a.header.Get(api.HeaderAnswerFrom) != api.AnswerFromFunction &&
+		isJSON(a.header.Get("Content-Type")) &&
+		isEnvelope(a.body)
+}
+
+// isJSON reports whether a Content-Type names JSON: application/json, or a
+// type that ends in +json, whatever its case and its parameters.
+func isJSON(contentType string) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	return mediaType == contentTypeJSON || strings.HasSuffix(mediaType, "+json")
 }
 
 // readBounded reads r to its end, and fails when it holds more than limit

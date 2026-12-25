@@ -16,6 +16,7 @@ export {
 export {
   ApiKeyTokenSource,
   StaticTokenSource,
+  type AccessToken,
   type ApiKeyTokenSourceOptions,
   type TokenRequest,
   type TokenSource,

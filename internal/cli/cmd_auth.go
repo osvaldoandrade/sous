@@ -147,8 +147,8 @@ func identityView() output.View[identity] {
 // accessToken is what cs auth token prints.
 type accessToken struct {
 	Token string `json:"token"`
-	// ExpiresAt is when the token expires, in Unix seconds, or 0 when it
-	// does not say.
+	// ExpiresAt is when the token expires, in Unix seconds, or 0 when
+	// nothing says.
 	ExpiresAt int64 `json:"expires_at"`
 }
 
@@ -163,11 +163,18 @@ func (c *cli) authTokenCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			token, err := s.tokens.Token(cmd.Context())
+			// What gives the token says when it expires: the profile that
+			// stores it, the exchange of an API key, or the token itself
+			// when it was given as it is.
+			token, err := s.tokens.AccessToken(cmd.Context())
 			if err != nil {
 				return err
 			}
-			return output.One(c.printer, accessToken{Token: token, ExpiresAt: profile.TokenExpiry(token)}, output.View[accessToken]{
+			printed := accessToken{Token: token.Token}
+			if !token.ExpiresAt.IsZero() {
+				printed.ExpiresAt = token.ExpiresAt.Unix()
+			}
+			return output.One(c.printer, printed, output.View[accessToken]{
 				Columns: []column[accessToken]{
 					{Name: "token", Value: func(a accessToken) string { return a.Token }},
 					{Name: "expires", Value: func(a accessToken) string { return output.Millis(a.ExpiresAt * 1000) }},

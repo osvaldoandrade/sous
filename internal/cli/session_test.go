@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -63,6 +64,133 @@ func TestLoginWithAnAPIKeyStoresAVerifiedProfile(t *testing.T) {
 	}
 	if got := h.ok("auth", "token"); got != token+"\n" {
 		t.Fatalf("token %q", got)
+	}
+}
+
+// A login and a renewal with an API key store when the token expires as its
+// exchange says: its expires_in from now. So a token that is not a JWT, or
+// has no exp, is renewed ahead of time too, and an exp that says otherwise
+// does not count.
+func TestTheTokenOfAnAPIKeyExpiresWhenItsExchangeSays(t *testing.T) {
+	claims := func(payload string) string {
+		return "h." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".s"
+	}
+	tests := []struct {
+		name  string
+		token string
+	}{
+		{"a token that is not a JWT", "opaque-token"},
+		{"a JWT without exp", claims(`{"sub":"apikey:1"}`)},
+		{"a JWT whose exp says otherwise", claims(`{"sub":"apikey:1","exp":4102444800}`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			fake := newFakeAPI(t)
+			h := newHarness(t)
+			// The Tikti of the fake answers expires_in 600.
+			fake.tikti(tt.token)
+			fake.whoami(tt.token)
+			keyFile := filepath.Join(t.TempDir(), "key")
+			writeFile(t, keyFile, "tk_good\n")
+			h.ok("auth", "login", "--api-url", fake.srv.URL, "--credential-file", keyFile)
+			store := profile.NewStore(h.config)
+			_, cred, _, err := store.Get(ctx, profile.DefaultName)
+			if want := h.now.Add(10 * time.Minute).Unix(); err != nil || cred.Token != tt.token || cred.TokenExpiresAt != want {
+				t.Fatalf("the login stored %+v (%v), want the token to expire at %d", cred, err, want)
+			}
+
+			// Half a minute before that, the next command renews the token.
+			h.now = h.now.Add(9*time.Minute + 30*time.Second)
+			renewed := "renewed-" + tt.token
+			fake.tikti(renewed)
+			fake.on("GET", nsPath+"/functions", 200, `{"items":[],"next_cursor":""}`)
+			h.ok("fn", "list")
+			if got := fake.only("GET", nsPath+"/functions").bearer(); got != renewed {
+				t.Fatalf("the call carried %q", got)
+			}
+			_, cred, _, err = store.Get(ctx, profile.DefaultName)
+			if want := h.now.Add(10 * time.Minute).Unix(); err != nil || cred.Token != renewed || cred.TokenExpiresAt != want {
+				t.Fatalf("the renewal stored %+v (%v), want the token to expire at %d", cred, err, want)
+			}
+		})
+	}
+}
+
+// cs auth token says when its token expires as what gave the token knows it:
+// the profile that stores it, or the exchange of the key of CS_CREDENTIAL.
+// Only a token given as it is, in CS_TOKEN, has to say so itself.
+func TestAuthTokenSaysWhenTheTokenExpires(t *testing.T) {
+	now := newHarness(t).now // the time of every harness
+	tests := []struct {
+		name string
+		// stored is the credential of the profile, when the test has one.
+		stored *profile.Credential
+		env    map[string]string
+		// exchanged is the token Tikti gives for the key tk_good.
+		exchanged string
+		want      accessToken
+	}{
+		{
+			name:   "the token of a profile, with the expiry stored with it",
+			stored: &profile.Credential{APIKey: "tk_good", Token: "opaque-token", TokenExpiresAt: now.Add(time.Hour).Unix()},
+			want:   accessToken{Token: "opaque-token", ExpiresAt: now.Add(time.Hour).Unix()},
+		},
+		{
+			name:   "the token of a profile, renewed",
+			stored: &profile.Credential{APIKey: "tk_good", Token: "old", TokenExpiresAt: now.Add(30 * time.Second).Unix()},
+			// The Tikti of the fake answers expires_in 600.
+			exchanged: "renewed-token",
+			want:      accessToken{Token: "renewed-token", ExpiresAt: now.Add(10 * time.Minute).Unix()},
+		},
+		{
+			name:   "the token of a profile that does not say when it expires",
+			stored: &profile.Credential{Token: "opaque-token"},
+			want:   accessToken{Token: "opaque-token"},
+		},
+		{
+			name:      "the token of the key of " + EnvCredential,
+			env:       map[string]string{EnvCredential: "tk_good"},
+			exchanged: "opaque-token",
+			want:      accessToken{Token: "opaque-token", ExpiresAt: now.Add(10 * time.Minute).Unix()},
+		},
+		{
+			name: "a JWT in " + EnvToken,
+			env:  map[string]string{EnvToken: jwt("user:1", now.Add(5*time.Minute))},
+			want: accessToken{Token: jwt("user:1", now.Add(5*time.Minute)), ExpiresAt: now.Add(5 * time.Minute).Unix()},
+		},
+		{
+			name: "a token in " + EnvToken + " that is not a JWT",
+			env:  map[string]string{EnvToken: "opaque-token"},
+			want: accessToken{Token: "opaque-token"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := newFakeAPI(t)
+			h := newHarness(t)
+			if tt.exchanged != "" {
+				fake.tikti(tt.exchanged)
+			}
+			if tt.stored != nil {
+				err := profile.NewStore(h.config).Save(context.Background(), profile.DefaultName,
+					profile.Profile{APIURL: fake.srv.URL, Tenant: "acme", TokenURL: fake.srv.URL + "/v1/oauth2/token"}, *tt.stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.env[EnvAPIURL], h.env[EnvTenant] = fake.srv.URL, "acme"
+			for k, v := range tt.env {
+				h.env[k] = v
+			}
+			var got accessToken
+			if out := h.ok("auth", "token", "-o", "json"); json.Unmarshal([]byte(out), &got) != nil || got != tt.want {
+				t.Fatalf("cs auth token printed %s, want %+v", out, tt.want)
+			}
+			if out := h.ok("auth", "token"); out != tt.want.Token+"\n" {
+				t.Fatalf("cs auth token printed %q", out)
+			}
+		})
 	}
 }
 

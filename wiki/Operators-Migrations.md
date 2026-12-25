@@ -12,6 +12,19 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## A deploy takes the name of the manifest before the name of the directory
+
+`cs fn deploy <dir>` and `Functions.Deploy` of the Go SDK named a function after its directory, unless `--name` or `DeployOptions.Name` named it. They now read the `name` of `manifest.json` first: the function is the one that `--name` or the options name, or else the one the manifest names, or else the one named as the directory. The three SDKs follow this one rule (see [Deploy](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md#deploy)). The Rust SDK already did; `deploy` of `@osvaldoandrade/sous/node`, which failed for a manifest without a `name`, now takes the name of the directory too.
+
+`cs fn init` writes the name of the directory into the manifest, so the two agree until a directory is copied or renamed. What changes is the deploy of a directory whose manifest names another function:
+
+- **A copy, or a directory that was renamed, deploys under the name in its manifest.** `cs fn deploy hello2`, where `hello2/manifest.json` still says `"name": "hello"`, used to create the function `hello2`, and now publishes a new version of `hello`. Before the upgrade, compare the `name` of each manifest with the name of its directory. Where they differ, set the `name` of the manifest to the function meant, or deploy with `--name`. The command prints the function it deployed.
+- **A manifest without a `name`, or with a blank one, deploys as before**, under the name of the directory. A `name` that is not a string is refused before anything is sent.
+- **`cs publish <function> [<dir>]` does not change**: it is given the function.
+- **`cs fn init .` names the function after the working directory.** It used to write `"name": "."`, which a deploy did not read. A deploy now refuses that manifest, as it refuses every name that is `.` or `..`: give it the name of its function.
+
+Nothing changes on the server, which does not read the `name` of a manifest.
+
 ## The Helm chart has no Cadence by default
 
 The chart used to start two `cs-cadence-poller` replicas pointed at `cadence-frontend:7833`, so an installation without Cadence ran pollers that could not connect until it set `replicas.cadencePoller` to 0. Now the defaults are `replicas.cadencePoller: 0` and an empty `config.cs_cadence_poller.cadence.addr`. An installation with Cadence that relied on the old defaults sets both in its values before it upgrades, for example `replicas.cadencePoller: 2` and `cadence.addr: cadence-frontend:7833`; without the address, the poller Deployment is left out and the invokers fail heartbeats with `CS_CADENCE_HEARTBEAT_FAILED` (see [Kubernetes](Operators-Deployment-Kubernetes#cs-cadence-poller)).

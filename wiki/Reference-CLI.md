@@ -497,7 +497,7 @@ Create the function of a directory if needed, upload its code and publish it.
 cs fn deploy [<dir>] [flags]
 ```
 
-Deploy the function in a directory, the current one by default: read its manifest.json, create the function when it does not exist, upload a draft of its files (the manifest, the entry file of its runtime and the files its imports name by path), and publish it as a new version, which --alias then points at.
+Deploy the function in a directory, the current one by default: read its manifest.json, create the function when it does not exist, upload a draft of its files (the manifest, the entry file of its runtime and the files its imports name by path), and publish it as a new version, which --alias then points at. The name of the function is the one of --name, or else the name in the manifest, or else the name of the directory.
 
 Examples:
 
@@ -514,7 +514,7 @@ cs fn deploy examples/hello --alias prod --invoke-http-roles cs:function:invoke:
 | `--invoke-schedule-roles <strings>` |  | Roles allowed to invoke from a schedule, comma separated. |
 | `--max-concurrency <int>` |  | Runs of the version at once (default: limits.maxConcurrency of the manifest). |
 | `--memory-mb <int>` |  | Memory in MiB (default: limits.memoryMb of the manifest). |
-| `--name <string>` |  | Name of the function (default: the name of the directory). |
+| `--name <string>` |  | Name of the function (default: the name in the manifest, or else the name of the directory). |
 | `--secret <stringArray>` |  | Secret of the function: NAME, NAME=provider/path or NAME=provider/path#field; repeat for more. |
 | `--sign-key <string>` |  | Sign the publish with this key file, which cs signing-key rotate --out writes. |
 | `--timeout-ms <int>` |  | Timeout in milliseconds (default: limits.timeoutMs of the manifest). |

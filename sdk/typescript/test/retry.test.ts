@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { test } from "node:test";
 import { SousApiError, SousClient, SousNetworkError } from "../src/index.js";
+import { parseRetryAfter } from "../src/errors.js";
 import { backoff, resolveRetryPolicy } from "../src/retry.js";
 import { clientOf, functionRecord, sendError, sendJson, serve, type Received } from "./helpers.js";
 
@@ -156,6 +157,33 @@ test("Retry-After is waited for before the next attempt", async (t) => {
   const started = Date.now();
   await clientOf(server, { retry: { initialBackoffMs: 1, maxBackoffMs: 2000 } }).functions.get("hello");
   assert.ok(Date.now() - started >= 950, `retried after ${Date.now() - started} ms`);
+  assert.equal(server.requests.length, 2);
+});
+
+test("a Retry-After of 0, or of a time that has passed, is as none: the backoff of the policy", async (t) => {
+  const now = Date.parse("2026-12-21T10:00:00Z");
+  const cases: [string | null, number | undefined][] = [
+    ["3", 3000],
+    ["Mon, 21 Dec 2026 10:00:02 GMT", 2000],
+    ["0", undefined],
+    [" 0 ", undefined],
+    ["Mon, 21 Dec 2026 10:00:00 GMT", undefined],
+    ["Mon, 21 Dec 2026 09:59:00 GMT", undefined],
+    ["soon", undefined],
+    ["-1", undefined],
+    [null, undefined],
+  ];
+  for (const [header, want] of cases) {
+    assert.equal(parseRetryAfter(header, now), want, `Retry-After: ${String(header)}`);
+  }
+  // The call is not sent again at once: it waits as it does without the header.
+  const server = await serve(
+    t,
+    inTurn((res) => sendError(res, 503, "CS_STORAGE_UNAVAILABLE", "CefasDB is out of reach", { headers: { "retry-after": "0" } })),
+  );
+  const started = Date.now();
+  await clientOf(server, { retry: { initialBackoffMs: 300, maxBackoffMs: 300 } }).functions.get("hello");
+  assert.ok(Date.now() - started >= 140, `retried after ${Date.now() - started} ms`);
   assert.equal(server.requests.length, 2);
 });
 

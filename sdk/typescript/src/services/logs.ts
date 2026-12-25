@@ -55,14 +55,16 @@ export class LogsService extends Service {
 
   /**
    * Every line of the log there is now, page after page, with its offset
-   * (getActivationLogs as NDJSON). It ends at the end of what is stored, and
-   * does not wait for an activation that runs: `follow` does.
+   * (getActivationLogs as NDJSON). It ends at the end of what is stored, the
+   * trailer that says eof or a page without a line, and does not wait for an
+   * activation that runs: `follow` does. A cursor that does not move ends it
+   * too, so that a server that repeats itself is not read for ever.
    */
   async *list(activationId: string, options: LogReadOptions = {}): AsyncIterable<LogEntry> {
     let cursor = options.cursor === "" ? undefined : options.cursor;
     for (;;) {
       const { trailer, entries } = yield* this.#page(activationId, cursor, options);
-      if (trailer.eof || entries === 0 || trailer.next_cursor === "") {
+      if (trailer.eof || entries === 0 || trailer.next_cursor === "" || trailer.next_cursor === cursor) {
         return;
       }
       cursor = trailer.next_cursor;
@@ -162,8 +164,13 @@ export class LogsService extends Service {
         if (isTrailer(value)) {
           return { trailer: value, entries };
         }
+        if (!isRecord(value)) {
+          throw new SousError(`the log of activation ${activationId} has a line that is not a JSON object: ${line.slice(0, 200)}`);
+        }
+        // v1 only grows: a line of another kind, which a later server may
+        // add, is no line of the log.
         if (!isEntry(value)) {
-          throw new SousError(`the log of activation ${activationId} has a line that is neither an entry nor a trailer: ${line.slice(0, 200)}`);
+          continue;
         }
         entries++;
         yield value;

@@ -22,8 +22,7 @@ func TestEveryPathSegmentIsEscaped(t *testing.T) {
 		{"a/b", "a%2Fb"},
 		{"a?b", "a%3Fb"},
 		{"a#b", "a%23b"},
-		{"..", "%2E%2E"},
-		{".", "%2E"},
+		{"...", "..."},
 		{"x:invoke", "x%3Ainvoke"},
 		{"a b", "a%20b"},
 		{"a%2Fb", "a%252Fb"},
@@ -51,11 +50,30 @@ func TestTheTenantAndTheNamespaceAreEscapedToo(t *testing.T) {
 	}
 }
 
-func TestACallWithAnEmptyNameIsNotSent(t *testing.T) {
+// A name that is empty, "." or ".." is no segment of a path: a URL resolves
+// the dots, escaped or not, so the call would reach another route. It is
+// refused before anything is sent.
+func TestACallWithANameThatIsNoSegmentIsNotSent(t *testing.T) {
 	h := newHarness(t, ok(api.FunctionDetail{}))
 	ctx := context.Background()
-	if _, err := h.c.Functions.Get(ctx, ""); !errors.Is(err, ErrInvalidArgument) {
-		t.Errorf("an empty name: %v", err)
+	for _, name := range []string{"", ".", ".."} {
+		if _, err := h.c.Functions.Get(ctx, name); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("the function %q: %v", name, err)
+		}
+		if _, err := h.c.Aliases.Get(ctx, "fn", name); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("the alias %q: %v", name, err)
+		}
+		if _, err := h.c.Activations.Get(ctx, name); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("the activation %q: %v", name, err)
+		}
+	}
+	for _, dots := range []string{".", ".."} {
+		if _, err := h.c.WithTenant(dots).Functions.Get(ctx, "fn"); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("the tenant %q: %v", dots, err)
+		}
+		if _, err := h.c.WithNamespace(dots).Functions.Get(ctx, "fn"); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("the namespace %q: %v", dots, err)
+		}
 	}
 	if _, err := h.c.WithTenant("").Functions.Get(ctx, "fn"); !errors.Is(err, ErrNoTenant) {
 		t.Errorf("no tenant: %v", err)

@@ -66,6 +66,22 @@ func TestFnInit(t *testing.T) {
 	}
 }
 
+// The function of a directory named "." is named after the directory, as a
+// deploy of it without a name would name it, and not ".".
+func TestFnInitOfTheWorkingDirectoryNamesItAfterTheDirectory(t *testing.T) {
+	h := newHarness(t)
+	dir := filepath.Join(t.TempDir(), "greeter")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	h.ok("fn", "init", ".")
+	manifest, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil || !strings.Contains(string(manifest), `"name": "greeter"`) {
+		t.Fatalf("manifest.json (%v):\n%s", err, manifest)
+	}
+}
+
 func TestFnInitList(t *testing.T) {
 	h := newHarness(t)
 	var entries []templateEntry

@@ -115,6 +115,65 @@ test("http returns an answer marked as the function's as it is, even in the erro
   }
 });
 
+test("without the mark, an answer is the gateway's own only in its envelope: 400 or more, JSON, a CS_ code", async (t) => {
+  const envelope = JSON.stringify({ error: { code: "CS_AUTHN_EXPIRED_TOKEN", message: "expired" } });
+  const cases: { name: string; status: number; contentType?: string; body: string; gateways: boolean }[] = [
+    { name: "the envelope of the gateway", status: 401, contentType: "application/json", body: envelope, gateways: true },
+    { name: "with a charset", status: 401, contentType: "application/json; charset=utf-8", body: envelope, gateways: true },
+    { name: "a JSON type by its suffix, in any case", status: 401, contentType: "Application/Problem+JSON", body: envelope, gateways: true },
+    { name: "the envelope as text", status: 401, contentType: "text/plain; charset=utf-8", body: envelope, gateways: false },
+    { name: "the envelope without a content type", status: 401, body: envelope, gateways: false },
+    { name: "a status below 400", status: 302, contentType: "application/json", body: envelope, gateways: false },
+    {
+      name: "a code that is not of Sous",
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "MINE", message: "my own" } }),
+      gateways: false,
+    },
+    {
+      name: "a body that is no envelope",
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "log in to this app" }),
+      gateways: false,
+    },
+  ];
+  for (const c of cases) {
+    const server = await serve(t, (_req, res) => {
+      res.writeHead(c.status, c.contentType === undefined ? {} : { "content-type": c.contentType });
+      res.end(c.body);
+    });
+    const refused: string[] = [];
+    const tokenSource: TokenSource = {
+      token: async (request) => {
+        if (request?.refused !== undefined) {
+          refused.push(request.refused);
+          return "new";
+        }
+        return "old";
+      },
+    };
+    const outcome = await clientOf(server, { tokenSource })
+      .invocations.http("hello", "prod", { method: "POST", body: "{}" })
+      .catch((e: unknown) => e);
+    if (c.gateways) {
+      // The gateway's own 401 renews the token once, and the request is sent once more.
+      assert.ok(outcome instanceof SousApiError, c.name);
+      assert.equal(outcome.code, "CS_AUTHN_EXPIRED_TOKEN", c.name);
+      assert.equal(server.requests.length, 2, c.name);
+      assert.deepEqual(refused, ["old"], c.name);
+      continue;
+    }
+    // The function's answer is no error, and no reason to renew a token or to send the request again.
+    assert.ok(outcome instanceof Response, `${c.name}: ${String(outcome)}`);
+    assert.equal(outcome.status, c.status, c.name);
+    assert.equal(await outcome.text(), c.body, c.name);
+    assert.equal(server.requests.length, 1, c.name);
+    assert.deepEqual(refused, [], c.name);
+  }
+});
+
 test("the control plane's errors are errors whatever the mark of the gateway says", async (t) => {
   const server = await serve(t, (_req, res) => sendError(res, 404, "CS_NOT_FOUND", "no", { headers: { "x-cs-answer-from": "function" } }));
   await assert.rejects(clientOf(server).functions.get("hello"), { code: "CS_NOT_FOUND" });

@@ -169,18 +169,16 @@ export function parseEnvelope(text: string): ParsedEnvelope | undefined {
 
 /**
  * The wait `Retry-After` asks for, in milliseconds: a number of seconds or
- * an HTTP date.
+ * an HTTP date. A wait of 0, a time that has passed and a header that is
+ * neither are as no header: the call then waits the backoff of its policy.
  */
 export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
   if (value === null) {
     return undefined;
   }
   const trimmed = value.trim();
-  if (/^\d+$/.test(trimmed)) {
-    return Number(trimmed) * 1000;
-  }
-  const date = Date.parse(trimmed);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - now);
+  const wait = /^\d+$/.test(trimmed) ? Number(trimmed) * 1000 : Date.parse(trimmed) - now;
+  return wait > 0 ? wait : undefined;
 }
 
 function startOf(text: string): string {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/osvaldoandrade/sous/client"
 	"github.com/osvaldoandrade/sous/internal/cli/failure"
 )
 
@@ -16,7 +17,7 @@ import (
 const RenewBefore = 60 * time.Second
 
 // Exchange trades an API key for an access token at tokenURL, and says when
-// the token expires: the zero time when it does not say.
+// the token expires.
 type Exchange func(ctx context.Context, tokenURL, apiKey string) (token string, expiresAt time.Time, err error)
 
 // Renewal is how Tokens renews and stores a token.
@@ -49,18 +50,38 @@ func (s *Store) Tokens(name string, p Profile, c Credential, r Renewal) *Tokens 
 // Token returns a token with more than RenewBefore left: the stored one, or
 // a new one for the API key of the profile.
 func (t *Tokens) Token(ctx context.Context) (string, error) {
+	token, err := t.AccessToken(ctx)
+	return token.Token, err
+}
+
+// AccessToken returns the token of Token with when it expires, as the
+// profile stores it: the zero time for a token that does not say.
+func (t *Tokens) AccessToken(ctx context.Context) (client.AccessToken, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.expiring() {
-		return t.cred.Token, nil
+		return t.cred.AccessToken(), nil
 	}
 	if t.cred.APIKey == "" {
 		if t.cred.Token != "" && t.renewal.Now().Before(time.Unix(t.cred.TokenExpiresAt, 0)) {
-			return t.cred.Token, nil
+			return t.cred.AccessToken(), nil
 		}
-		return "", t.expired()
+		return client.AccessToken{}, t.expired()
 	}
-	return t.renew(ctx)
+	if _, err := t.renew(ctx); err != nil {
+		return client.AccessToken{}, err
+	}
+	return t.cred.AccessToken(), nil
+}
+
+// AccessToken returns the token of the credential with when it expires: the
+// zero time when the credential does not say.
+func (c Credential) AccessToken() client.AccessToken {
+	token := client.AccessToken{Token: c.Token}
+	if c.TokenExpiresAt > 0 {
+		token.ExpiresAt = time.Unix(c.TokenExpiresAt, 0)
+	}
+	return token
 }
 
 // Refresh returns a token other than refused, which Sous answered with 401:
@@ -82,13 +103,7 @@ func (t *Tokens) renew(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	t.cred.Token = token
-	t.cred.TokenExpiresAt = 0
-	if !expiresAt.IsZero() {
-		t.cred.TokenExpiresAt = expiresAt.Unix()
-	} else if exp := TokenExpiry(token); exp > 0 {
-		t.cred.TokenExpiresAt = exp
-	}
+	t.cred.Token, t.cred.TokenExpiresAt = token, expiresAt.Unix()
 	if err := t.store.SaveCredential(ctx, t.name, t.cred); err != nil && t.renewal.Warn != nil {
 		t.renewal.Warn(err)
 	}
@@ -112,8 +127,10 @@ func (t *Tokens) expired() error {
 }
 
 // TokenExpiry reads the exp claim of an access token, in Unix seconds, or
-// returns 0 when the token is not a JWT with one. Nothing is verified here:
-// Sous verifies the tokens it is sent.
+// returns 0 when the token is not a JWT with one. It is for a token given as
+// it is, with --token or CS_TOKEN, whose expiry nothing else knows: the
+// exchange of an API key says when its token expires. Nothing is verified
+// here: Sous verifies the tokens it is sent.
 func TokenExpiry(token string) int64 {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {

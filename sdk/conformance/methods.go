@@ -114,7 +114,7 @@ var Methods = map[string]Method{
 	"functions.get":         {Args: []string{"function"}, Result: one("FunctionDetail")},
 	"functions.delete":      {Args: []string{"function"}, Result: resultNone},
 	"functions.uploadDraft": {Args: []string{"function", "body", key}, Body: api.UploadDraftRequest{}, Result: one("DraftUploaded")},
-	"functions.deploy":      {Args: []string{"fixture", "function", "alias?", "config?"}, Body: api.VersionConfig{}, Result: one("VersionPublished")},
+	"functions.deploy":      {Args: []string{"fixture", "function?", "alias?", "config?"}, Body: api.VersionConfig{}, Result: one("VersionPublished")},
 
 	"versions.publish":  {Args: []string{"function", "body", key}, Body: api.PublishVersionRequest{}, Result: one("VersionPublished")},
 	"versions.list":     {Args: []string{"function", "query?"}, Query: pages, Result: array("Version")},

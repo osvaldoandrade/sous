@@ -19,6 +19,23 @@ test("list walks every page, following the cursors until one is empty", async (t
   );
 });
 
+test("a cursor that does not move ends the list: a server that repeats itself is not read for ever", async (t) => {
+  // Every page names the same next cursor.
+  const server = await serve(t, (_req, res) => sendJson(res, 200, { items: [functionRecord("aaa")], next_cursor: "c1" }));
+  let items = 0;
+  for await (const item of clientOf(server).functions.list()) {
+    assert.equal(item.name, "aaa");
+    if (++items > 5) {
+      break;
+    }
+  }
+  assert.equal(items, 2, "the first page, and the one that names its own cursor");
+  assert.deepEqual(
+    server.requests.map((r) => r.query.toString()),
+    ["", "cursor=c1"],
+  );
+});
+
 test("a loop that stops early asks for no more pages", async (t) => {
   const server = await serve(t, (req, res) => sendJson(res, 200, pages[req.query.get("cursor") ?? ""]));
   for await (const item of clientOf(server).functions.list()) {

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { SousError } from "../src/index.js";
 import { deploy, readApiKeyFile, readFunctionDirectory } from "../src/node/index.js";
-import { clientOf, controlPlane, draftFiles, fns, serve, storedConfig } from "./helpers.js";
+import { clientOf, controlPlane, draftFiles, everyFunction, fns, serve, storedConfig } from "./helpers.js";
 
 // A directory of the test t with the files, removed when it ends.
 async function directory(t: TestContext, files: Record<string, string>): Promise<string> {
@@ -46,6 +46,32 @@ test("deploy reads the function's directory and does what cs fn publish does", a
     draft_id: "drf_1",
     config: storedConfig({ timeout_ms: 3000, memory_mb: 64, max_concurrency: 1 }),
   });
+});
+
+test("deploy names the function as its options do, or else its manifest, or else its directory", async (t) => {
+  const server = await serve(t, everyFunction());
+  const sous = clientOf(server);
+  // The function a deploy of a directory named from-directory, with this manifest, publishes.
+  const deployed = async (manifest: unknown, name?: string, inside = ""): Promise<string> => {
+    const parent = await directory(t, {
+      "from-directory/manifest.json": JSON.stringify(manifest),
+      "from-directory/function.js": "x",
+      "from-directory/lib/notes.txt": "x",
+    });
+    // Not joined, which would take the ".." of inside away.
+    const result = await deploy(sous, `${join(parent, "from-directory")}${inside}`, { name });
+    return result.function.name;
+  };
+  assert.equal(await deployed({ name: "from-manifest" }, "from-options"), "from-options");
+  assert.equal(await deployed({ name: "from-manifest" }), "from-manifest");
+  assert.equal(await deployed({}), "from-directory");
+  assert.equal(await deployed({ name: "from-manifest" }, ""), "from-manifest", "an empty name in the options is none");
+  assert.equal(await deployed({ name: "  " }), "from-directory", "a blank name in the manifest is none");
+  assert.equal(await deployed({ name: null }), "from-directory");
+  assert.equal(await deployed({}, undefined, "/lib/.."), "from-directory", "the base name is that of the absolute path");
+  const before = server.requests.length;
+  await assert.rejects(deployed({ name: 5 }), (e: unknown) => e instanceof SousError && /name of manifest\.json is not a string/.test(e.message));
+  assert.equal(server.requests.length, before);
 });
 
 test("a Python function is read from function.py and created with it", async (t) => {
@@ -89,12 +115,47 @@ test("the files that imports name by path are read, and none may be outside the 
   const missing = await directory(t, { "manifest.json": JSON.stringify({ imports }), "function.js": "x" });
   await assert.rejects(readFunctionDirectory(missing), /no lib\/zod\.js in/);
 
-  const climbing = await directory(t, { "manifest.json": JSON.stringify({ imports: { up: { path: "../x.js" } } }), "function.js": "x" });
-  await assert.rejects(readFunctionDirectory(climbing), /not a clean path/);
+  // An import must name a file as the control plane takes it: by a clean relative path.
+  for (const path of ["./lib/zod.js", "lib/../lib/zod.js", "../x.js", "/etc/hosts", "lib//zod.js", "lib/./zod.js", "lib\\zod.js", "lib/"]) {
+    const unclean = await directory(t, {
+      "manifest.json": JSON.stringify({ imports: { up: { path } } }),
+      "function.js": "x",
+      "lib/zod.js": "export default 1;",
+    });
+    const message = `the import "up" names ${JSON.stringify(path)}, which is not a clean relative path inside the function directory: the server refuses such a file name`;
+    await assert.rejects(readFunctionDirectory(unclean), (e: unknown) => e instanceof SousError && e.message.endsWith(message), path);
+  }
 
   const outside = await directory(t, { "secret.js": "s" });
   const linked = await directory(t, { "manifest.json": JSON.stringify({ imports: { s: { path: "lib/secret.js" } } }), "function.js": "x" });
   await mkdir(join(linked, "lib"), { recursive: true });
   await symlink(join(outside, "secret.js"), join(linked, "lib", "secret.js"));
   await assert.rejects(readFunctionDirectory(linked), /is outside/);
+});
+
+test("no file of the function is read through a symbolic link that leads out of the directory", async (t) => {
+  const outside = await directory(t, { "secret.js": "a file of this machine", "manifest.json": "{}", "lib/secret.js": "a file of this machine" });
+  const refused = (file: string) => (e: unknown) => e instanceof SousError && e.message.includes(`${file} is outside`);
+
+  const entry = await directory(t, { "manifest.json": "{}" });
+  await symlink(join(outside, "secret.js"), join(entry, "function.js"));
+  await assert.rejects(readFunctionDirectory(entry), refused("function.js"));
+
+  const manifestLink = await directory(t, { "function.js": "x" });
+  await symlink(join(outside, "manifest.json"), join(manifestLink, "manifest.json"));
+  await assert.rejects(readFunctionDirectory(manifestLink), refused("manifest.json"));
+
+  const onTheWay = await directory(t, { "manifest.json": JSON.stringify({ imports: { s: { path: "lib/secret.js" } } }), "function.js": "x" });
+  await symlink(join(outside, "lib"), join(onTheWay, "lib"));
+  await assert.rejects(readFunctionDirectory(onTheWay), refused("lib/secret.js"));
+
+  // A link that stays inside is followed, and so is a directory that is itself a link.
+  const inside = await directory(t, { "manifest.json": "{}", "src/function.js": "inside", "..notes.js": "a name that starts with two dots" });
+  await symlink(join("src", "function.js"), join(inside, "function.js"));
+  const viaLink = join(outside, "current");
+  await symlink(inside, viaLink);
+  for (const dir of [inside, viaLink]) {
+    const source = await readFunctionDirectory(dir);
+    assert.equal(Buffer.from(source.files["function.js"] as Uint8Array).toString(), "inside");
+  }
 });

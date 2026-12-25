@@ -135,9 +135,9 @@ The login takes four steps, and stores the profile only when all of them succeed
 3. It asks the control plane how it reads that token, with `GET /v1/auth/whoami`. The tenant comes from the token; `--tenant` only checks it.
 4. It stores the profile, with its credential in the store the profile uses: `credentials.json`, or the keychain of `--credential-store keychain`.
 
-A token of an API key lasts ten minutes. Before a call, `cs` replaces a token with less than a minute left, and stores the new one for the next command; a call that Sous answers with `401` gets a new token once and is sent again. The developer logs in once per key. The requests that carry the key follow no redirect, and `cs` warns when the key would travel over plain `http` to a host that is not this machine.
+A token of an API key lasts ten minutes. Before a call, `cs` replaces a token with less than a minute left, and stores the new one for the next command; a call that Sous answers with `401` gets a new token once and is sent again. `cs` learns when the token expires from its exchange, the `expires_in` of Tikti's answer, and stores that as `token_expires_at`, so it need not read the token. The developer logs in once per key. The requests that carry the key follow no redirect, and `cs` warns when the key would travel over plain `http` to a host that is not this machine.
 
-`--token`, or `CS_TOKEN`, logs in with an access token issued elsewhere, such as the one `make -s stack-token` prints. Such a profile is not renewed and ends when its token expires.
+`--token`, or `CS_TOKEN`, logs in with an access token issued elsewhere, such as the one `make -s stack-token` prints. Such a profile is not renewed and ends when its token expires: at the `exp` claim of a token that is a JWT with one, or else when the control plane says it does at the login.
 
 ```bash
 cs auth login --token "$(make -s stack-token)"
@@ -236,7 +236,7 @@ The templates are in [`internal/cli/templates/files`](https://github.com/osvaldo
 
 ## Publishing and signing
 
-`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. `cs publish <function> [<dir>]` uploads and publishes a function that exists, and refuses a name that no function has, so that a typo makes no new function. Both are `Functions.Deploy` of the SDK. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
+`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. Its function is the one `--name` names, or else the `name` of the manifest, which `cs fn init` writes, or else the one named as the directory. `cs publish <function> [<dir>]` uploads and publishes a function that exists, and refuses a name that no function has, so that a typo makes no new function. Both are `Functions.Deploy` of the SDK. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
 
 - `--alias` to point an alias at the new version;
 - `--invoke-http-roles`, `--invoke-schedule-roles` and `--invoke-cadence-roles`: who may run the version, by trigger. Without roles nobody may;

@@ -76,7 +76,8 @@ export class InvocationsService extends Service {
    * function that is not there or ran out of time, is a SousApiError. The
    * gateway marks the answers of functions with X-CS-Answer-From, so a function
    * may answer in the error envelope of Sous; without the mark, as from an
-   * older gateway, an answer in the envelope is the gateway's error.
+   * older gateway, an answer is the gateway's error only with a status of 400
+   * or more, a JSON content type and an envelope whose code starts with CS_.
    */
   async http(name: string, ref: string | number, options: HttpInvokeOptions = {}): Promise<Response> {
     const method = (options.method ?? "GET").toUpperCase();
