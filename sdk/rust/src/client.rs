@@ -743,9 +743,9 @@ impl ClientBuilder {
 
     /// A Tikti API key of the tenant, exchanged where the control plane's
     /// `GET /v1/auth/provider` says: [`ApiKey::from_provider`] with the base
-    /// URL and the HTTP client of this builder. Build an [`ApiKey`] and pass
-    /// it to [`token_source`](ClientBuilder::token_source) to name the token
-    /// URL yourself.
+    /// URL of this builder. Build an [`ApiKey`] and pass it to
+    /// [`token_source`](ClientBuilder::token_source) to name the token URL
+    /// yourself, or to give the exchange an HTTP client of your making.
     pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
         self.tokens = None;
@@ -755,6 +755,12 @@ impl ClientBuilder {
     /// The HTTP client to send the calls with, instead of one of the crate's
     /// own. Its own timeouts, proxies and TLS settings apply. The crate's own
     /// client does not follow redirects, since calls carry a bearer token.
+    ///
+    /// The source of [`api_key`](ClientBuilder::api_key) does not use this
+    /// client: it exchanges the key with a client it holds to no redirects,
+    /// so the proxies, the certificates and the timeouts given here do not
+    /// apply to the exchange. [`ApiKey::with_http_client_builder`] gives
+    /// them to it.
     pub fn http_client(mut self, http: reqwest::Client) -> Self {
         self.http = Some(http);
         self
@@ -789,14 +795,20 @@ impl ClientBuilder {
         let namespace = self
             .namespace
             .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned());
-        let http = match self.http {
-            Some(http) => http,
-            None => default_http_client()?,
+        // The source of an API key shares the client of the crate's own,
+        // which follows no redirects. It makes one of its own instead of
+        // using a client the caller gave, which may follow them with the key.
+        let (http, own) = match self.http {
+            Some(http) => (http, false),
+            None => (default_http_client()?, true),
         };
         let tokens = match (self.tokens, self.api_key) {
             (Some(tokens), _) => Some(tokens),
             (None, Some(key)) => {
-                let source = ApiKey::from_provider(base_url.as_str(), key)?.http_client_or(&http);
+                let mut source = ApiKey::from_provider(base_url.as_str(), key)?;
+                if own {
+                    source = source.sharing_own_client(&http);
+                }
                 Some(Arc::new(source) as Arc<dyn TokenSource>)
             }
             (None, None) => None,

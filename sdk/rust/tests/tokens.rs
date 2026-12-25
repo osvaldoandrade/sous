@@ -371,6 +371,94 @@ async fn a_control_plane_that_does_not_name_a_token_url_is_reported() {
     );
 }
 
+/// A token URL at `tikti` that redirects the exchange to `thief`, which
+/// would give a token to whoever came.
+async fn redirecting_token_url(tikti: &MockServer, thief: &MockServer) {
+    Mock::given(wiremock::matchers::any())
+        .respond_with(token("tok-stolen", 3600))
+        .mount(thief)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth2/token"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/v1/oauth2/token", thief.uri())),
+        )
+        .mount(tikti)
+        .await;
+}
+
+/// The status of Tikti's answer that ended an exchange.
+fn unavailable_status(err: &Error) -> Option<u16> {
+    let Error::Token(inner) = err else {
+        return None;
+    };
+    match inner.downcast_ref::<ApiKeyError>() {
+        Some(ApiKeyError::Unavailable { status }) => Some(*status),
+        _ => None,
+    }
+}
+
+/// The key goes to the token URL and nowhere else: the source follows no
+/// redirect, also when the caller gave the client of the SDK an HTTP client
+/// that follows them, as one of reqwest does unless told otherwise.
+#[tokio::test]
+async fn the_key_follows_no_redirect_whatever_client_the_caller_gave() {
+    let (control, tikti, thief) = (
+        MockServer::start().await,
+        MockServer::start().await,
+        MockServer::start().await,
+    );
+    redirecting_token_url(&tikti, &thief).await;
+    Mock::given(method("GET"))
+        .and(path("/v1/auth/provider"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "provider": "tikti",
+            "issuer": tikti.uri(),
+            "token_url": format!("{}/v1/oauth2/token", tikti.uri()),
+            "audience": "sous"
+        })))
+        .mount(&control)
+        .await;
+
+    let client = Client::builder()
+        .base_url(control.uri())
+        .tenant("acme")
+        .http_client(sous_client::reqwest::Client::new())
+        .api_key("sk")
+        .build()
+        .expect("client");
+    let err = client
+        .auth()
+        .whoami()
+        .await
+        .expect_err("a redirect gave a token");
+    assert_eq!(unavailable_status(&err), Some(307), "{err:?}");
+    assert_eq!(count(&thief).await, 0, "the key followed the redirect");
+}
+
+/// A builder gives the source the settings of an HTTP client of the caller's
+/// making, and the source turns redirects off in it.
+#[tokio::test]
+async fn the_source_takes_the_builder_of_a_client_and_holds_it_to_no_redirects() {
+    let (tikti, thief) = (MockServer::start().await, MockServer::start().await);
+    redirecting_token_url(&tikti, &thief).await;
+    let builder = || sous_client::reqwest::Client::builder().user_agent("of-the-caller/1");
+    let source = ApiKey::new(&format!("{}/v1/oauth2/token", tikti.uri()), "sk")
+        .expect("source")
+        .with_http_client_builder(builder())
+        .expect("a client");
+    let err = source.token().await.expect_err("a redirect gave a token");
+    assert_eq!(unavailable_status(&err), Some(307), "{err:?}");
+    assert_eq!(count(&thief).await, 0, "the key followed the redirect");
+    // The request was made with the client of the builder.
+    let requests = tikti.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        requests[0].headers.get("user-agent").map(|v| v.as_bytes()),
+        Some(&b"of-the-caller/1"[..])
+    );
+}
+
 #[test]
 fn sources_do_not_print_their_secrets() {
     let key = ApiKey::new("https://tikti.example/v1/oauth2/token", "sk_secret").expect("source");

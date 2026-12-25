@@ -206,11 +206,16 @@ impl fmt::Debug for AccessToken {
 /// expires.
 ///
 /// The token URL is given, or read from `GET /v1/auth/provider` of the control
-/// plane on first use. Requests to it do not follow redirects, since they
-/// carry the key.
+/// plane on first use. The source makes its requests with an HTTP client it
+/// holds to no redirects, since they carry the key: one of the crate's own, or
+/// the one of [`with_http_client_builder`](ApiKey::with_http_client_builder).
+/// It never uses a client that the caller built, which it cannot hold to
+/// that.
 pub struct ApiKey {
     key: String,
     endpoint: Endpoint,
+    /// The client of the requests, which follows no redirects: none until the
+    /// source is given one or makes one of the crate's own.
     http: Option<reqwest::Client>,
     renew_before: Duration,
     /// [`EXCHANGE_TIMEOUT`], which tests shorten.
@@ -258,11 +263,33 @@ impl ApiKey {
         }
     }
 
-    /// Exchanges the key with this HTTP client instead of one of the crate's
-    /// own. A client that follows redirects may send the key elsewhere.
-    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
+    /// Makes the requests of the source with the client of `builder` instead
+    /// of one of the crate's own, so that its proxies, its certificates and
+    /// its timeouts apply to them. The source turns redirects off in it,
+    /// whatever the builder says: a request that carries the key follows
+    /// none.
+    ///
+    /// It takes a builder and not a client, since a client that is built
+    /// cannot be held to that.
+    ///
+    /// ```no_run
+    /// # fn run(ca: sous_client::reqwest::Certificate) -> sous_client::Result<()> {
+    /// use sous_client::ApiKey;
+    /// use sous_client::reqwest::Client;
+    ///
+    /// let key = ApiKey::new("https://tikti.internal/v1/oauth2/token", "sk_live")?
+    ///     .with_http_client_builder(Client::builder().add_root_certificate(ca))?;
+    /// # let _ = key;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_http_client_builder(mut self, builder: reqwest::ClientBuilder) -> Result<Self> {
+        let http = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(Error::Http)?;
         self.http = Some(http);
-        self
+        Ok(self)
     }
 
     /// How long before its expiry a token is renewed: 60 s by default, and
@@ -272,7 +299,10 @@ impl ApiKey {
         self
     }
 
-    pub(crate) fn http_client_or(mut self, http: &reqwest::Client) -> Self {
+    /// Makes the requests of the source with `http`, the client of the
+    /// crate's own that a [`Client`](crate::Client) sends its calls with,
+    /// unless the source has one already.
+    pub(crate) fn sharing_own_client(mut self, http: &reqwest::Client) -> Self {
         if self.http.is_none() {
             self.http = Some(http.clone());
         }
