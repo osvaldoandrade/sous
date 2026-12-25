@@ -231,6 +231,8 @@ while let Some(entry) = lines.try_next().await? {
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory.
 4. It publishes the draft and points the alias of the options at the new version with `setAlias`.
 
+The create and the publish each carry a random `Idempotency-Key`, so they are repeated as the other steps are. The keys last for one `deploy`: calling it again makes new ones.
+
 The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with what the server would fill in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency`, a `durability` or a `sampling` policy left at `None` takes the manifest's, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out. `Deployment::config` is what was sent.
 
 ```rust,no_run
@@ -273,6 +275,7 @@ Module `signing` holds what a signer of one's own needs: `canonical_config` (RFC
 ## Choices of this crate
 
 - `tokio` is a dependency with the `time` feature only, which `reqwest` already enables: the client sleeps between retries and while it follows a log. Nothing else of Tokio is used.
+- `getrandom` gives the random bytes of the Idempotency-Keys of a deploy: those of the operating system, which the TLS of `reqwest` already builds on. A system that gives none ends the deploy with `Error::Random` before it sends anything.
 - `Error::Api` also carries `violations`, the call sites of a publish refused with `CS_WORKFLOW_NON_DETERMINISTIC`. It is `#[non_exhaustive]`, so match it with `..`.
 - A path parameter that is empty, `.` or `..` is refused with `Error::InvalidArgument` before any request: URL parsers resolve such a segment, escaped or not, so it would reach another route. Every other name is escaped as one segment, `/`, `?`, `#` and `%` included.
 - The types of answers are `#[non_exhaustive]` and ignore unknown fields, so a newer server can add fields; an enumeration keeps a value it does not know in `Other`. An `ActivationStatus` it does not know counts as final.

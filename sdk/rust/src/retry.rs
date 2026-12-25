@@ -5,6 +5,8 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::error::{Error, Result};
+
 /// How many times a call is tried, and how long to wait between tries.
 ///
 /// A call is repeated only when repeating it cannot do the work twice:
@@ -111,6 +113,17 @@ impl RetryPolicy {
     }
 }
 
+/// A new random `Idempotency-Key`, for a call the crate makes repeatable on
+/// its own: 32 hexadecimal characters, of 16 bytes the system gives, as the
+/// Go and TypeScript SDKs make them. A key is made once for each operation,
+/// before its first attempt: a new key on each attempt would run the
+/// operation again.
+pub(crate) fn new_idempotency_key() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|err| Error::Random(err.into()))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// A duration drawn between 0 and `max`, from a seed that the standard
 /// library randomises per process, so that clients that failed together do
 /// not come back together.
@@ -148,6 +161,21 @@ mod tests {
             let capped = policy.backoff(10);
             assert!(capped >= Duration::from_millis(175) && capped <= Duration::from_millis(350));
         }
+    }
+
+    #[test]
+    fn an_idempotency_key_is_32_hexadecimal_characters_and_no_two_are_the_same() {
+        let keys: Vec<String> = (0..100)
+            .map(|_| new_idempotency_key().expect("a key"))
+            .collect();
+        for key in &keys {
+            assert!(
+                key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{key:?}"
+            );
+        }
+        let distinct: std::collections::HashSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len());
     }
 
     #[test]

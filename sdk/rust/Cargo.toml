@@ -18,6 +18,9 @@ base64 = "0.22"
 bytes = "1"
 ed25519-dalek = { version = "2", optional = true, default-features = false, features = ["std", "zeroize"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
+# The random bytes of the system, for the Idempotency-Keys of a deploy. The
+# TLS of reqwest builds on this crate too, so it adds none to a build.
+getrandom = { version = "0.2", features = ["std"] }
 http = "1"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }

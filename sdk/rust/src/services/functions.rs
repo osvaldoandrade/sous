@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use super::paginate;
 use crate::client::{Call, Client};
 use crate::error::{Error, Result};
+use crate::retry::new_idempotency_key;
 use crate::signing::SignRequest;
 use crate::types::{
     Alias, CreateFunctionRequest, DraftUploaded, Durability, Function, FunctionDetail, List,
@@ -170,6 +171,12 @@ impl Functions {
     /// itself, so that it moves also when the publish answers with a version
     /// made before.
     ///
+    /// The create and the publish each carry a random `Idempotency-Key`, so
+    /// that the [`RetryPolicy`](crate::RetryPolicy) repeats them as it does
+    /// the other steps. The keys last for one deploy: another makes new ones.
+    /// A system that gives no random bytes for them ends the deploy with
+    /// [`Error::Random`] before it sends anything.
+    ///
     /// The files are read with `std::fs`, which blocks the task while it reads
     /// a manifest and an entry file; these are small, and the calls that
     /// follow take far longer.
@@ -203,6 +210,11 @@ impl Functions {
             });
         }
         let config = full_config(options.config, &bundle);
+        // A POST is repeated only with a key. Both are made before the first
+        // request, so that a system that cannot make them stops the deploy
+        // before it sends anything.
+        let create_key = new_idempotency_key()?;
+        let publish_key = new_idempotency_key()?;
 
         let (function, created) = match self.get(name).await {
             Ok(detail) => (detail.function, false),
@@ -213,7 +225,8 @@ impl Functions {
                     entry: Some(bundle.entry.clone()),
                     handler: Some("default".to_owned()),
                 };
-                (self.create(&request).await?, true)
+                let function = self.create(&request).idempotency_key(create_key).await?;
+                (function, true)
             }
             Err(err) => return Err(err),
         };
@@ -222,14 +235,18 @@ impl Functions {
             .upload_draft(name, UploadDraftRequest::from_files(bundle.files))
             .await?;
 
-        let mut publish = self.client.versions().publish(
-            name,
-            &PublishVersionRequest {
-                draft_id: draft.draft_id.clone(),
-                config: Some(config.clone()),
-                alias: None,
-            },
-        );
+        let mut publish = self
+            .client
+            .versions()
+            .publish(
+                name,
+                &PublishVersionRequest {
+                    draft_id: draft.draft_id.clone(),
+                    config: Some(config.clone()),
+                    alias: None,
+                },
+            )
+            .idempotency_key(publish_key);
         if let Some(sign) = &options.sign {
             let request = SignRequest::new(
                 &draft.sha256,

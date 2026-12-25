@@ -244,6 +244,157 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
     assert!(!deployed.created);
 }
 
+/// A control plane where `hello` does not exist, which answers every step of
+/// its deploy. The steps in `unavailable`, each a method and a path, are
+/// answered 503 once before.
+async fn control_plane(server: &MockServer, unavailable: &[(&str, &str)]) {
+    for (verb, to) in unavailable {
+        Mock::given(method(*verb))
+            .and(path(*to))
+            .respond_with(ResponseTemplate::new(503).set_body_json(envelope(
+                "CS_STORAGE_UNAVAILABLE",
+                "CefasDB is out of reach",
+            )))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(server)
+            .await;
+    }
+    let steps = [
+        (
+            "GET",
+            HELLO.to_owned(),
+            ResponseTemplate::new(404)
+                .set_body_json(envelope("CS_NOT_FOUND", "function not found")),
+        ),
+        (
+            "POST",
+            FUNCTIONS.to_owned(),
+            ResponseTemplate::new(201).set_body_json(function("hello")),
+        ),
+        (
+            "PUT",
+            format!("{HELLO}/draft"),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "draft_id": "drf_1", "sha256": "ab", "size_bytes": 99, "expires_at_ms": 5
+            })),
+        ),
+        (
+            "POST",
+            format!("{HELLO}/versions"),
+            ResponseTemplate::new(201).set_body_json(json!({
+                "version": 7, "sha256": "cd", "published_at_ms": 6
+            })),
+        ),
+        (
+            "PUT",
+            format!("{HELLO}/aliases/prod"),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "alias": "prod", "version": 7, "updated_at_ms": 8
+            })),
+        ),
+    ];
+    for (verb, to, answer) in steps {
+        Mock::given(method(verb))
+            .and(path(to))
+            .respond_with(answer)
+            .mount(server)
+            .await;
+    }
+}
+
+/// The `Idempotency-Key` of a request, if it carries one.
+fn idempotency_key(request: &Request) -> Option<String> {
+    let key = request.headers.get("idempotency-key")?;
+    Some(key.to_str().expect("a key in ASCII").to_owned())
+}
+
+fn plain_dir() -> TempDir {
+    TempDir::new(&[
+        ("manifest.json", PLAIN_MANIFEST.as_bytes()),
+        ("function.js", CODE),
+    ])
+}
+
+/// A POST of the control plane is repeated only with a key, so the create
+/// and the publish of a deploy each carry one, made anew for each deploy.
+#[tokio::test]
+async fn deploy_gives_its_create_and_its_publish_keys_of_their_own() {
+    let server = MockServer::start().await;
+    control_plane(&server, &[]).await;
+    let dir = plain_dir();
+    let functions = client(&server).functions();
+    for _ in 0..2 {
+        functions
+            .deploy(dir.path(), DeployOptions::with_alias("prod"))
+            .await
+            .expect("deployed");
+    }
+
+    let mut keys = Vec::new();
+    for request in server.received_requests().await.unwrap_or_default() {
+        let sent = format!("{} {}", request.method, request.url.path());
+        match (request.method.as_str(), idempotency_key(&request)) {
+            ("POST", Some(key)) => {
+                // 32 hexadecimal characters, as the Go and TypeScript SDKs
+                // make them: within the [A-Za-z0-9_-]{8,128} of the server.
+                assert!(
+                    key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                    "{sent} carries the key {key:?}"
+                );
+                keys.push(key);
+            }
+            ("POST", None) => panic!("{sent} carries no Idempotency-Key"),
+            // A GET and a PUT of the control plane are repeated as they are.
+            (_, key) => assert_eq!(key, None, "{sent}"),
+        }
+    }
+    // The create and the publish of each of the two deploys.
+    assert_eq!(keys.len(), 4, "{keys:?}");
+    let distinct: std::collections::HashSet<&String> = keys.iter().collect();
+    assert_eq!(distinct.len(), 4, "{keys:?}");
+}
+
+#[tokio::test]
+async fn deploy_repeats_a_create_and_a_publish_answered_503_under_the_same_key() {
+    let versions = format!("{HELLO}/versions");
+    let cases: [(&str, Vec<(&str, &str)>); 3] = [
+        ("the create", vec![("POST", FUNCTIONS)]),
+        ("the publish", vec![("POST", &versions)]),
+        ("both", vec![("POST", FUNCTIONS), ("POST", &versions)]),
+    ];
+    for (name, unavailable) in cases {
+        let server = MockServer::start().await;
+        control_plane(&server, &unavailable).await;
+        let dir = plain_dir();
+        let deployed = client(&server)
+            .functions()
+            .deploy(dir.path(), DeployOptions::with_alias("prod"))
+            .await
+            .unwrap_or_else(|err| panic!("a 503 on {name} ended the deploy: {err}"));
+        assert!(deployed.created, "{name}");
+        assert_eq!(deployed.version.version, 7, "{name}");
+        assert_eq!(deployed.alias.map(|a| a.version), Some(7), "{name}");
+
+        let requests = server.received_requests().await.unwrap_or_default();
+        // Each step once, and the refused ones once more.
+        assert_eq!(requests.len(), 5 + unavailable.len(), "{name}");
+        for (verb, to) in unavailable {
+            let keys: Vec<Option<String>> = requests
+                .iter()
+                .filter(|r| r.method.as_str() == verb && r.url.path() == to)
+                .map(idempotency_key)
+                .collect();
+            assert_eq!(keys.len(), 2, "{name}: {verb} {to}");
+            assert!(keys[0].is_some(), "{name}: {verb} {to} carries no key");
+            assert_eq!(
+                keys[0], keys[1],
+                "{name}: {verb} {to} is repeated under its key"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn deploy_reports_a_directory_it_cannot_use() {
     let server = MockServer::start().await;

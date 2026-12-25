@@ -119,6 +119,11 @@ pub enum Error {
         /// Why.
         reason: String,
     },
+
+    /// The system gave no random bytes for the `Idempotency-Key`s a deploy
+    /// makes. Nothing was sent.
+    #[error("could not make an Idempotency-Key: {0}")]
+    Random(#[source] std::io::Error),
 }
 
 fn api_display(status: u16, code: &ErrorCode, message: &str, request_id: Option<&str>) -> String {
