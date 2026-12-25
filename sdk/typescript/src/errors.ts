@@ -1,3 +1,4 @@
+import { textOf } from "./bytes.js";
 import { isRecord, parseJson } from "./json.js";
 import type { DeterminismViolation, ErrorCode, ErrorDetail } from "./models.js";
 
@@ -26,8 +27,9 @@ export interface SousApiErrorInit {
 /**
  * An answer outside 2xx. Its fields come from the error envelope
  * `{"error":{code,message,request_id,details}}`. An answer that is not an
- * envelope, such as the HTML of a proxy, has the code `CS_INTERNAL` and the
- * start of its body as the message.
+ * envelope, such as the HTML of a proxy, has the code `CS_INTERNAL`, and as
+ * the message the first 512 bytes of its body, trimmed, as in the Go and Rust
+ * SDKs.
  */
 export class SousApiError extends SousError {
   override name = "SousApiError";
@@ -126,7 +128,8 @@ export class TokenExchangeError extends SousError {
   }
 }
 
-// The part of a body that is not an envelope kept as the message.
+// The bytes of UTF-8 of a body that is not an envelope kept as the message,
+// as in the Go and Rust SDKs.
 const bodyStart = 512;
 
 /** The error of an answer whose body was already read. */
@@ -234,14 +237,22 @@ function imfFixdate(value: string): number {
   return exists ? date.getTime() : Number.NaN;
 }
 
+/**
+ * The start of a body that is not an envelope, for a message, as the Go and
+ * Rust SDKs take it: its first bodyStart bytes of UTF-8, cut at the start of
+ * a character, so that none is cut in half, then trimmed. The spaces before
+ * the text count within the bytes.
+ */
 function startOf(text: string): string {
-  let start = text.trim().slice(0, bodyStart);
-  // Do not cut a character of two UTF-16 units in half.
-  const last = start.charCodeAt(start.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    start = start.slice(0, -1);
+  // A unit of UTF-16 is one byte of UTF-8 at least: the units up to
+  // bodyStart hold the bytes up to it, and the byte after the cut.
+  const bytes = new TextEncoder().encode(text.slice(0, bodyStart + 1));
+  let end = Math.min(bytes.length, bodyStart);
+  // A byte 10xxxxxx goes on with the character before it.
+  while (end > 0 && end < bytes.length && ((bytes[end] ?? 0) & 0xc0) === 0x80) {
+    end--;
   }
-  return start;
+  return textOf(bytes.subarray(0, end)).trim();
 }
 
 function isDetail(value: unknown): value is ErrorDetail {

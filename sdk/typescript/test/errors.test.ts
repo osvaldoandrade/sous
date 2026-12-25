@@ -139,6 +139,27 @@ test("an answer that is not an envelope, such as a proxy's HTML, is CS_INTERNAL 
   assert.equal(error.requestId, "req_proxy");
 });
 
+test("the message of an answer that is not an envelope is its first 512 bytes of UTF-8, cut between characters, then trimmed, as in Go and Rust", async (t) => {
+  const bodies = ["é".repeat(600), "€".repeat(300), `   ${"a".repeat(600)}`];
+  let answered = 0;
+  const server = await serve(t, (_req, res) => {
+    res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
+    res.end(bodies[answered++] ?? "");
+  });
+  const sous = clientOf(server);
+  const messages: string[] = [];
+  for (let i = 0; i < bodies.length; i++) {
+    const error = await sous.functions.create({ name: "hello" }).catch((e: unknown) => e);
+    assert.ok(error instanceof SousApiError);
+    messages.push(error.message);
+  }
+  const sizes = messages.map((m) => new TextEncoder().encode(m).byteLength);
+  // é is 2 bytes, so 512 end between two of them; € is 3, so the cut goes
+  // back to 510; and the 3 spaces count within the 512 before the trim.
+  assert.deepEqual(sizes, [512, 510, 509]);
+  assert.deepEqual(messages, ["é".repeat(256), "€".repeat(170), "a".repeat(509)]);
+});
+
 test("JSON that is not an envelope, and an empty body, are CS_INTERNAL too", async (t) => {
   let answer = 0;
   const server = await serve(t, (_req, res) => {

@@ -137,7 +137,7 @@ Every answer outside 2xx is a `SousApiError`. Its fields come from the error env
 | `details` | the fields at fault of an invalid request |
 | `violations` | the call sites of a workflow that is not deterministic |
 
-An answer that is not an envelope, such as the HTML page of a proxy, is a `SousApiError` too, with the code `CS_INTERNAL` and the start of the body as the message.
+An answer that is not an envelope, such as the HTML page of a proxy, is a `SousApiError` too, with the code `CS_INTERNAL`, and as the message the first 512 bytes of the body in UTF-8, cut between two characters and then trimmed, as in the Go and Rust SDKs.
 
 ```ts
 import { SousApiError } from "@osvaldoandrade/sous";
