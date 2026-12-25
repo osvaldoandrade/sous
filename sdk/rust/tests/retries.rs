@@ -620,6 +620,102 @@ async fn a_second_401_is_the_error() {
     assert_eq!(count(&server).await, 2);
 }
 
+/// A source that gives another token each time it is asked, `t1`, `t2` and
+/// on, and `renewed` after a 401.
+#[derive(Default)]
+struct Counting {
+    asked: AtomicUsize,
+}
+
+impl TokenSource for Counting {
+    fn token(&self) -> BoxFuture<'_, sous_client::Result<String>> {
+        Box::pin(async move {
+            let n = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(format!("t{n}"))
+        })
+    }
+
+    fn renew<'a>(
+        &'a self,
+        _rejected: &'a str,
+    ) -> BoxFuture<'a, sous_client::Result<Option<String>>> {
+        Box::pin(async { Ok(Some("renewed".to_owned())) })
+    }
+}
+
+/// The tokens the requests the server received carried, in order.
+async fn bearers(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let value = r.headers.get("authorization");
+            value.and_then(|v| v.to_str().ok()).unwrap_or("").to_owned()
+        })
+        .collect()
+}
+
+/// The client asks the source for the token before each attempt, as the Go
+/// and TypeScript SDKs do, so that an attempt after a long wait does not
+/// carry a token that expired meanwhile. The attempt after a 401 sends the
+/// token the renewal gave.
+#[tokio::test]
+async fn each_attempt_asks_the_source_for_its_token() {
+    let me = ResponseTemplate::new(200).set_body_json(json!({
+        "sub": "u1", "tenant": "acme", "roles": [], "expires_at": 9
+    }));
+    let server = MockServer::start().await;
+    answers(&server, "GET", &[503, 429], me.clone()).await;
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .token_source(Counting::default())
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    client.auth().whoami().await.expect("the third attempt");
+    assert_eq!(
+        bearers(&server).await,
+        ["Bearer t1", "Bearer t2", "Bearer t3"]
+    );
+
+    let server = MockServer::start().await;
+    for (priority, status) in [(1, 401), (2, 503)] {
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_json(envelope("CS_AUTHN_EXPIRED_TOKEN", "no")),
+            )
+            .up_to_n_times(1)
+            .with_priority(priority)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .respond_with(me)
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .token_source(Counting::default())
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    client
+        .auth()
+        .whoami()
+        .await
+        .expect("the attempt after the 503");
+    assert_eq!(
+        bearers(&server).await,
+        ["Bearer t1", "Bearer renewed", "Bearer t2"]
+    );
+}
+
 #[tokio::test]
 async fn a_static_token_cannot_be_renewed() {
     let server = MockServer::start().await;

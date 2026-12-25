@@ -225,13 +225,18 @@ impl Client {
         };
         let repeatable = request.repeatable();
 
-        let mut token = match tokens {
-            Some(source) => Some(source.token().await?),
-            None => None,
-        };
         let mut attempt: u32 = 1;
         let mut renewed = false;
+        // The token a renewal after a 401 gave, which the next attempt sends
+        // as it is. Every other attempt asks the source, so that one made
+        // after a long wait does not carry a token that expired meanwhile.
+        let mut fresh: Option<String> = None;
         loop {
+            let token = match (fresh.take(), tokens) {
+                (Some(token), _) => Some(token),
+                (None, Some(source)) => Some(source.token().await?),
+                (None, None) => None,
+            };
             let built = self.build(request, token.as_deref())?;
             // The body is read within its attempt. An answer whose body broke
             // off while it was read is no complete answer, any more than no
@@ -275,8 +280,8 @@ impl Client {
                 if !renewed {
                     if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
                         renewed = true;
-                        if let Some(fresh) = source.renew(rejected).await? {
-                            token = Some(fresh);
+                        if let Some(renewal) = source.renew(rejected).await? {
+                            fresh = Some(renewal);
                             continue;
                         }
                     }
@@ -744,7 +749,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Where the bearer token of each call comes from.
+    /// Where the bearer token of each call comes from. The client asks it
+    /// before each attempt of a call.
     pub fn token_source(mut self, source: impl TokenSource + 'static) -> Self {
         self.tokens = Some(Arc::new(source));
         self.api_key = None;

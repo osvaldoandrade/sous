@@ -14,12 +14,16 @@ use crate::error::{Error, Result};
 use crate::path::PathBuilder;
 use crate::types::LoginInfo;
 
-/// Gives the bearer token of each call.
+/// Gives the bearer token of each attempt of a call.
 ///
 /// The crate ships two: [`StaticToken`], a fixed token, and [`ApiKey`], which
-/// exchanges a Tikti API key for tokens and renews them. A call answered 401
-/// asks [`renew`](TokenSource::renew) for a new token once, and repeats the
-/// call once with it.
+/// exchanges a Tikti API key for tokens and renews them. The client asks
+/// [`token`](TokenSource::token) before each attempt of a call, so that an
+/// attempt made after a long wait does not carry a token that expired
+/// meanwhile, and from many tasks at once: a source should answer at once
+/// while it has a token. A call answered 401 asks
+/// [`renew`](TokenSource::renew) for a new token once, and repeats the call
+/// once with it.
 ///
 /// A source of one's own implements the trait with boxed futures, since the
 /// client holds it as `Arc<dyn TokenSource>`:
@@ -39,8 +43,8 @@ use crate::types::LoginInfo;
 /// }
 /// ```
 pub trait TokenSource: Send + Sync {
-    /// The token for a call, or an empty one to send none: the call then
-    /// carries no `Authorization` header.
+    /// The token for an attempt of a call, or an empty one to send none: the
+    /// attempt then carries no `Authorization` header.
     fn token(&self) -> BoxFuture<'_, Result<String>>;
 
     /// A new token, after a call made with `rejected` was answered 401; `None`
