@@ -151,6 +151,9 @@ type manifest struct {
 		Invoke struct {
 			Functions stringList `json:"functions"`
 		} `json:"invoke"`
+		Cadence struct {
+			Domains stringList `json:"domains"`
+		} `json:"cadence"`
 	} `json:"capabilities"`
 	Imports map[string]struct {
 		Path string `json:"path"`
@@ -205,8 +208,8 @@ func cleanRelative(name string) bool {
 // 0 take the manifest's, capabilities left nil the manifest's, in the shape of
 // the configuration, and a durability left empty or a sampling policy left
 // nil the manifest's. A list the manifest leaves out is null in it, as on the
-// server, and invoke is there only when the manifest lists functions under
-// it.
+// server; invoke is there only when the manifest lists functions under it,
+// and cadence only when it lists domains under it.
 func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 	if cfg.Durability == "" {
 		cfg.Durability = m.Durability
@@ -239,6 +242,9 @@ func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 		}
 		if len(caps.Invoke.Functions) > 0 {
 			cfg.Capabilities["invoke"] = map[string]any{"functions": caps.Invoke.Functions}
+		}
+		if len(caps.Cadence.Domains) > 0 {
+			cfg.Capabilities["cadence"] = map[string]any{"domains": caps.Cadence.Domains}
 		}
 	}
 	return cfg

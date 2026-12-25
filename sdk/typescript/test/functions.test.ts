@@ -226,6 +226,9 @@ test("deploy refuses a member of the manifest of another type than its own, befo
     [{ capabilities: { codeq: { publishTopics: {} } } }, "the capabilities.codeq.publishTopics of manifest.json is not a list of strings"],
     [{ capabilities: { http: { allowHosts: ["api.example.com"], timeoutMs: "1500" } } }, "the capabilities.http.timeoutMs of manifest.json is not a whole number"],
     [{ capabilities: { invoke: { functions: "notify" } } }, "the capabilities.invoke.functions of manifest.json is not a list of strings"],
+    [{ capabilities: { cadence: ["orders"] } }, "the capabilities.cadence of manifest.json is not an object"],
+    [{ capabilities: { cadence: { domains: "orders" } } }, "the capabilities.cadence.domains of manifest.json is not a list of strings"],
+    [{ capabilities: { cadence: { domains: ["orders", null] } } }, "the capabilities.cadence.domains of manifest.json is not a list of strings"],
     [{ imports: ["zod"] }, "the imports of manifest.json is not an object"],
     [{ imports: { zod: "lib/zod.js" } }, 'the imports["zod"] of manifest.json is not an object'],
     [{ imports: { zod: { path: 5 } } }, 'the imports["zod"].path of manifest.json is not a string'],
@@ -366,6 +369,22 @@ test("deploy publishes the manifest's capabilities, in the control plane's shape
   const own = { kv: { prefixes: ["mine:"], ops: ["set"] } };
   await sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x" } }, { config: { capabilities: own } });
   assert.deepEqual((server.requests[5]?.json() as { config: { capabilities: unknown } }).config.capabilities, own);
+});
+
+test("deploy publishes the Cadence domains the manifest may use, and leaves cadence out when it lists none", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const sous = clientOf(server);
+  const manifest = (cadence: unknown): string => JSON.stringify({ name: "hello", capabilities: { kv: { prefixes: ["ctr:"], ops: ["get"] }, cadence } });
+  const published = (n: number): Record<string, unknown> =>
+    (server.requests[n]?.json() as { config: { capabilities: Record<string, unknown> } }).config.capabilities;
+  await sous.functions.deploy({ files: { "manifest.json": manifest({ domains: ["orders", "billing"] }), "function.js": "x" } });
+  assert.deepEqual(published(2)["cadence"], { domains: ["orders", "billing"] });
+  await sous.functions.deploy({ files: { "manifest.json": manifest({ domains: [] }), "function.js": "x" } });
+  assert.equal("cadence" in published(5), false);
+  await sous.functions.deploy({ files: { "manifest.json": manifest(null), "function.js": "x" } });
+  assert.equal("cadence" in published(8), false);
+  await sous.functions.deploy({ files: { "manifest.json": manifest({ domains: null }), "function.js": "x" } });
+  assert.equal("cadence" in published(11), false);
 });
 
 test("deploy publishes the functions the manifest may call, and leaves invoke out when it lists none", async (t) => {

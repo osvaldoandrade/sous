@@ -22,6 +22,9 @@ export interface ManifestCapabilities {
   /** The functions of the tenant the function may call with cs.invoke: a
    * function of its own namespace, or namespace/function. */
   invoke?: { functions?: string[] | null };
+  /** The Cadence domains of the tenant whose workflows the function may
+   * start and talk to, with cs.cadence.startWorkflow and the calls beside it. */
+  cadence?: { domains?: string[] | null };
 }
 
 /** The sampling policy a manifest declares, in the camelCase of the manifest. */
@@ -237,6 +240,7 @@ const deployedMembers: Readonly<Record<string, MemberType>> = {
     codeq: object({ publishTopics: texts }),
     http: object({ allowHosts: texts, timeoutMs: whole }),
     invoke: object({ functions: texts }),
+    cadence: object({ domains: texts }),
   }),
   imports: objectOf(object({ path: text })),
   sampling: object({ mode: text, headPerMinute: whole, tailOnError: flag, tailOnSlowMs: whole, probability: number }),
