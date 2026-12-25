@@ -302,6 +302,7 @@ sequenceDiagram
 
 - [Cadence Workflows](Event-Sources-Cadence-Workflows): workflow bindings and the decision loop.
 - [Programming Model: Workflows](Programming-Model-Workflows): the workflow API and its replay model.
+- [Workflow Clients](Programming-Model-Workflow-Clients): starting and talking to workflows from any function.
 - [REST API](Developers-REST-API#110-cadence-worker-bindings): the routes of worker bindings.
 - [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller): the settings.
-- [Error Codes](Reference-Error-Codes): `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED`, `CS_CADENCE_RESPOND_FAILED`.
+- [Error Codes](Reference-Error-Codes): `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED`, `CS_CADENCE_RESPOND_FAILED`, and `CS_CADENCE_UNAVAILABLE`, `CS_CADENCE_QUERY_FAILED` and `CS_CADENCE_WORKFLOW_FAILED` of the calls to workflows.

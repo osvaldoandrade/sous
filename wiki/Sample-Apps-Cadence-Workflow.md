@@ -223,6 +223,16 @@ The run's decision task timeout (the CLI's `--decision_timeout`, in seconds) mus
 
 `tookMs` depends on when the signal came. A signal with `"approved": false` ends the run with `WorkflowExecutionFailed` and the reason `not_approved`.
 
+A function of the tenant starts and signals it the same way, with the calls of `cs.cadence`, when its manifest lists `sous-test` in `capabilities.cadence.domains` and the configuration gives the tenant that domain ([Workflow Clients](Programming-Model-Workflow-Clients)). The decision tasks of a run it starts get 10 seconds, unless `taskStartToCloseTimeoutSeconds` says otherwise:
+
+```js
+cs.cadence.startWorkflow({
+  domain: "sous-test", workflowId: "order-42", workflowType: "OrderWorkflow", taskList: "orders",
+  input: { orderId: "o-42", items: ["sku-1", "sku-2"] }, executionStartToCloseTimeoutSeconds: 600,
+})
+cs.cadence.signalWorkflow({ domain: "sous-test", workflowId: "order-42", signalName: "approve", input: { approved: true, by: "ana" } })
+```
+
 ## End-to-end flow
 
 ```mermaid

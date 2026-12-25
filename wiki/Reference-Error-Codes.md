@@ -51,7 +51,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 |------|------|-------------|----------|
 | `CS_SECRET_NOT_FOUND` | 404 | The secret reference does not resolve in the configured vault. | Create the secret or fix the path in `VersionConfig.Secrets`. |
 | `CS_SIGNATURE_KEY_NOT_FOUND` | 404 | The tenant has no signing key: a signed publish, or a read of the active key, before the tenant's first rotation. | Create the key with `POST /v1/tenants/{tenant}/signing-keys/rotate`. |
-| `CS_NOT_FOUND` | 404 | A record the request names does not exist: the function, schedule, worker binding or subscription of the path, a deleted function, the draft, version, alias, activation or signing key the request refers to. A path that no route of the control plane or the gateway has is answered so too. | Check the name and the namespace; list what exists. |
+| `CS_NOT_FOUND` | 404 | A record the request names does not exist: the function, schedule, worker binding or subscription of the path, a deleted function, the draft, version, alias, activation or signing key the request refers to. A path that no route of the control plane or the gateway has is answered so too. For a function's call to a workflow, Cadence has no such domain, workflow or run, or the run a signal, a cancellation or a termination names closed already. | Check the name and the namespace; list what exists. |
 | `CS_ACTIVATION_TTL_EXPIRED` | 410 | The requested activation record has aged past its retention window. | Refer to fresh activations; lengthen retention if needed. |
 
 ## Routing (HTTP 405)
@@ -64,7 +64,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_ALREADY_EXISTS` | 409 | Another record holds the place of the one to create: a function of the same name with another runtime, entry or handler, a function whose delete has not finished, a schedule, a subscription or a worker binding of the same name, or a topic that another enabled subscription consumes. | Pick another name, change the record that has it with `PUT`, finish the delete by deleting again, or delete the other subscription. |
+| `CS_ALREADY_EXISTS` | 409 | Another record holds the place of the one to create: a function of the same name with another runtime, entry or handler, a function whose delete has not finished, a schedule, a subscription or a worker binding of the same name, or a topic that another enabled subscription consumes. For a function, `cs.cadence.startWorkflow` or `cs.cadence.signalWithStartWorkflow` of a workflow ID that an open run holds, or that the `workflowIdReusePolicy` of the start refuses; the message names the run. | Pick another name, change the record that has it with `PUT`, finish the delete by deleting again, or delete the other subscription. A function talks to the run that holds the ID, or starts with another ID or policy. |
 | `CS_IDEMPOTENCY_CONFLICT` | 409 | The `Idempotency-Key` of the request was used before with another request (another body or query, for the same caller, method and path), or a run of the same request still holds it, at any replica: that answer carries `Retry-After: 1`, and nothing ran for it. A publish of a draft that was published before with other code or configuration answers it too. | Send the original request, or pick a new key. For a request still in progress, repeat it after `Retry-After` to get its answer. |
 
 ## Rate and Concurrency Limits (HTTP 429)
@@ -116,7 +116,7 @@ Runtime errors occur while the function runs. When the function returns a struct
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_RUNTIME_TIMEOUT` | 504 | The function did not finish by its deadline: the activation has status `timeout` and error type `Timeout`. The caller waited for it, at the gateway or on a synchronous `:invoke`. | Increase the timeout in the manifest, or speed up the function; read the activation for its log. |
+| `CS_RUNTIME_TIMEOUT` | 504 | The function did not finish by its deadline: the activation has status `timeout` and error type `Timeout`. The caller waited for it, at the gateway or on a synchronous `:invoke`. For a function, also the run `cs.cadence.workflowResult` waited for was still open when the wait ended. | Increase the timeout in the manifest, or speed up the function; read the activation for its log. A function that waits for a run asks again later. |
 | `CS_RUNTIME_MEMORY_LIMIT` | 500 | The function held more than its version's `memory_mb`: error type `MemoryLimitExceeded`. | Publish a version with a larger `limits.memoryMb`, or hold less in memory. |
 | `CS_RUNTIME_EXCEPTION` | 500 | Every other failure of the function: an uncaught exception, an invalid result, a capability denial, a cancellation, a limit of processor time or call depth, a process that ended. The error type in the activation tells them apart. | Read the error type and the activation log; fix the function. |
 | `CS_RUNTIME_CAPABILITY_DENIED` | 500 | User code attempted a side effect outside the declared capability block. The code appears in the error message; the HTTP gateway answers the failure with `CS_RUNTIME_EXCEPTION`. | Add the required capability to `manifest.json` and re-publish. |

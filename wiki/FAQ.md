@@ -127,7 +127,11 @@ timeouts and retry policies, one at a time or several with
 `Promise.all`), starts durable timers, waits for signals, records side
 effects, and completes or fails the run. Activities can send heartbeats
 and learn of their cancellation. A workflow written with a Cadence
-client library can also call Sous functions as activities.
+client library can also call Sous functions as activities. And any
+function, under any trigger, can be a client of Cadence: it starts
+workflows of the domains of its tenant, signals, queries, cancels and
+terminates their runs, and waits for their results
+([Workflow Clients](Programming-Model-Workflow-Clients)).
 
 Child workflows, continue-as-new, queries, cancelling an activity or a
 timer from a Sous workflow, search attributes and local activities are

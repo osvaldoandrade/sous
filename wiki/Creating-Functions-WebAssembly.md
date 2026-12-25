@@ -91,6 +91,14 @@ The guest may import functions only from the wasm module named `env`. Any other 
 | `cs_last_error`      | `(out: i32)`                                                | `i32 status`; the last failure at `out`          |
 | `cs_invoke`          | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the answer of the function at `out` |
 | `cs_cadence_heartbeat` | `(details_ptr: i32, details_len: i32)`                    | `i32 status`                                     |
+| `cs_cadence_start_workflow` | `(req_ptr: i32, req_len: i32, out: i32)`             | `i32 status`; the run at `out`                   |
+| `cs_cadence_signal_workflow` | `(req_ptr: i32, req_len: i32)`                      | `i32 status`                                     |
+| `cs_cadence_signal_with_start_workflow` | `(req_ptr: i32, req_len: i32, out: i32)` | `i32 status`; the run at `out`                   |
+| `cs_cadence_query_workflow` | `(req_ptr: i32, req_len: i32, out: i32)`             | `i32 status`; the answer of the workflow at `out` |
+| `cs_cadence_cancel_workflow` | `(req_ptr: i32, req_len: i32)`                      | `i32 status`                                     |
+| `cs_cadence_terminate_workflow` | `(req_ptr: i32, req_len: i32)`                   | `i32 status`                                     |
+| `cs_cadence_describe_workflow` | `(req_ptr: i32, req_len: i32, out: i32)`          | `i32 status`; the description at `out`           |
+| `cs_cadence_workflow_result` | `(req_ptr: i32, req_len: i32, out: i32)`            | `i32 status`; the result of the run at `out`     |
 | `cs_fail`            | `(failure_ptr: i32, failure_len: i32)`                      | does not return                                  |
 | `cs_fail_last`       | `()`                                                        | does not return                                  |
 | `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
@@ -109,7 +117,7 @@ The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` 
 | Value | Constant               | Name                  | Meaning                                              |
 | ----- | ---------------------- | --------------------- | ---------------------------------------------------- |
 |  0    | `StatusOK`             | `CS_OK`               | The call succeeded.                                  |
-|  1    | `StatusNone`           | `CS_NONE`             | The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of `cs_kv_set_if` did not hold and nothing was written, or no call failed yet. |
+|  1    | `StatusNone`           | `CS_NONE`             | The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of `cs_kv_set_if` did not hold and nothing was written, a workflow answered a query, or completed, with nothing, or no call failed yet. |
 | -1    | `StatusErrInvalidArg`  | `CS_ERR_INVALID_ARG`  | Bytes out of the memory of the module, a result the module has no room for, or `CS_VALIDATION_FAILED`. |
 | -2    | `StatusErrCapDenied`   | `CS_ERR_CAP_DENIED`   | Refused: `CS_RUNTIME_CAPABILITY_DENIED` or `CS_EGRESS_DENIED`. |
 | -3    | `StatusErrHostFailure` | `CS_ERR_HOST_FAILURE` | Anything else, such as a failure of the storage, of codeQ or of a request. |
@@ -123,7 +131,7 @@ The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` 
 { "code": "CS_STORAGE_UNAVAILABLE", "message": "CefasDB is not ready", "retryable": true }
 ```
 
-A failure that carries the failure a function chose — a function `cs_invoke` called that failed on purpose — has it as `functionError`, with that function's own word on retrying (see [Calling another function](#calling-another-function)). It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. The code is the one the host gives the failure in every runtime: a failure that the service behind a call reports without a code of the platform has the code of the failure of that call, as in cs-js — `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set`, `cs_kv_del`, `cs_kv_incr` and `cs_kv_set_if`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`, `CS_INVOKER_UNAVAILABLE` for `cs_invoke`, `CS_CADENCE_HEARTBEAT_FAILED` for `cs_cadence_heartbeat` — and `CS_INTERNAL` is left for an error nothing gave a code to (see the [host contract](Reference-Host-Contract#host-calls)). An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
+A failure that carries the failure a function chose — a function `cs_invoke` called that failed on purpose — has it as `functionError`, with that function's own word on retrying (see [Calling another function](#calling-another-function)). It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. The code is the one the host gives the failure in every runtime: a failure that the service behind a call reports without a code of the platform has the code of the failure of that call, as in cs-js — `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set`, `cs_kv_del`, `cs_kv_incr` and `cs_kv_set_if`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`, `CS_INVOKER_UNAVAILABLE` for `cs_invoke`, `CS_CADENCE_HEARTBEAT_FAILED` for `cs_cadence_heartbeat`, `CS_CADENCE_UNAVAILABLE` for the imports that start and talk to workflows — and `CS_INTERNAL` is left for an error nothing gave a code to (see the [host contract](Reference-Host-Contract#host-calls)). An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
 
 ### Failing on purpose
 
@@ -262,6 +270,42 @@ uint64_t handle(const uint8_t *request, uint32_t request_len) {
 }
 ```
 
+### Starting and talking to workflows
+
+Eight imports make the calls of the workflow API of Cadence that [Workflow Clients](Programming-Model-Workflow-Clients) describes, as `cs.cadence.startWorkflow` and the calls beside it do in cs-js. Each takes the request as JSON, with the members a cs-js function passes in its object; those that answer take `out`, where the answer is on status `0`.
+
+| Import | Request | On status `0`, at `out` |
+| ------ | ------- | ----------------------- |
+| `cs_cadence_start_workflow(req_ptr, req_len, out)` | `{domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}` | `{"workflowId", "runId"}` |
+| `cs_cadence_signal_workflow(req_ptr, req_len)` | `{domain, workflowId, runId, signalName, input}` | |
+| `cs_cadence_signal_with_start_workflow(req_ptr, req_len, out)` | the members of a start, `signalName`, `signalInput` | `{"workflowId", "runId"}` |
+| `cs_cadence_query_workflow(req_ptr, req_len, out)` | `{domain, workflowId, runId, queryType, args}` | the bytes the workflow answered |
+| `cs_cadence_cancel_workflow(req_ptr, req_len)` | `{domain, workflowId, runId, cause}` | |
+| `cs_cadence_terminate_workflow(req_ptr, req_len)` | `{domain, workflowId, runId, reason, details}` | |
+| `cs_cadence_describe_workflow(req_ptr, req_len, out)` | `{domain, workflowId, runId}` | the description, as JSON |
+| `cs_cadence_workflow_result(req_ptr, req_len, out)` | `{domain, workflowId, runId, timeoutMs}` | the bytes the run completed with |
+
+A query or a result with nothing in it returns `1` (`CS_NONE`). A domain that the manifest does not list, or that is no longer the tenant's, returns `-2`; a request that is not JSON, or that the host cannot take, `-1`; and whatever Cadence refused or failed `-3`, which `cs_last_error` tells apart: `CS_ALREADY_EXISTS`, `CS_NOT_FOUND`, `CS_CADENCE_QUERY_FAILED`, `CS_CADENCE_WORKFLOW_FAILED`, `CS_RUNTIME_TIMEOUT` for a run still open when the wait for its result ended, or `CS_CADENCE_UNAVAILABLE`. In a function process the calls cross the pipe to the invoker, which makes them.
+
+A module that starts a run and answers it:
+
+```c
+#include "cs_host.h"
+
+static const uint8_t start[] = "{\"domain\":\"orders\",\"workflowId\":\"order-7\",\"workflowType\":\"OrderFlow\","
+                               "\"taskList\":\"orders\",\"input\":{\"total\":7},\"executionStartToCloseTimeoutSeconds\":3600}";
+
+uint64_t handle(const uint8_t *request, uint32_t request_len) {
+	(void)request;
+	(void)request_len;
+	cs_buf run = {0, 0};
+	if (cs_cadence_start_workflow(start, sizeof start - 1, &run) != CS_OK) {
+		cs_fail_last(); /* does not return */
+	}
+	return cs_pack(cs_buf_ptr(run), run.len); /* {"workflowId":"order-7","runId":"..."} */
+}
+```
+
 ## Capability enforcement
 
 The capability model is the same allowlist-first model the cs-js runtime uses, with one tightening at the wasm layer: the import-validation step rejects forbidden host functions before the module is instantiated, not when the function is called. This means a guest that imports `cs_http_fetch` but does not declare `manifest.capabilities.http` will still pass the import check; the denial happens at call time when `httpHostAllowed` returns false. Conversely, a guest that imports `fd_write` from `wasi_snapshot_preview1` fails the validate step with `CS_RUNTIME_CAPABILITY_DENIED`, surfaced as `errForbiddenImport` in `runner.go`.
@@ -271,7 +315,7 @@ The bridge enforces:
 - KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`, `incr` and `setIf`, one for each import on keys); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
 - codeQ: `manifest.capabilities.codeq.publishTopics` lists the allowed topics. A trailing `*` makes the entry a prefix match.
 - HTTP: `manifest.capabilities.http.allowHosts` lists the allowed hostnames (case-insensitive exact match). Private/loopback addresses are blocked by default.
-- Cadence: `cs_cadence_heartbeat` is for an invocation whose trigger is `cadence`. The manifest has no capability for it.
+- Cadence: `cs_cadence_heartbeat` is for an invocation whose trigger is `cadence`. The manifest has no capability for it. The imports that start and talk to workflows need the domain of each call in `manifest.capabilities.cadence.domains`, and the domain must still be one of the tenant's (`cs_cadence_poller.tenant_domains`).
 
 Denials never panic into the guest. The bridge returns `StatusErrCapDenied` (`0` from `cs_kv_get` and `cs_http_fetch` of the first ABI) and keeps the denial for `cs_last_error`. The guest is expected to inspect the return value and decide whether to fail open or fail closed.
 
@@ -370,6 +414,7 @@ A function in Rust need not write the ABI by hand. The crate [`sous-function`](h
 | `env::{get, list}` | `cs_env_get`, `cs_env_list` |
 | `invoke` | `cs_invoke` |
 | `cadence::{heartbeat, heartbeat_json}` | `cs_cadence_heartbeat` |
+| `cadence::{start_workflow, signal_workflow, signal_with_start_workflow, query_workflow, query_workflow_json, cancel_workflow, terminate_workflow, describe_workflow, workflow_result, workflow_result_json}`, over `WorkflowStart`, `WorkflowRef`, `WorkflowRun` and `WorkflowDescription` | `cs_cadence_start_workflow` to `cs_cadence_workflow_result` |
 | `fail`, `last_error` | `cs_fail`, `cs_fail_last`, `cs_last_error` |
 
 ```rust

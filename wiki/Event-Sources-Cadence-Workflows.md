@@ -170,5 +170,6 @@ The activities of a workflow are activations, with `trigger.type` `cadence` and 
 
 - [Programming Model: Workflows](Programming-Model-Workflows): the workflow API, replay and failure handling.
 - [Cadence Activities](Event-Sources-Cadence-Activities): activity bindings, heartbeats and cancellation.
+- [Workflow Clients](Programming-Model-Workflow-Clients): starting a workflow from a function, and signaling, querying, cancelling and terminating its runs.
 - [Sample App: Cadence Workflow](Sample-Apps-Cadence-Workflow) and [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow): workflows end to end.
 - [Determinism Linter](Development-Tools-Determinism-Linter): the publish-time check.
