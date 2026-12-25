@@ -174,7 +174,7 @@ export async function deployFunction(
  * the shape the control plane gives them, a list the manifest leaves out
  * null, invoke only when the manifest lists functions under it, and a
  * durability, logs or a sampling policy left out the manifest's, if it names
- * them.
+ * them: the durability and the logs as written.
  */
 export function deployConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
   const limits = manifest.limits ?? {};
@@ -227,22 +227,27 @@ function samplingOf(manifest: FunctionManifest, given: VersionConfig | undefined
   return { sampling };
 }
 
-/** The durability a deploy publishes: the one given, or else the manifest's. */
+/**
+ * The durability a deploy publishes: the one given, or else the manifest's,
+ * as written, as the Go and Rust SDKs send it. The control plane judges it,
+ * and refuses one it does not know with 400 CS_VALIDATION_FAILED. An empty
+ * one is none.
+ */
 function durabilityOf(manifest: FunctionManifest, given: VersionConfig | undefined): Pick<VersionConfig, "durability"> {
   if (given?.durability !== undefined) {
     return { durability: given.durability };
   }
   const named = manifest.durability;
-  return named === "sync" || named === "async" ? { durability: named } : {};
+  return typeof named === "string" && named !== "" ? { durability: named as VersionConfig["durability"] } : {};
 }
 
-/** The logs a deploy publishes: the ones given, or else the manifest's. */
+/** The logs a deploy publishes: the ones given, or else the manifest's, as written, as the durability is. */
 function logsOf(manifest: FunctionManifest, given: VersionConfig | undefined): Pick<VersionConfig, "logs"> {
   if (given?.logs !== undefined) {
     return { logs: given.logs };
   }
   const named = manifest.logs;
-  return named === "end" || named === "live" ? { logs: named } : {};
+  return typeof named === "string" && named !== "" ? { logs: named as VersionConfig["logs"] } : {};
 }
 
 function firstSet(given: number | undefined, fromManifest: unknown): number {

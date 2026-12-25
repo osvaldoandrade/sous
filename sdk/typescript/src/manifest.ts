@@ -60,7 +60,8 @@ export interface FunctionManifest {
   /**
    * When the activation of a call whose caller waits is written: sync (the
    * default) before the call is answered, async after. A deploy whose
-   * configuration names none publishes this one.
+   * configuration names none publishes this one, as written: the control
+   * plane refuses another value.
    */
   durability?: string;
   /**
@@ -72,7 +73,8 @@ export interface FunctionManifest {
   /**
    * When the lines the function logs are written: end (the default) with the
    * final state of the activation, live also while it runs. A deploy whose
-   * configuration names none publishes this one.
+   * configuration names none publishes this one, as written: the control
+   * plane refuses another value.
    */
   logs?: string;
   [field: string]: unknown;

@@ -295,6 +295,19 @@ test("deploy signs the version with what the signature covers, and the configura
   assert.equal(server.requests[2]?.headers["x-cs-signature"], "kid_1:drf_1");
 });
 
+test("deploy publishes the durability and the logs of the manifest as written, for the server to judge, as Go and Rust do", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const sous = clientOf(server);
+  const published = (n: number): Record<string, unknown> => (server.requests[n]?.json() as { config: Record<string, unknown> }).config;
+  await sous.functions.deploy({ files: { "manifest.json": JSON.stringify({ name: "hello", durability: "fast", logs: "verbose" }), "function.js": "x" } });
+  assert.equal(published(2)["durability"], "fast");
+  assert.equal(published(2)["logs"], "verbose");
+  // An empty one is none.
+  await sous.functions.deploy({ files: { "manifest.json": JSON.stringify({ name: "hello", durability: "", logs: "" }), "function.js": "x" } });
+  assert.equal("durability" in published(5), false);
+  assert.equal("logs" in published(5), false);
+});
+
 test("a limit at 0 is the manifest's, or 0", async (t) => {
   const server = await serve(t, controlPlane(true));
   await clientOf(server).functions.deploy(
