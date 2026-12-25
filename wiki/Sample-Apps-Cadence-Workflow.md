@@ -2,7 +2,7 @@
 
 This sample is an order workflow written in cs-js and run by Sous on Cadence. It reserves the stock and prices the order at the same time, waits for a person to approve the order with a signal, waits out a cooling-off period on a durable timer, charges the order and returns a summary. The workflow and its activities are Sous functions; one task list carries both, with a workflow binding for the decision tasks and an activity binding for the activity tasks.
 
-It runs on the local Cadence of `make cadence-up`, whose domain is `sous-test`. [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) walks through starting it; [Programming Model: Workflows](Programming-Model-Workflows) describes the API.
+It runs on the local Cadence of `make cadence-up`, whose domain is `sous-test`, the domain that the configuration of the stack gives the tenant `acme-dev`. [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) walks through starting it; [Programming Model: Workflows](Programming-Model-Workflows) describes the API.
 
 ## Workflow
 

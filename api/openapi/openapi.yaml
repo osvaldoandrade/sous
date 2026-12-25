@@ -1330,7 +1330,10 @@ paths:
         409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. Of
         bindings of one name created at once, one is stored. The binding keeps
         its kind (activity, the default, or workflow) and its codecs; a codec
-        the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
+        the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC. The
+        domain is one that the operator gives the tenant in
+        cs_cadence_poller.tenant_domains: another is 403 CS_AUTHZ_DENIED,
+        whether another tenant has it or none does.
       security:
         - bearerAuth: []
       parameters:
@@ -1432,7 +1435,10 @@ paths:
         a binding that exists with those of the body, under the name of the
         path (a name in the body is ignored); enabled false pauses the
         binding. A binding that does not exist is 404 CS_NOT_FOUND, and so is
-        one that is deleted while it is updated: it stays deleted.
+        one that is deleted while it is updated: it stays deleted. A domain the
+        tenant does not own is 403 CS_AUTHZ_DENIED, as for a create, also for
+        a binding stored with it, which is updated to a domain of its tenant
+        or deleted.
       security:
         - bearerAuth: []
       requestBody:
@@ -3579,7 +3585,12 @@ components:
             '_' or '-', as a function name; spaces around it are dropped. Any
             other name is 400 CS_VALIDATION_NAME_INVALID.
           pattern: '^[a-z][a-z0-9_-]{2,63}$'
-        domain: {type: string, maxLength: 128}
+        domain:
+          type: string
+          maxLength: 128
+          description: >-
+            A Cadence domain of the tenant: one that the operator gives it in
+            cs_cadence_poller.tenant_domains. Another is 403 CS_AUTHZ_DENIED.
         tasklist: {type: string, maxLength: 128}
         worker_id: {type: string, maxLength: 128}
         activity_map:

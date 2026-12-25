@@ -101,15 +101,25 @@ func (f *fakeCadenceClient) RespondDecisionTaskFailed(ctx context.Context, taskT
 // system picks, which no other test and nothing else on the machine has.
 const anyPort = "127.0.0.1:0"
 
-// newTestPoller builds a poller without an invoker. A test whose activity
-// reaches a function sets p.invoker to an invoke.Func of its own.
-func newTestPoller(store *testutil.FakePersistence, broker *testutil.FakeMessaging, client cadence.Frontend) *poller {
+// testDomains are the Cadence domains of the tenants of the tests: t1 owns
+// d1, the domain of their bindings.
+var testDomains = domain.CadenceDomains{"t1": {"d1"}}
+
+// testDeps are the dependencies of a poller of the tests: no invoker, and the
+// domains of testDomains.
+func testDeps(store *testutil.FakePersistence, broker *testutil.FakeMessaging, client cadence.Frontend) roles.Deps {
 	cfg := config.Config{}
 	cfg.CSCadencePoller.HTTP.Addr = anyPort
 	cfg.CSCadencePoller.RefreshSeconds = 1
 	cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 2
 	cfg.CSCadencePoller.Limits.MaxInflightTasksDefault = 4
-	return newPoller(roles.Deps{Config: cfg, Store: store, Broker: broker, Cadence: client}, observability.NewLoggerWithWriter("test", io.Discard))
+	return roles.Deps{Config: cfg, Store: store, Broker: broker, Cadence: client, CadenceDomains: testDomains}
+}
+
+// newTestPoller builds a poller of testDeps. A test whose activity reaches a
+// function sets p.invoker to an invoke.Func of its own.
+func newTestPoller(store *testutil.FakePersistence, broker *testutil.FakeMessaging, client cadence.Frontend) *poller {
+	return newPoller(testDeps(store, broker, client), observability.NewLoggerWithWriter("test", io.Discard))
 }
 
 // receive returns the next value of ch, or fails the test when none comes.
@@ -156,6 +166,7 @@ func TestRefreshBindingsStartsAndStopsWorkers(t *testing.T) {
 				Tenant:    "t1",
 				Namespace: "n1",
 				Name:      "w-new",
+				Domain:    "d1",
 				Enabled:   true,
 			}
 			binding.Pollers.Activity = 1

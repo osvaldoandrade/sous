@@ -250,6 +250,7 @@ func TestRefreshBindingsSpawnsWorkflowPoller(t *testing.T) {
 				Tenant:    "t1",
 				Namespace: "n1",
 				Name:      "wf-only",
+				Domain:    "d1",
 				Enabled:   true,
 				Kind:      domain.CadenceBindingKindWorkflow,
 			}

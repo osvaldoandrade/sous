@@ -71,7 +71,7 @@ To run the functions apart from the APIs, as a production installation may, star
 
 A process without the `invoker` role refuses to start without `cs_invoker_pool.url`. The two processes recognize each other by a Tikti token of the installation's codeQ key, which both read from the same configuration; no other secret is involved.
 
-`make stack-config` copies config.example.yaml, sets the addresses of the running stack and adds the codeQ credentials of the development tenants. The settings that tie the server to the stack are:
+`make stack-config` copies config.example.yaml, sets the addresses of the running stack and adds the codeQ credentials and the Cadence domains of the development tenants. The settings that tie the server to the stack are:
 
 - `plugins.authn.tikti.issuer_url: http://127.0.0.1:18081` and `audience: sous`
 - `plugins.persistence.cefasdb.addr: 127.0.0.1:18083`
@@ -79,6 +79,7 @@ A process without the `invoker` role refuses to start without `cs_invoker_pool.u
 - `plugins.messaging.codeq.base_url: http://127.0.0.1:18082`
 - `plugins.messaging.codeq.credential_file`: the API key of `sous-platform` for codeQ
 - `plugins.secrets.driver: memory`, with `acme-dev/codeq/credential` and `globex-dev/codeq/credential` in the seed
+- `cs_cadence_poller.tenant_domains`: `acme-dev` has `sous-test`, the domain that `make cadence-up` registers, and `admin-dev` has `sous-admin-test`
 - `plugins.audit.sink: stdout`
 
 The file holds credentials, so it is readable only by its owner. Run `make stack-config` again after changing config.example.yaml or resetting the stack.

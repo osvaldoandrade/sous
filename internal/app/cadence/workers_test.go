@@ -6,6 +6,8 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/osvaldoandrade/sous/internal/app/audit"
@@ -88,9 +90,78 @@ var payments = WorkerRequest{
 	ActivityMap: map[string]domain.Ref{"Charge": {Function: "charge", Alias: "prod"}},
 }
 
+// tenantDomains gives the tenant of the tests, acme, the domain of payments.
+var tenantDomains = domain.CadenceDomains{"acme": {"payments"}}
+
+// A binding names only a Cadence domain of its tenant. A create or an update
+// that names another, whether another tenant owns it or none does, is 403
+// CS_AUTHZ_DENIED, which says where the operator gives domains; it stores
+// nothing and is not audited. So a binding stored with such a domain is not
+// enabled again. Without domains, no tenant has one.
+func TestAWorkerBindingNamesOnlyADomainOfItsTenant(t *testing.T) {
+	given := domain.CadenceDomains{"acme": {"payments"}, "globex": {"shipping"}}
+	for _, tc := range []struct {
+		name    string
+		domains Domains
+		domain  string
+		owned   bool
+	}{
+		{"a domain of the tenant", given, "payments", true},
+		{"a domain no tenant owns", given, "orders", false},
+		{"a domain of another tenant", given, "shipping", false},
+		{"domains for other tenants alone", domain.CadenceDomains{"globex": {"payments"}}, "payments", false},
+		{"no domains at all", nil, "payments", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := payments
+			req.Domain = tc.domain
+			refused := func(op string, err error) {
+				t.Helper()
+				var csErr *cserrors.CSError
+				if !errors.As(err, &csErr) || csErr.Code != cserrors.CSAuthzDenied ||
+					!strings.Contains(csErr.Message, strconv.Quote(tc.domain)) || !strings.Contains(csErr.Message, "cs_cadence_poller.tenant_domains") {
+					t.Fatalf("%s of the domain %q = %v, want %s naming the domain and cs_cadence_poller.tenant_domains", op, tc.domain, err, cserrors.CSAuthzDenied)
+				}
+			}
+
+			st, tr := &store{bindings: map[string]domain.WorkerBinding{}}, &trail{}
+			svc := New(st, tr, Options{Domains: tc.domains})
+			_, err := svc.CreateWorker(t.Context(), "acme", "default", req)
+			switch _, stored := st.bindings["payments"]; {
+			case tc.owned && (err != nil || !stored || len(tr.changes) != 1):
+				t.Fatalf("the create of a domain of the tenant = %v; stored %v, audited %+v", err, stored, tr.changes)
+			case !tc.owned:
+				refused("the create", err)
+				if stored || len(tr.changes) != 0 {
+					t.Fatalf("the refused create stored %v, audited %+v", stored, tr.changes)
+				}
+			}
+
+			// A binding of the domain stored paused, as one may be from before
+			// the operator gave each tenant its domains: an update enables it
+			// only in a domain of the tenant.
+			before := domain.WorkerBinding{Tenant: "acme", Namespace: "default", Name: "payments", Domain: tc.domain, Tasklist: "activities", Enabled: false}
+			st.bindings["payments"], tr.changes = before, nil
+			on := true
+			req.Enabled = &on
+			rec, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", req)
+			if tc.owned {
+				if err != nil || !rec.Enabled || !st.bindings["payments"].Enabled || len(tr.changes) != 1 {
+					t.Fatalf("the update of a domain of the tenant = %+v, %v; stored %+v", rec, err, st.bindings["payments"])
+				}
+				return
+			}
+			refused("the update", err)
+			if !reflect.DeepEqual(st.bindings["payments"], before) || len(tr.changes) != 0 {
+				t.Fatalf("the refused update stored %+v, audited %+v", st.bindings["payments"], tr.changes)
+			}
+		})
+	}
+}
+
 func TestCreateWorkerAppliesTheDefaults(t *testing.T) {
 	st, tr := &store{bindings: map[string]domain.WorkerBinding{}}, &trail{}
-	svc := New(st, tr, Options{MaxInflightTasksDefault: 7})
+	svc := New(st, tr, Options{MaxInflightTasksDefault: 7, Domains: tenantDomains})
 	rec, err := svc.CreateWorker(t.Context(), "acme", "default", payments)
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +186,7 @@ func TestCreateWorkerAppliesTheDefaults(t *testing.T) {
 func TestAWorkerThatFailsIsNotAudited(t *testing.T) {
 	down := cserrors.New(cserrors.CSStorageUnavailable, "down")
 	tr := &trail{}
-	svc := New(&store{err: down}, tr, Options{})
+	svc := New(&store{err: down}, tr, Options{Domains: tenantDomains})
 	if _, err := svc.CreateWorker(t.Context(), "acme", "default", payments); !errors.Is(err, down) || len(tr.changes) != 0 {
 		t.Fatalf("CreateWorker = %v, audited %+v", err, tr.changes)
 	}
@@ -149,7 +220,7 @@ func TestDeleteWorker(t *testing.T) {
 // binding unless it says workflow, and enabled unless it says otherwise.
 func TestCreateWorkerKeepsTheKindAndTheCodecs(t *testing.T) {
 	st := &store{bindings: map[string]domain.WorkerBinding{}}
-	svc := New(st, nil, Options{})
+	svc := New(st, nil, Options{Domains: tenantDomains})
 	rec, err := svc.CreateWorker(t.Context(), "acme", "default", payments)
 	if err != nil || rec.Kind != domain.CadenceBindingKindActivity || rec.InputCodec != "" || !rec.Enabled {
 		t.Fatalf("a binding that names no kind = %+v, %v", rec, err)
@@ -174,7 +245,7 @@ func TestCreateWorkerKeepsTheKindAndTheCodecs(t *testing.T) {
 		t.Fatalf("a codec the poller does not have = %v", err)
 	}
 	// The poller may have more codecs than the built-in ones.
-	known := New(st, nil, Options{CodecKnown: func(name string) bool { return name == "protobuf" || builtinCodec(name) }})
+	known := New(st, nil, Options{CodecKnown: func(name string) bool { return name == "protobuf" || builtinCodec(name) }, Domains: tenantDomains})
 	if _, err := known.UpdateWorker(t.Context(), "acme", "default", "payments", req); err != nil {
 		t.Fatalf("a codec the poller has = %v", err)
 	}
@@ -218,7 +289,7 @@ func TestGetAndListWorkers(t *testing.T) {
 // of the path, and is audited as such.
 func TestUpdateWorker(t *testing.T) {
 	st, tr := &store{bindings: map[string]domain.WorkerBinding{}}, &trail{}
-	svc := New(st, tr, Options{MaxInflightTasksDefault: 4})
+	svc := New(st, tr, Options{MaxInflightTasksDefault: 4, Domains: tenantDomains})
 	if _, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", payments); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("updating a binding that does not exist = %v", err)
 	}
@@ -243,7 +314,7 @@ func TestUpdateWorker(t *testing.T) {
 // CS_ALREADY_EXISTS and changes nothing. Changing it is UpdateWorker's job.
 func TestCreateWorkerRefusesANameThatIsTaken(t *testing.T) {
 	st, tr := &store{bindings: map[string]domain.WorkerBinding{}}, &trail{}
-	svc := New(st, tr, Options{})
+	svc := New(st, tr, Options{Domains: tenantDomains})
 	if _, err := svc.CreateWorker(t.Context(), "acme", "default", payments); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +335,7 @@ func TestCreateWorkerRefusesANameThatIsTaken(t *testing.T) {
 // the binding that was stored stays.
 func TestCreateWorkerThatLosesTheNameIsRefused(t *testing.T) {
 	st, tr := &store{bindings: map[string]domain.WorkerBinding{}}, &trail{}
-	svc := New(st, tr, Options{})
+	svc := New(st, tr, Options{Domains: tenantDomains})
 	st.afterRead = func() { st.bindings["payments"] = domain.WorkerBinding{Name: "payments", Tasklist: "elsewhere"} }
 	_, err := svc.CreateWorker(t.Context(), "acme", "default", payments)
 	var csErr *cserrors.CSError
@@ -284,7 +355,7 @@ func TestUpdateWorkerIsCrossedByOtherRequests(t *testing.T) {
 	req.Tasklist = "other"
 	t.Run("a delete", func(t *testing.T) {
 		st, tr := &store{bindings: map[string]domain.WorkerBinding{"payments": {Name: "payments"}}}, &trail{}
-		svc := New(st, tr, Options{})
+		svc := New(st, tr, Options{Domains: tenantDomains})
 		st.afterRead = func() { delete(st.bindings, "payments") }
 		if _, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", req); !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("the update crossed by a delete = %v, want domain.ErrNotFound", err)
@@ -295,7 +366,7 @@ func TestUpdateWorkerIsCrossedByOtherRequests(t *testing.T) {
 	})
 	t.Run("another update", func(t *testing.T) {
 		st, tr := &store{bindings: map[string]domain.WorkerBinding{"payments": {Name: "payments"}}}, &trail{}
-		svc := New(st, tr, Options{})
+		svc := New(st, tr, Options{Domains: tenantDomains})
 		st.afterRead = func() { st.bindings["payments"] = domain.WorkerBinding{Name: "payments", Tasklist: "elsewhere"} }
 		rec, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", req)
 		if err != nil || rec.Tasklist != "other" || st.bindings["payments"].Tasklist != "other" || len(tr.changes) != 1 {
@@ -304,7 +375,7 @@ func TestUpdateWorkerIsCrossedByOtherRequests(t *testing.T) {
 	})
 	t.Run("a binding that keeps changing", func(t *testing.T) {
 		st, tr := &store{bindings: map[string]domain.WorkerBinding{"payments": {Name: "payments"}}}, &trail{}
-		svc := New(st, tr, Options{})
+		svc := New(st, tr, Options{Domains: tenantDomains})
 		var cross func()
 		cross = func() {
 			changed := st.bindings["payments"]

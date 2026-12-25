@@ -372,6 +372,8 @@ cs_cadence_poller:
     #   cert_file: /etc/cadence/client.pem
     #   key_file: /etc/cadence/client.key
     #   server_name: cadence-frontend
+  # tenant_domains:
+  #   acme: [orders, billing]
   http:
     addr: :8084
   refresh_seconds: 10
@@ -389,6 +391,7 @@ cs_cadence_poller:
 - `cadence.tls.ca_file` — PEM file of the authorities the frontend's certificate must come from. Empty means those of the system.
 - `cadence.tls.cert_file`, `cadence.tls.key_file` — client certificate and key, for a frontend that asks for one. Both or neither; one without the other fails the load of the file.
 - `cadence.tls.server_name` — the name the frontend's certificate must have, when it is not the host of `addr`.
+- `tenant_domains` — the Cadence domains of each tenant, by tenant: `acme: [orders, billing]`. Cadence keeps nothing apart but its domains, and whoever names a domain and a task list takes their tasks, so a tenant's worker bindings name only its domains: the control plane refuses a binding of another domain with `403 CS_AUTHZ_DENIED`, and the poller does not poll a stored one, which it logs and counts in `cs_cadence_bindings_unowned` (see [Domains](Event-Sources-Cadence-Activities#domains)). A domain belongs to one tenant at most: a domain given to two tenants, or twice to one, and a tenant or a domain without a name, fail the load of the file. A tenant left out has no domain, so an installation with Cadence lists every tenant that binds workers. A process reads the setting when it starts. The Helm chart renders it from `cadenceTenantDomains`; the local stack gives `acme-dev` the domain `sous-test` and `admin-dev` the domain `sous-admin-test`.
 - `http.addr` — listen address of the poller, where it serves `/healthz`, `/readyz` and `/metrics`. A file that leaves it out, or leaves it empty, gets `:8084`, the port the role had while its address could not be set, so an installation that sets nothing keeps it. A process without the `cadence` role does not listen there.
 - `refresh_seconds` — how often the poller re-reads the worker bindings and reconciles its long polls: it starts those of new or re-enabled bindings, restarts those of changed ones, and stops those of deleted or disabled ones. The example sets `10`; a missing value or one below `1` means one second.
 - `heartbeat.max_per_second` — how many heartbeats of one activity go to Cadence each second, at most. A heartbeat that comes sooner after the last one sent is not sent, and gets the answer the last one got. The example sets `2`; a missing value or one below `1` means `1`. See [Heartbeats](Event-Sources-Cadence-Activities#heartbeats).

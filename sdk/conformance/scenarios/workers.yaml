@@ -5,10 +5,12 @@ description: >-
   the control plane keeps whether Cadence runs or not: created, refused under
   a taken name with 409, read, listed and paged, updated, deleted, and not
   found after. The bindings are disabled, so no poller reaches for Cadence.
+  They name sous-test, the domain the stack gives the tenant: a binding of a
+  domain the tenant is not given is refused with 403.
 namespace: "conf-${run}"
 vars:
   fn: "conf-${run}-activity"
-  domain: "conformance-${run}"
+  domain: sous-test
 steps:
   - name: create the function the bindings run
     call: functions.create
@@ -51,6 +53,19 @@ steps:
       body: *binding
     expect:
       error: {status: 409, code: CS_ALREADY_EXISTS}
+  - name: a domain the tenant is not given
+    call: workers.create
+    args:
+      body:
+        name: bind-c
+        domain: "conformance-${run}"
+        tasklist: tasks
+        worker_id: "conf-${run}"
+        activity_map:
+          Greet: {function: "${fn}", alias: live}
+        enabled: false
+    expect:
+      error: {status: 403, code: CS_AUTHZ_DENIED}
   - name: bind a second task list
     call: workers.create
     args:
@@ -118,4 +133,5 @@ steps:
 cleanup:
   - {call: workers.delete, args: {name: bind-a}}
   - {call: workers.delete, args: {name: bind-b}}
+  - {call: workers.delete, args: {name: bind-c}}
   - {call: functions.delete, args: {function: "${fn}"}}

@@ -169,7 +169,7 @@ The publish fails with `422 CS_WORKFLOW_NON_DETERMINISTIC`, and the CLI exits `1
 
 ## 6. Bind the task list
 
-One task list, `provision`, carries both the decision tasks of the workflow and the activity tasks of its activities, since `scheduleActivity` without a `taskList` option schedules on the workflow's own. It takes two bindings.
+One task list, `provision`, carries both the decision tasks of the workflow and the activity tasks of its activities, since `scheduleActivity` without a `taskList` option schedules on the workflow's own. It takes two bindings. Both name the domain `sous-test`, which `.stack/run/sous.yaml` gives the tenant `acme-dev` in `cs_cadence_poller.tenant_domains`: a tenant binds only the domains it is given, and a binding of another is refused with `403 CS_AUTHZ_DENIED` (see [Domains](Event-Sources-Cadence-Activities#domains)). A configuration written before the stack gave tenants their domains needs `make stack-config` again.
 
 The workflow binding takes the decision tasks and maps the workflow type `provision` to the workflow:
 
