@@ -82,7 +82,9 @@ type compiledPolicy struct {
 }
 
 type job struct {
-	run    runMessage
+	run runMessage
+	// bundle are the bytes of the bundle as the process was sent them, the
+	// same for every invocation.
 	bundle []byte
 	// ctx ends when the caller of the invocation went away, and stop ends
 	// it once the invocation is over.
@@ -206,6 +208,9 @@ func samePolicy(a, b egress.Policy) bool {
 // listen takes what the invoker sends: invocations, the answers to what the
 // running function asked, and word that its caller went away.
 func (c *child) listen() {
+	// The bundle is sent once, and every invocation gets the bytes it came
+	// in, which nothing changes: the runtimes know a bundle again by its
+	// bytes, and read it once (runtime.OpenBundles).
 	var bundle []byte
 	for {
 		kind, payload, err := readFrame(c.r, maxFrameBytes)

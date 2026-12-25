@@ -100,6 +100,10 @@ func TestMain(m *testing.M) {
 			}()
 		}
 		select {}
+	case "bundles":
+		// Runs functions as usual, and answers for one of cs-python with
+		// what the open bundles of the process count.
+		RunIfChild(reportsOpenBundles)
 	}
 	RunIfChild(testRuntimes)
 	// As cs-server does, and as the tests of what a function can reach
