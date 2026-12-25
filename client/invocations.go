@@ -79,7 +79,7 @@ func (s *InvocationsService) Wait(ctx context.Context, activationID string, opts
 	var activation api.Activation
 	for {
 		started := s.c.t.now()
-		read, err := s.c.Activations.wait(ctx, activationID, s.c.hold(ctx), opts)
+		read, err := s.c.Activations.wait(ctx, activationID, s.c.hold(ctx, maxHold), opts)
 		if err != nil {
 			return activation, err
 		}
@@ -105,10 +105,11 @@ func final(status string) bool {
 	return status != api.ActivationQueued && status != api.ActivationRunning
 }
 
-// hold is how long a request for an activation is held, within the deadline
-// of ctx and the timeout of the HTTP client.
-func (c *Client) hold(ctx context.Context) time.Duration {
-	hold := maxHold
+// hold is how long a request for an activation is held when want is asked
+// for: maxHold at most, within the deadline of ctx and the timeout of the
+// HTTP client, in whole seconds and minHold at least.
+func (c *Client) hold(ctx context.Context, want time.Duration) time.Duration {
+	hold := min(want, maxHold)
 	if deadline, ok := ctx.Deadline(); ok {
 		hold = min(hold, time.Until(deadline)-holdMargin)
 	}

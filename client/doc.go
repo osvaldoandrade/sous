@@ -21,7 +21,8 @@
 // context, and ends with it.
 //
 // A call takes options after its arguments, such as IdempotencyKey, which
-// makes it take effect once whatever the number of times it is sent.
+// makes it take effect once whatever the number of times it is sent, or
+// Wait, which holds a read of an activation until it ends.
 //
 // # Tokens
 //

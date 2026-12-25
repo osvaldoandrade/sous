@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // A CallOption changes one call: the headers it sends, or a parameter that
@@ -16,6 +17,8 @@ type callOptions struct {
 	idempotencyKey string
 	header         http.Header
 	query          url.Values
+	// wait is how long Activations.Get asks the server to hold its answer.
+	wait time.Duration
 }
 
 func applyOptions(opts []CallOption) callOptions {
@@ -74,6 +77,18 @@ func IncludeDeleted() CallOption {
 		}
 		o.query.Set("include_deleted", "true")
 	}
+}
+
+// Wait makes Activations.Get wait for the activation to end, d at most: the
+// server holds its answer while the activation is queued or running, and
+// answers when it ended or when the wait is over, with the activation either
+// way, whose status says which (GET .../activations/{activation_id}?wait=).
+// The hold is in whole seconds, one at least and 60 at most, and shorter when
+// the context of the call or the timeout of the HTTP client ends sooner, as
+// Invocations.Wait holds its reads. A d of 0 or less waits for nothing. Other
+// calls ignore it.
+func Wait(d time.Duration) CallOption {
+	return func(o *callOptions) { o.wait = d }
 }
 
 // NewIdempotencyKey returns a new random key for IdempotencyKey: 32

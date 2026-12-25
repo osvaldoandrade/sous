@@ -65,11 +65,16 @@ func (s *ActivationsService) List(ctx context.Context, opts ActivationListOption
 	})
 }
 
-// Get reads an activation as it is now. One that ended and whose record
-// expired is an *APIError CS_ACTIVATION_TTL_EXPIRED with status 410.
-// Invocations.Wait waits for it to end.
+// Get reads an activation as it is now, or, with the option Wait, as it is
+// when it ended or when the wait is over: its status says which. One that
+// ended and whose record expired is an *APIError CS_ACTIVATION_TTL_EXPIRED
+// with status 410. Invocations.Wait reads it until it ends.
 func (s *ActivationsService) Get(ctx context.Context, activationID string, opts ...CallOption) (api.Activation, error) {
-	return s.wait(ctx, activationID, 0, opts)
+	var hold time.Duration
+	if wait := applyOptions(opts).wait; wait > 0 {
+		hold = s.c.hold(ctx, wait)
+	}
+	return s.wait(ctx, activationID, hold, opts)
 }
 
 // wait reads an activation, held up to hold while it is queued or running

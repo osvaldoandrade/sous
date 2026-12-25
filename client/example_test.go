@@ -222,6 +222,30 @@ func ExampleActivationsService_ListPage() {
 	// a1 c2
 }
 
+// An activation as it is when it ended, or after half a minute if it runs
+// longer: the server holds the answer while the activation runs.
+func ExampleActivationsService_Get() {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Println(r.URL.Path, r.URL.Query().Encode())
+		_, _ = w.Write([]byte(`{"activation_id":"a1","status":"success"}`))
+	}))
+	defer srv.Close()
+	c, err := client.New(client.Options{BaseURL: srv.URL, Tenant: "acme"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	activation, err := c.Activations.Get(context.Background(), "a1", client.Wait(30*time.Second))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(activation.Status)
+	// Output:
+	// /v1/tenants/acme/activations/a1 wait=30s
+	// success
+}
+
 // The signature of a publish, as Deploy asks Sign for it: the example of
 // wiki/Managing-Functions-Signing-and-SBOM.md, signed with the seed of its
 // key. The 64-byte key that SigningKeys.Rotate returns signs alike.

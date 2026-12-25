@@ -111,7 +111,7 @@ func (s *LogsService) Follow(ctx context.Context, activationID string, opts List
 			started := s.c.t.now()
 			hold := time.Duration(0)
 			if !f.ended {
-				hold = s.c.hold(ctx)
+				hold = s.c.hold(ctx, maxHold)
 			}
 			page, err := s.page(ctx, activationID, opts, hold)
 			if err != nil {
