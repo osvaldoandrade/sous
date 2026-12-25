@@ -161,7 +161,8 @@ impl Functions {
     /// 3. It uploads a draft of `manifest.json`, the entry file of the runtime
     ///    (`function.js`, `function.py` or `module.wasm`) and the files that
     ///    the manifest's imports name by `path`, none of which may be outside
-    ///    the directory.
+    ///    the directory, nor be read through a symbolic link that leads out
+    ///    of it: such a file ends the deploy with [`Error::Io`].
     /// 4. It publishes the draft, signed by the options'
     ///    [signer](DeployOptions::with_signer) when they have one, and points
     ///    the alias of the options at the new version.
@@ -588,7 +589,7 @@ fn entry_file(runtime: &str) -> &'static str {
 impl Bundle {
     fn read(dir: &Path, name: Option<&str>) -> Result<Bundle> {
         let manifest_path = dir.join("manifest.json");
-        let raw = read_file(&manifest_path)?;
+        let raw = read_inside(dir, Path::new("manifest.json"))?;
         let manifest: Manifest = serde_json::from_slice(&raw).map_err(|e| Error::Manifest {
             path: manifest_path.clone(),
             reason: format!("not valid JSON: {e}"),
@@ -620,7 +621,7 @@ impl Bundle {
 
         let mut files = BTreeMap::new();
         files.insert("manifest.json".to_owned(), raw);
-        files.insert(entry.clone(), read_file(&dir.join(&entry))?);
+        files.insert(entry.clone(), read_inside(dir, Path::new(&entry))?);
         // Imports by path are files of the bundle, which the server freezes
         // into it at publish time.
         for (specifier, import) in manifest.imports.iter().flatten() {
@@ -637,7 +638,7 @@ impl Bundle {
                 .collect::<Vec<_>>()
                 .join("/");
             if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(key) {
-                slot.insert(read_file(&dir.join(&relative))?);
+                slot.insert(read_inside(dir, &relative)?);
             }
         }
 
@@ -657,11 +658,27 @@ impl Bundle {
     }
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })
+/// Reads the file `file` of the function directory `dir`, where the system
+/// resolves it. A symbolic link, of the file or of a directory on the way to
+/// it, may lead out of the directory: such a file is refused, so that the
+/// function of a repository from somewhere else sends no file of this
+/// machine as its code.
+fn read_inside(dir: &Path, file: &Path) -> Result<Vec<u8>> {
+    let path = dir.join(file);
+    let read = || {
+        let resolved = std::fs::canonicalize(&path)?;
+        if !resolved.starts_with(std::fs::canonicalize(dir)?) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "it is {}, outside the function directory: a symbolic link leads out of it",
+                    resolved.display()
+                ),
+            ));
+        }
+        std::fs::read(resolved)
+    };
+    read().map_err(|source| Error::Io { path, source })
 }
 
 fn directory_name(dir: &Path) -> Option<String> {

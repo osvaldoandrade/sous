@@ -374,6 +374,78 @@ func TestDeployRefusesWhatItCannotPublish(t *testing.T) {
 	}
 }
 
+// No file of the bundle is read through a symbolic link that leads out of
+// the directory: the function of a repository from somewhere else would send
+// a file of this machine as its code.
+func TestDeployReadsNoFileThroughALinkOutOfTheDirectory(t *testing.T) {
+	const secret = "a file of this machine"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		// link is made in the directory, to target.
+		link, target string
+		// uploaded is the content of function.js when the deploy is not
+		// refused.
+		uploaded string
+	}{
+		{
+			name:  "the entry file",
+			files: map[string]string{"manifest.json": `{}`},
+			link:  "function.js", target: filepath.Join("..", "secret.js"),
+		},
+		{
+			name:  "the manifest",
+			files: map[string]string{"function.js": "x"},
+			link:  "manifest.json", target: filepath.Join("..", "manifest.json"),
+		},
+		{
+			name:  "a directory on the way to an import",
+			files: map[string]string{"manifest.json": `{"imports":{"x":{"path":"lib/secret.js"}}}`, "function.js": "x"},
+			link:  "lib", target: filepath.Join("..", "lib"),
+		},
+		{
+			name:  "a link that stays inside is followed",
+			files: map[string]string{"manifest.json": `{}`, "src/function.js": "inside"},
+			link:  "function.js", target: filepath.Join("src", "function.js"),
+			uploaded: "inside",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}}
+			h := newHarness(t, p.answer)
+			dir := functionDir(t, "reconcile", tc.files)
+			// What the links lead to, next to the directory.
+			parent := filepath.Dir(dir)
+			for file, data := range map[string]string{"secret.js": secret, "manifest.json": `{}`, "lib/secret.js": secret} {
+				path := filepath.Join(parent, filepath.FromSlash(file))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(tc.target, filepath.Join(dir, tc.link)); err != nil {
+				t.Skipf("this system makes no symbolic link: %v", err)
+			}
+			_, err := h.c.Functions.Deploy(context.Background(), dir, DeployOptions{})
+			if tc.uploaded != "" {
+				if err != nil || string(p.uploaded["function.js"]) != tc.uploaded {
+					t.Fatalf("uploaded %q (%v), want %q", p.uploaded["function.js"], err, tc.uploaded)
+				}
+				return
+			}
+			var refused *fs.PathError
+			if !errors.As(err, &refused) {
+				t.Fatalf("error %v, want the refusal of the path", err)
+			}
+			if sent := h.requests(); len(sent) != 0 {
+				t.Errorf("%d requests were sent", len(sent))
+			}
+		})
+	}
+}
+
 func TestDeployReportsTheStepsItDid(t *testing.T) {
 	p := &controlPlane{functions: map[string]api.Function{}, failPublish: http.StatusBadRequest}
 	h := newHarness(t, p.answer)

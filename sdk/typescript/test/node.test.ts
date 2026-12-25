@@ -124,3 +124,30 @@ test("the files that imports name by path are read, and none may be outside the 
   await symlink(join(outside, "secret.js"), join(linked, "lib", "secret.js"));
   await assert.rejects(readFunctionDirectory(linked), /is outside/);
 });
+
+test("no file of the function is read through a symbolic link that leads out of the directory", async (t) => {
+  const outside = await directory(t, { "secret.js": "a file of this machine", "manifest.json": "{}", "lib/secret.js": "a file of this machine" });
+  const refused = (file: string) => (e: unknown) => e instanceof SousError && e.message.includes(`${file} is outside`);
+
+  const entry = await directory(t, { "manifest.json": "{}" });
+  await symlink(join(outside, "secret.js"), join(entry, "function.js"));
+  await assert.rejects(readFunctionDirectory(entry), refused("function.js"));
+
+  const manifestLink = await directory(t, { "function.js": "x" });
+  await symlink(join(outside, "manifest.json"), join(manifestLink, "manifest.json"));
+  await assert.rejects(readFunctionDirectory(manifestLink), refused("manifest.json"));
+
+  const onTheWay = await directory(t, { "manifest.json": JSON.stringify({ imports: { s: { path: "lib/secret.js" } } }), "function.js": "x" });
+  await symlink(join(outside, "lib"), join(onTheWay, "lib"));
+  await assert.rejects(readFunctionDirectory(onTheWay), refused("lib/secret.js"));
+
+  // A link that stays inside is followed, and so is a directory that is itself a link.
+  const inside = await directory(t, { "manifest.json": "{}", "src/function.js": "inside", "..notes.js": "a name that starts with two dots" });
+  await symlink(join("src", "function.js"), join(inside, "function.js"));
+  const viaLink = join(outside, "current");
+  await symlink(inside, viaLink);
+  for (const dir of [inside, viaLink]) {
+    const source = await readFunctionDirectory(dir);
+    assert.equal(Buffer.from(source.files["function.js"] as Uint8Array).toString(), "inside");
+  }
+});

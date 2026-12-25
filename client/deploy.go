@@ -207,11 +207,11 @@ func functionName(opts DeployOptions, m manifest, dir string) (string, error) {
 // The files are manifest.json, the entry file of the runtime the manifest
 // names (function.js for cs-js, function.py for cs-python, module.wasm for
 // cs-wasm), and the files that its imports name by path. None may be outside
-// dir. The publish sends the configuration the version is stored with: the
-// one of opts with the manifest's limits and capabilities filled in, every
-// field explicit, which is what Sign is given to sign. The creation and the
-// publish carry Idempotency-Keys of their own, so that the client can repeat
-// them.
+// dir, nor be read through a symbolic link that leads out of it. The publish
+// sends the configuration the version is stored with: the one of opts with
+// the manifest's limits and capabilities filled in, every field explicit,
+// which is what Sign is given to sign. The creation and the publish carry
+// Idempotency-Keys of their own, so that the client can repeat them.
 func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOptions) (DeployResult, error) {
 	var result DeployResult
 	m, files, err := readFunctionDir(dir)
@@ -276,7 +276,8 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 	return result, nil
 }
 
-// readFunctionDir reads manifest.json in dir and the files of the bundle.
+// readFunctionDir reads manifest.json in dir and the files of the bundle,
+// through an os.Root of dir: no name and no symbolic link leads out of it.
 func readFunctionDir(dir string) (manifest, map[string][]byte, error) {
 	var m manifest
 	root, err := os.OpenRoot(dir)

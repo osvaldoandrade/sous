@@ -332,6 +332,92 @@ async fn deploy_names_the_function_as_its_options_its_manifest_or_its_directory(
     assert_eq!(count(&server).await, before);
 }
 
+/// No file of the bundle is read through a symbolic link that leads out of
+/// the directory: the function of a repository from somewhere else would send
+/// a file of this machine as its code.
+#[cfg(unix)]
+#[tokio::test]
+async fn deploy_reads_no_file_through_a_link_out_of_the_directory() {
+    use std::os::unix::fs::symlink;
+
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    let outside = TempDir::new(&[
+        ("secret.js", b"a file of this machine"),
+        ("manifest.json", br#"{"name":"hello"}"#),
+        ("lib/secret.js", b"a file of this machine"),
+    ]);
+    let refused = async |dir: &TempDir, file: &str| {
+        let err = client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+            .expect_err("a link out of the directory");
+        assert!(
+            matches!(&err, Error::Io { path, source }
+                if path.ends_with(file) && source.kind() == std::io::ErrorKind::InvalidInput),
+            "{file}: {err:?}"
+        );
+    };
+
+    let entry = TempDir::new(&[("manifest.json", br#"{"name":"hello"}"#)]);
+    symlink(
+        outside.path().join("secret.js"),
+        entry.path().join("function.js"),
+    )
+    .expect("link");
+    refused(&entry, "function.js").await;
+
+    let manifest = TempDir::new(&[("function.js", b"x")]);
+    symlink(
+        outside.path().join("manifest.json"),
+        manifest.path().join("manifest.json"),
+    )
+    .expect("link");
+    refused(&manifest, "manifest.json").await;
+
+    let on_the_way = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","imports":{"s":{"path":"lib/secret.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+    ]);
+    symlink(outside.path().join("lib"), on_the_way.path().join("lib")).expect("link");
+    refused(&on_the_way, "lib/secret.js").await;
+    assert_eq!(count(&server).await, 0);
+
+    // A link that stays inside is followed, and so is a directory that is
+    // itself a link.
+    let inside = TempDir::new(&[
+        ("manifest.json", br#"{"name":"hello"}"#),
+        ("src/function.js", b"inside"),
+    ]);
+    symlink("src/function.js", inside.path().join("function.js")).expect("link");
+    let via_link = outside.path().join("current");
+    symlink(inside.path(), &via_link).expect("link");
+    for dir in [inside.path(), via_link.as_path()] {
+        client
+            .functions()
+            .deploy(dir, DeployOptions::default())
+            .await
+            .expect("a link inside the directory");
+    }
+    let uploads: Vec<Value> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .map(|r| serde_json::from_slice(&r.body).expect("json"))
+        .collect();
+    assert_eq!(uploads.len(), 2);
+    for upload in uploads {
+        assert_eq!(decoded(&upload["files"], "function.js"), b"inside");
+    }
+}
+
 /// A function that exists runs on the runtime it was created with: a deploy
 /// of a manifest that names another is refused before anything is uploaded.
 #[tokio::test]

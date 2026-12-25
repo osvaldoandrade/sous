@@ -228,7 +228,7 @@ while let Some(entry) = lines.try_next().await? {
 
 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
 2. It creates the function when it does not exist, and refuses one that exists on another runtime than the manifest's, with `Error::Manifest`, before it uploads anything.
-3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory, nor be read through a symbolic link that leads out of it.
 4. It publishes the draft and points the alias of the options at the new version with `setAlias`.
 
 The function is the one `DeployOptions::name` names, or else the `name` of the manifest, or else the one named as the directory, by the base name of its absolute path. A name of the options that is empty and one of the manifest that is blank count as none.
