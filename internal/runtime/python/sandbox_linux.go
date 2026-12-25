@@ -21,8 +21,9 @@ import (
 // namespace, in which it is an unprivileged user; a process namespace, in
 // which it is the first process and sees no other; a mount namespace, whose
 // root holds only what python3 needs to start, read-only, and the scratch
-// directory of the activation; a network namespace with nothing in it but a
-// loopback of its own; and an IPC and a host-name namespace of its own.
+// directory of the activation, which is a tmpfs of that namespace, held to a
+// quota; a network namespace with nothing in it but a loopback of its own; and
+// an IPC and a host-name namespace of its own.
 //
 // Go starts a process in new namespaces, but runs no code of the caller in
 // it before the program it starts: someone has to build the root of the
@@ -54,9 +55,13 @@ type sandboxSpec struct {
 	// Root is an empty directory, on the host, that the root of the
 	// interpreter is built on.
 	Root string `json:"root"`
-	// Work is the scratch directory, on the host. The interpreter sees it as
-	// sandboxWork, and as /tmp.
+	// Work is the directory, on the host, that holds the files the
+	// interpreter starts with. The sandbox copies them into its scratch
+	// directory, which the interpreter sees as sandboxWork, and as /tmp.
 	Work string `json:"work"`
+	// Quota is how many bytes the scratch directory may hold besides those
+	// files.
+	Quota int64 `json:"quota"`
 	// Visible are the paths of the host the interpreter sees, read-only,
 	// where they are on the host.
 	Visible []string `json:"visible"`
@@ -74,36 +79,45 @@ type outerIDs struct {
 	GID int `json:"gid"`
 }
 
-// openPlace makes the place of one interpreter: closed off in namespaces of
-// its own when isolate says so, or the user of the server otherwise, with a
-// scratch directory that may hold quota bytes besides the files the
-// interpreter starts with. Nothing holds the scratch directory of a sandbox
-// to the quota yet.
+// openPlace makes the place of one interpreter, whose scratch directory may
+// hold quota bytes besides the files the interpreter starts with: closed off
+// in namespaces of its own when isolate says so, or the user of the server
+// otherwise.
 func openPlace(isolate bool, quota int64) (place, error) {
 	if !isolate {
 		return newSharedPlace(quota)
 	}
-	return newSandboxPlace()
+	return newSandboxPlace(quota)
 }
 
 // sandboxPlace is the place of an interpreter closed off in namespaces of its
 // own.
 type sandboxPlace struct {
-	// base holds root and work, and goes when the activation ends.
+	// base holds root and work, and goes when the activation ends. The
+	// runner writes the files the interpreter starts with to work; what the
+	// function writes stays in the sandbox.
 	base, root, work string
 	// uid and gid are who the interpreter is outside its namespaces.
 	uid, gid int
+	// quota is how many bytes the scratch directory of the sandbox may hold
+	// besides the files of work.
+	quota int64
 }
 
-// newSandboxPlace makes the directories of a sandbox. The interpreter is the
-// user of the server outside its namespaces, unless the server runs as root:
-// then it is nobody, so that nothing of a function ever runs as root.
-func newSandboxPlace() (*sandboxPlace, error) {
+// newSandboxPlace makes the directories of a sandbox whose scratch directory
+// may hold quota bytes besides the files the interpreter starts with. The
+// interpreter is the user of the server outside its namespaces, unless the
+// server runs as root: then it is nobody, so that nothing of a function ever
+// runs as root.
+func newSandboxPlace(quota int64) (*sandboxPlace, error) {
 	base, err := os.MkdirTemp("", "cs-py-")
 	if err != nil {
 		return nil, err
 	}
-	p := &sandboxPlace{base: base, root: filepath.Join(base, "root"), work: filepath.Join(base, "work"), uid: os.Getuid(), gid: os.Getgid()}
+	p := &sandboxPlace{
+		base: base, root: filepath.Join(base, "root"), work: filepath.Join(base, "work"),
+		uid: os.Getuid(), gid: os.Getgid(), quota: quota,
+	}
 	if os.Geteuid() == 0 {
 		p.uid, p.gid = nobody, nobody
 	}
@@ -120,9 +134,12 @@ func (p *sandboxPlace) scratch() string { return p.work }
 func (p *sandboxPlace) workDir() string { return sandboxWork }
 func (p *sandboxPlace) remove()         { _ = os.RemoveAll(p.base) }
 
-// begin has nothing to note, and withinQuota nothing to measure: the scratch
-// directory of a sandbox has no quota yet.
-func (p *sandboxPlace) begin()            {}
+// begin has nothing to note: the sandbox counts the files of work itself,
+// as it copies them (mountScratch).
+func (p *sandboxPlace) begin() {}
+
+// withinQuota is true: the system holds the scratch directory of a sandbox
+// to its quota, at every write.
 func (p *sandboxPlace) withinQuota() bool { return true }
 
 // run starts cmd in the sandbox and waits for it. c is told once the sandbox
@@ -170,6 +187,7 @@ func (p *sandboxPlace) confine(cmd *exec.Cmd, report *os.File) error {
 	spec := sandboxSpec{
 		Root:     p.root,
 		Work:     p.work,
+		Quota:    p.quota,
 		Visible:  visiblePaths(cmd.Path),
 		StatusFD: 3 + len(cmd.ExtraFiles),
 	}

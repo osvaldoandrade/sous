@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,8 @@ import (
 )
 
 // A sandbox that cannot be built says why, and nothing of the interpreter
-// runs.
+// runs: also when it is its scratch directory that cannot be made, or filled
+// with the files the interpreter starts with.
 func TestASandboxThatCannotBeBuiltSaysWhy(t *testing.T) {
 	requireIsolation(t)
 	for name, tc := range map[string]struct {
@@ -23,9 +25,16 @@ func TestASandboxThatCannotBeBuiltSaysWhy(t *testing.T) {
 	}{
 		"no root to build on":           {func(p *sandboxPlace) error { return os.Remove(p.root) }, "mounting the root"},
 		"no scratch directory to start": {func(p *sandboxPlace) error { return os.Remove(p.work) }, "starting the sandbox"},
+		"a scratch directory without a quota": {func(p *sandboxPlace) error {
+			p.quota = 0
+			return nil
+		}, "the scratch directory has no quota"},
+		"a file of the bundle that cannot be copied": {func(p *sandboxPlace) error {
+			return os.WriteFile(filepath.Join(p.work, entryFile), []byte("pass\n"), 0)
+		}, "copying the files the interpreter starts with"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p, err := newSandboxPlace()
+			p, err := newSandboxPlace(defaultScratch)
 			if err != nil {
 				t.Fatal(err)
 			}

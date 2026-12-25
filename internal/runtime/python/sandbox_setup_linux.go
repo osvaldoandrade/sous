@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -61,9 +63,10 @@ func enterSandbox(raw string) {
 	_, _ = status.WriteString(err.Error())
 }
 
-// buildSandbox builds the root of the interpreter on spec.Root, makes it the
-// root of this mount namespace, and moves into the scratch directory. Only
-// the mount namespace of this process sees any of it.
+// buildSandbox builds the root of the interpreter on spec.Root, with its
+// scratch directory in it, makes it the root of this mount namespace, and
+// moves into the scratch directory. Only the mount namespace of this process
+// sees any of it.
 func buildSandbox(spec sandboxSpec) error {
 	if spec.MapTo != nil {
 		if err := mapIDs(*spec.MapTo); err != nil {
@@ -85,16 +88,17 @@ func buildSandbox(spec sandboxSpec) error {
 	if err := showDevices(root); err != nil {
 		return err
 	}
-	// The scratch directory, which is also the interpreter's /tmp. Nothing
-	// in it can be run as a program or loaded as a library.
-	for _, at := range []string{sandboxWork, "/tmp"} {
-		target := filepath.Join(root, at)
-		if err := os.Mkdir(target, 0o750); err != nil {
-			return err
-		}
-		if err := bind(spec.Work, target, unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC); err != nil {
-			return fmt.Errorf("showing the scratch directory: %w", err)
-		}
+	// The scratch directory, which is also the interpreter's /tmp: one
+	// directory under two names, with one quota.
+	work, tmp := filepath.Join(root, sandboxWork), filepath.Join(root, "tmp")
+	if err := mountScratch(spec.Work, work, quotaOf(spec.Quota)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(tmp, 0o750); err != nil {
+		return err
+	}
+	if err := bind(work, tmp, scratchFlags); err != nil {
+		return fmt.Errorf("showing the scratch directory as /tmp: %w", err)
 	}
 	if err := showProc(root); err != nil {
 		return err
@@ -103,6 +107,106 @@ func buildSandbox(spec sandboxSpec) error {
 		return fmt.Errorf("naming the host: %w", err)
 	}
 	return enterRoot(root)
+}
+
+// scratchFlags are the flags of the mounts of the scratch directory: nothing
+// in it can be run as a program or loaded as a library, none of its files is
+// a device, and none lends the privileges of its owner.
+const scratchFlags = unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC
+
+// mountScratch mounts the scratch directory of the interpreter on target and
+// copies into it the files the runner wrote to from, which the interpreter
+// starts with. It is a tmpfs of this mount namespace, which the user of the
+// sandbox owns. It holds those files and quota besides, in bytes and in
+// entries: the system refuses the write that would pass either, with ENOSPC,
+// for as long as the interpreter lives. What is written there is memory of
+// the sandbox, not a file of the host, and goes with the interpreter.
+func mountScratch(from, target string, quota usage) error {
+	// A size of 0 would be no limit at all.
+	if quota.bytes <= 0 || quota.entries <= 0 {
+		return errors.New("the scratch directory has no quota")
+	}
+	held, err := holds(from)
+	if err != nil {
+		return fmt.Errorf("measuring the files the interpreter starts with: %w", err)
+	}
+	if err := os.Mkdir(target, 0o750); err != nil {
+		return err
+	}
+	// The root of a tmpfs is one of its entries.
+	most := held.plus(quota).plus(usage{entries: 1})
+	options := fmt.Sprintf("mode=0700,size=%d,nr_inodes=%d", most.bytes, most.entries)
+	if err := unix.Mount("tmpfs", target, "tmpfs", scratchFlags, options); err != nil {
+		return fmt.Errorf("mounting the scratch directory: %w", err)
+	}
+	if err := copyTree(from, target); err != nil {
+		return fmt.Errorf("copying the files the interpreter starts with: %w", err)
+	}
+	return nil
+}
+
+// holds is what the files and the directories of dir take in a tmpfs. dir is
+// what the runner wrote for the interpreter (writeScratch), however deep the
+// directories of its bundle go.
+func holds(dir string) (usage, error) {
+	var held usage
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == dir {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		held.count(info)
+		return nil
+	})
+	return held, err
+}
+
+// copyTree copies the files and the directories of from into the directory
+// to, with their modes. from is what the runner wrote for the interpreter,
+// which is files and directories and nothing else.
+func copyTree(from, to string) error {
+	return filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == from {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, rel)
+		switch {
+		case info.IsDir():
+			return os.Mkdir(target, info.Mode().Perm())
+		case info.Mode().IsRegular():
+			return copyFile(path, target, info.Mode().Perm())
+		}
+		return fmt.Errorf("%s is neither a file nor a directory", rel)
+	})
+}
+
+// copyFile copies the file at from to a new file at to, with the mode perm.
+func copyFile(from, to string, perm fs.FileMode) (err error) {
+	//nolint:gosec // G304: from is a file the runner wrote for the interpreter.
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	//nolint:gosec // G304: to is under the root this process builds, named after the file it copies.
+	dst, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, dst.Close()) }()
+	_, err = io.Copy(dst, src)
+	return err
 }
 
 // mapIDs makes sandboxID, in the user namespace of this process, the user and

@@ -15,10 +15,13 @@ import (
 // so that a function does not fill the invoker, at once or a little with
 // every invocation of an interpreter that is kept.
 //
-// An interpreter that runs as the user of the server writes to a directory
-// of the host, which nothing holds to a size while it runs: the runner
-// measures it after each answer, and does not keep an interpreter whose
-// directory passed the quota (sharedPlace.withinQuota).
+// In namespaces of its own the scratch directory is a tmpfs of the sandbox,
+// as large as the files it starts with and the quota: the system refuses the
+// write that would pass it, for the whole life of the interpreter
+// (mountScratch). An interpreter that runs as the user of the server writes
+// to a directory of the host, which nothing holds to a size while it runs:
+// the runner measures it after each answer, and does not keep an interpreter
+// whose directory passed the quota (sharedPlace.withinQuota).
 
 // usage is what a scratch directory holds, counted as a tmpfs counts it: the
 // bytes of its files, each rounded up to whole pages of memory, and its
