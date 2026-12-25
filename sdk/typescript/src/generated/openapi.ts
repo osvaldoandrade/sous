@@ -1165,7 +1165,7 @@ export interface components {
             env?: {
                 [key: string]: string;
             } | null;
-            /** @description The capabilities of the manifest in the bundle, the ones the runtime enforces: kv {"prefixes", "ops"}, codeq {"publish_topics"}, http {"allow_hosts", "timeout_ms"}, and invoke {"functions"}, the functions of the tenant the function may call with cs.invoke, only when the manifest lists any. A publish request may leave them out, and the version gets the manifest's; one that names others is 400 CS_VALIDATION_FAILED with a detail for config.capabilities. A version stores and signs the manifest's. */
+            /** @description The capabilities of the manifest in the bundle, the ones the runtime enforces: kv {"prefixes", "ops"}, codeq {"publish_topics"}, http {"allow_hosts", "timeout_ms"}, invoke {"functions"}, the functions of the tenant the function may call with cs.invoke, only when the manifest lists any, and cadence {"domains"}, the Cadence domains of the tenant whose workflows the function may start and talk to, only when the manifest lists any. A publish request may leave them out, and the version gets the manifest's; one that names others is 400 CS_VALIDATION_FAILED with a detail for config.capabilities. A version stores and signs the manifest's. */
             capabilities?: Record<string, unknown> | null;
             authz?: components["schemas"]["VersionAuthz"];
             /** @description Secret references: NAME, NAME=provider/path or NAME=provider/path#json-field:key. A path may not leave the tenant. */

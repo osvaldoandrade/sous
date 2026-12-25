@@ -55,6 +55,10 @@ type ManifestCapabilities struct {
 	// Invoke lists the functions the function may call (cs.invoke). Nil, as
 	// in a manifest without the section, lets it call none.
 	Invoke *ManifestInvokeCaps `json:"invoke,omitempty"`
+	// Cadence lists the Cadence domains whose workflows the function may
+	// start and talk to (cs.cadence.startWorkflow and the calls beside
+	// it). Nil, as in a manifest without the section, lets it use none.
+	Cadence *ManifestCadenceCaps `json:"cadence,omitempty"`
 }
 
 // ManifestImport declares a single JavaScript dependency that the publisher
@@ -213,6 +217,11 @@ func (m Manifest) Validate() error {
 	}
 	if invoke := m.Capabilities.Invoke; invoke != nil {
 		if err := invoke.validate(); err != nil {
+			return err
+		}
+	}
+	if cadence := m.Capabilities.Cadence; cadence != nil {
+		if err := cadence.validate(); err != nil {
 			return err
 		}
 	}

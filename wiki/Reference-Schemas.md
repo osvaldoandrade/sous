@@ -106,6 +106,18 @@ Source: `spec/cs.function.script.v1.json`.
               "maxItems": 64
             }
           }
+        },
+        "cadence": {
+          "type": "object",
+          "description": "The Cadence domains whose workflows the function may start, signal, query, cancel, terminate, describe and read the results of, with cs.cadence.startWorkflow and the calls beside it. Each must be a domain of the tenant, which an operator gives it in cs_cadence_poller.tenant_domains: the control plane refuses a publish that names another with CS_AUTHZ_DENIED, and the invoker refuses a call to another with CS_RUNTIME_CAPABILITY_DENIED. Without it the function may use none.",
+          "required": ["domains"],
+          "properties": {
+            "domains": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+              "maxItems": 64
+            }
+          }
         }
       }
     },
@@ -183,7 +195,7 @@ Source: `spec/cs.function.script.v1.json`.
 }
 ```
 
-The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check), `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), `logs` (whether the lines of the log are also written while the function runs; see [Functions](Programming-Model-Functions#live-logs)) and `sampling` (which activations are kept in full; see [Observability](Operators-Observability#activation-sampling)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
+The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `capabilities.cadence` (the Cadence domains of the tenant whose workflows the function may start and talk to), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check), `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), `logs` (whether the lines of the log are also written while the function runs; see [Functions](Programming-Model-Functions#live-logs)) and `sampling` (which activations are kept in full; see [Observability](Operators-Observability#activation-sampling)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
 
 ## 2. InvocationRequest
 
