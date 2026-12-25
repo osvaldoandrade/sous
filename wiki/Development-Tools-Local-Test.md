@@ -45,6 +45,8 @@ Three things are worth knowing before the first run:
 
 Before the function runs, `cs` asks the storage and the queue whether they are there, as the readiness of a server does, and reads the egress policy of the tenant. A function is refused a private address as on the platform, so it cannot reach `localhost`, the gateway of the local stack included.
 
+Every run exchanges the installation's keys for access tokens at Tikti, one for the storage and one for the queue, and the tenant's key when the function publishes: `cs` keeps no token of an installation between runs. Tikti limits the exchanges of a key, to 60 a minute by default and to 600 in the local stack, so a loop of more runs a minute than that is refused tokens: the command then ends with `2`, or its function fails at the publish.
+
 ## Project layout
 
 A SOUS function project is a directory with two required files and a conventional layout for ancillary test inputs:

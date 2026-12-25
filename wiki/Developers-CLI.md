@@ -206,7 +206,7 @@ cs fn test reconcile --stack .stack/run/sous.yaml --tenant acme-dev --data '{"id
 
 The function runs as `--tenant`, which by default is `CS_TENANT` or the tenant of the profile in use, in the namespace of `--namespace`; without a tenant from any of them the command says to pass one. Its result, its error and its log are cut to the sizes the file sets (`cs_invoker_pool.limits`).
 
-Before the function runs, `cs` asks the storage and the queue whether they are there, as the readiness of a server does. A file that is not the configuration of a server ends the command with `1`, and services that do not answer end it with `2`; neither runs the function.
+Before the function runs, `cs` asks the storage and the queue whether they are there, as the readiness of a server does. A file that is not the configuration of a server ends the command with `1`, and services that do not answer end it with `2`; neither runs the function. Every run exchanges the installation's keys for tokens at Tikti, which limits the exchanges of a key a minute; [Local Test](Development-Tools-Local-Test#on-the-services-of-a-stack) says how many.
 
 The file holds the credentials of the installation, of its storage and of its queues, so `--stack` is for a stack of one's own, not for a tenant of somebody else's installation, who has an API key and tests with `cs fn deploy` and `cs invoke`. Its addresses must be reachable from this machine: those of `make stack-up` are, while the Compose stack does not publish its CefasDB and its codeQ to the host. What the run does to the keys and the topics of the tenant is real, and stays.
 
