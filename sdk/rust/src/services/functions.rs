@@ -168,13 +168,14 @@ impl Functions {
     ///    of it or whose target is an absolute path, wherever it leads, as
     ///    the Go SDK refuses it: such a file ends the deploy with
     ///    [`Error::Io`]. A link with a relative target that stays inside is
-    ///    followed. A `path` is
-    ///    a clean relative one, such as `lib/zod.js`, which is how the server
-    ///    takes the files of a bundle: another ends the deploy with
-    ///    [`Error::Manifest`] before it sends anything.
+    ///    followed. A `path` is a clean relative one, such as `lib/zod.js`,
+    ///    which is how the server takes the files of a bundle: another ends
+    ///    the deploy with [`Error::Manifest`] before it sends anything.
     /// 4. It publishes the draft, signed by the options'
-    ///    [signer](DeployOptions::with_signer) when they have one, and points
-    ///    the alias of the options at the new version.
+    ///    [signer](DeployOptions::with_signer) when they have one, naming the
+    ///    alias of the options: the server writes the version and points the
+    ///    alias at it in one operation, so the deploy does both or neither,
+    ///    as in the Go SDK. Nothing follows the publish.
     ///
     /// The function is the one the options name, or else the one the
     /// manifest names in its `name`, or else the one named as the directory,
@@ -182,10 +183,7 @@ impl Functions {
     ///
     /// The configuration of the version is the one of the options, with the
     /// limits of the manifest (`timeoutMs`, `memoryMb`, `maxConcurrency`) that
-    /// are set filling those the options leave at `None` or 0. The alias is
-    /// set with `setAlias` after the publish, rather than by the publish
-    /// itself, so that it moves also when the publish answers with a version
-    /// made before.
+    /// are set filling those the options leave at `None` or 0.
     ///
     /// The create and the publish each carry a random `Idempotency-Key`, so
     /// that the [`RetryPolicy`](crate::RetryPolicy) repeats them as it does
@@ -270,6 +268,10 @@ impl Functions {
             .upload_draft(name, UploadDraftRequest::from_files(bundle.files))
             .await?;
 
+        // The publish names the alias, as in the Go SDK: the server writes the
+        // version and points the alias at it in one operation, so the deploy
+        // does both or neither.
+        let alias = options.alias.filter(|alias| !alias.is_empty());
         let mut publish = self
             .client
             .versions()
@@ -278,7 +280,7 @@ impl Functions {
                 &PublishVersionRequest {
                     draft_id: draft.draft_id.clone(),
                     config: Some(config.clone()),
-                    alias: None,
+                    alias: alias.clone(),
                 },
             )
             .idempotency_key(publish_key);
@@ -300,16 +302,11 @@ impl Functions {
             publish = publish.signature(sign.0(draft.clone(), request).await?);
         }
         let version = publish.await?;
-
-        let alias = match options.alias.as_deref().filter(|a| !a.is_empty()) {
-            Some(alias) => Some(
-                self.client
-                    .aliases()
-                    .set(name, alias, version.version)
-                    .await?,
-            ),
-            None => None,
-        };
+        let alias = alias.map(|alias| Alias {
+            alias,
+            version: version.version,
+            updated_at_ms: version.published_at_ms,
+        });
 
         Ok(Deployment {
             function,
@@ -412,7 +409,8 @@ pub struct DeployOptions {
     /// The name of the function. When `None` or empty, the `name` of the
     /// manifest, or else the base name of the directory.
     pub name: Option<String>,
-    /// The alias to point at the new version. None when `None`.
+    /// The alias the publish points at the new version. None when `None` or
+    /// empty.
     pub alias: Option<String>,
     /// The configuration of the version. A limit left at `None` or 0 takes the
     /// manifest's, and capabilities left out take the manifest's; the deploy
@@ -503,7 +501,9 @@ pub struct Deployment {
     pub config: VersionConfig,
     /// The version the draft became.
     pub version: VersionPublished,
-    /// The alias, when the options named one.
+    /// The alias the publish pointed at the version, when the options named
+    /// one: its name, that version, and as `updated_at_ms` the time of the
+    /// publish, which wrote the alias with the version.
     pub alias: Option<Alias>,
 }
 

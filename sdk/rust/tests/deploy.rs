@@ -1,5 +1,5 @@
-//! `deploy` reads a function directory and creates, uploads, publishes and
-//! sets the alias, as `cs` does; `upload_draft` takes files or an archive.
+//! `deploy` reads a function directory and creates, uploads, and publishes
+//! naming the alias, as `cs` does; `upload_draft` takes files or an archive.
 
 mod common;
 
@@ -102,7 +102,10 @@ fn decoded(files: &Value, name: &str) -> Vec<u8> {
         .expect("base64")
 }
 
-async fn publish_and_alias(server: &MockServer, config: Value) {
+/// A control plane that takes the upload of the files of `function_dir` and
+/// their publish. It answers a `setAlias` too, which a deploy does not send,
+/// so that a test can tell what one sent.
+async fn upload_and_publish(server: &MockServer) {
     Mock::given(method("PUT"))
         .and(path(format!("{HELLO}/draft")))
         .and(header("content-type", "application/json"))
@@ -122,7 +125,6 @@ async fn publish_and_alias(server: &MockServer, config: Value) {
         .await;
     Mock::given(method("POST"))
         .and(path(format!("{HELLO}/versions")))
-        .and(body_json(json!({"draft_id": "drf_1", "config": config})))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
             "version": 7, "sha256": "cd", "published_at_ms": 6
         })))
@@ -131,13 +133,32 @@ async fn publish_and_alias(server: &MockServer, config: Value) {
         .await;
     Mock::given(method("PUT"))
         .and(path(format!("{HELLO}/aliases/prod")))
-        .and(body_json(json!({"version": 7})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "alias": "prod", "version": 7, "updated_at_ms": 8
         })))
-        .expect(1)
         .mount(server)
         .await;
+}
+
+/// The requests the server received, each as its method and path.
+async fn sent(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect()
+}
+
+/// The body of the publish the server received.
+async fn publish_body(server: &MockServer) -> Value {
+    let requests = server.received_requests().await.unwrap_or_default();
+    let publish = requests
+        .iter()
+        .find(|r| r.method.as_str() == "POST" && r.url.path() == format!("{HELLO}/versions"))
+        .expect("a publish");
+    serde_json::from_slice(&publish.body).expect("json")
 }
 
 fn function_dir() -> TempDir {
@@ -149,8 +170,11 @@ fn function_dir() -> TempDir {
     ])
 }
 
+/// The publish names the alias, as in the Go SDK: the server writes the
+/// version and points the alias at it in one operation, so a deploy does
+/// both or neither. Nothing follows the publish.
 #[tokio::test]
-async fn deploy_creates_a_missing_function_then_uploads_publishes_and_sets_the_alias() {
+async fn deploy_creates_a_missing_function_then_uploads_and_publishes_naming_the_alias() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(HELLO))
@@ -170,10 +194,7 @@ async fn deploy_creates_a_missing_function_then_uploads_publishes_and_sets_the_a
         .expect(1)
         .mount(&server)
         .await;
-    // Only the limits the manifest sets: maxConcurrency is 0.
-    // The whole configuration, every field explicit: the manifest's limits,
-    // maxConcurrency 0 included, and its capabilities.
-    publish_and_alias(&server, full_config(3000, json!([]))).await;
+    upload_and_publish(&server).await;
 
     let dir = function_dir();
     let deployed = client(&server)
@@ -185,23 +206,26 @@ async fn deploy_creates_a_missing_function_then_uploads_publishes_and_sets_the_a
     assert_eq!(deployed.function.name, "hello");
     assert_eq!(deployed.draft.draft_id, "drf_1");
     assert_eq!(deployed.version.version, 7);
-    assert_eq!(deployed.alias.map(|a| a.version), Some(7));
-    let order: Vec<String> = server
-        .received_requests()
-        .await
-        .unwrap_or_default()
-        .iter()
-        .map(|r| format!("{} {}", r.method, r.url.path()))
-        .collect();
     assert_eq!(
-        order,
+        sent(&server).await,
         [
             format!("GET {HELLO}"),
             format!("POST {FUNCTIONS}"),
             format!("PUT {HELLO}/draft"),
             format!("POST {HELLO}/versions"),
-            format!("PUT {HELLO}/aliases/prod"),
         ]
+    );
+    // The whole configuration, every field explicit: the manifest's limits,
+    // maxConcurrency 0 included, and its capabilities; and the alias.
+    assert_eq!(
+        publish_body(&server).await,
+        json!({"draft_id": "drf_1", "config": full_config(3000, json!([])), "alias": "prod"})
+    );
+    // The alias the publish pointed at the version.
+    let alias = deployed.alias.expect("an alias");
+    assert_eq!(
+        (alias.alias.as_str(), alias.version, alias.updated_at_ms),
+        ("prod", 7, 6)
     );
 }
 
@@ -221,7 +245,7 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
         .expect(0)
         .mount(&server)
         .await;
-    publish_and_alias(&server, full_config(9000, json!(["role:app"]))).await;
+    upload_and_publish(&server).await;
 
     let dir = function_dir();
     let options = DeployOptions {
@@ -242,6 +266,10 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
         .await
         .expect("deployed");
     assert!(!deployed.created);
+    assert_eq!(
+        publish_body(&server).await,
+        json!({"draft_id": "drf_1", "config": full_config(9000, json!(["role:app"])), "alias": "prod"})
+    );
 }
 
 /// A function is missing when the server says so with `CS_NOT_FOUND`, as in
@@ -683,13 +711,6 @@ async fn control_plane(server: &MockServer, unavailable: &[(&str, &str)]) {
                 "version": 7, "sha256": "cd", "published_at_ms": 6
             })),
         ),
-        (
-            "PUT",
-            format!("{HELLO}/aliases/prod"),
-            ResponseTemplate::new(200).set_body_json(json!({
-                "alias": "prod", "version": 7, "updated_at_ms": 8
-            })),
-        ),
     ];
     for (verb, to, answer) in steps {
         Mock::given(method(verb))
@@ -774,8 +795,8 @@ async fn deploy_repeats_a_create_and_a_publish_answered_503_under_the_same_key()
         assert_eq!(deployed.alias.map(|a| a.version), Some(7), "{name}");
 
         let requests = server.received_requests().await.unwrap_or_default();
-        // Each step once, and the refused ones once more.
-        assert_eq!(requests.len(), 5 + unavailable.len(), "{name}");
+        // Each of the four steps once, and the refused ones once more.
+        assert_eq!(requests.len(), 4 + unavailable.len(), "{name}");
         for (verb, to) in unavailable {
             let keys: Vec<Option<String>> = requests
                 .iter()
