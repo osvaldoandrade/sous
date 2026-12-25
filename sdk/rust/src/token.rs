@@ -213,7 +213,7 @@ pub struct AccessToken {
     /// The bearer token.
     pub token: String,
     /// When the token expires: the `expires_in` of its exchange, counted from
-    /// the answer on the clock of the system.
+    /// the start of the exchange on the clock of the system.
     pub expires_at: SystemTime,
 }
 
@@ -444,6 +444,11 @@ impl ApiKey {
 
     /// Exchanges the key for a new token and caches it.
     async fn exchange(&self, state: &mut State) -> Result<AccessToken> {
+        // The lifetime of the token counts from here, as in the TypeScript
+        // SDK: slow answers, of the token URL or of the control plane that
+        // names it, must not stretch the token past the time Tikti gave it.
+        let started = Instant::now();
+        let started_on_the_clock = SystemTime::now();
         let http = self.http()?;
         let token_url = self.token_url(state, &http).await?;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -494,16 +499,15 @@ impl ApiKey {
             return Err(token_error(ApiKeyError::NoToken));
         }
         let lifetime = Duration::from_secs(lifetime).min(MAX_LIFETIME);
-        let now = Instant::now();
         let margin = match self.renew_before {
             Some(renew_before) => renew_before.min(lifetime / 2),
             None => (lifetime / 5).min(MAX_RENEW_BEFORE),
         };
         let cached = Cached {
             value: body.access_token,
-            refresh_at: now + (lifetime - margin),
-            expires_at: now + lifetime,
-            system_expires_at: SystemTime::now() + lifetime,
+            refresh_at: started + (lifetime - margin),
+            expires_at: started + lifetime,
+            system_expires_at: started_on_the_clock + lifetime,
         };
         let token = cached.access_token();
         state.token = Some(cached);
@@ -685,6 +689,43 @@ mod tests {
             got.push((lifetime, renew_before, ahead.as_secs()));
         }
         assert_eq!(got, want);
+    }
+
+    /// The lifetime of a token counts from the start of its exchange, as in
+    /// the TypeScript SDK, for its renewal and for the expiry it reports: a
+    /// slow answer does not stretch the token past the time Tikti gave it.
+    #[tokio::test]
+    async fn the_lifetime_of_a_token_counts_from_the_start_of_its_exchange() {
+        let delay = Duration::from_millis(500);
+        let lifetime = Duration::from_secs(100);
+        let server = token_url(lifetime.as_secs(), delay).await;
+        let source = ApiKey::new(&format!("{}/token", server.uri()), "sk").expect("source");
+        let (before, before_on_the_clock) = (Instant::now(), SystemTime::now());
+        let token = source.access_token().await.expect("a token");
+
+        let state = source.state.try_lock().expect("no call under way");
+        let cached = state.token.as_ref().expect("a token");
+        // How long after the call began each time is, past where it would be
+        // if the exchange took no time. The answer came `delay` after it.
+        let late = [
+            cached
+                .expires_at
+                .duration_since(before)
+                .saturating_sub(lifetime),
+            cached
+                .refresh_at
+                .duration_since(before)
+                .saturating_sub(lifetime - lifetime / 5),
+            token
+                .expires_at
+                .duration_since(before_on_the_clock)
+                .expect("an expiry after the call")
+                .saturating_sub(lifetime),
+        ];
+        assert!(
+            late.iter().all(|late| *late < delay),
+            "the expiry, the renewal and the expiry reported are {late:?} late"
+        );
     }
 
     /// Calls go on with the token they have, and the next exchange waits a

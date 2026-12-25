@@ -169,6 +169,48 @@ async fn access_token_gives_the_token_with_when_it_expires() {
     assert!(!format!("{first:?}").contains("tok-1"), "{first:?}");
 }
 
+/// The expiry of a token counts from the start of its exchange, the read of
+/// the token URL from the control plane included: slow answers do not
+/// stretch it past the lifetime Tikti gave.
+#[tokio::test]
+async fn the_expiry_counts_from_the_start_of_the_exchange() {
+    let delay = Duration::from_millis(500);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/auth/provider"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(delay)
+                .set_body_json(json!({
+                    "provider": "tikti",
+                    "issuer": server.uri(),
+                    "token_url": format!("{}/v1/oauth2/token", server.uri()),
+                    "audience": "sous"
+                })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth2/token"))
+        .respond_with(token("tok-1", 3600).set_delay(delay))
+        .mount(&server)
+        .await;
+    let source = ApiKey::from_provider(&server.uri(), "sk").expect("source");
+
+    let before = SystemTime::now();
+    let token = source.access_token().await.expect("a token");
+    let late = token
+        .expires_at
+        .duration_since(before)
+        .expect("an expiry after the call")
+        .saturating_sub(Duration::from_secs(3600));
+    // The two answers came a second after the call began.
+    assert!(
+        late < delay,
+        "the expiry is {late:?} past an hour after the call began"
+    );
+}
+
 #[tokio::test]
 async fn a_renewed_token_comes_with_the_expiry_of_its_exchange() {
     let server = MockServer::start().await;
