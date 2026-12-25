@@ -165,6 +165,10 @@ impl Cached {
 /// `expires_in` says.
 const MAX_LIFETIME: Duration = Duration::from_secs(366 * 86_400);
 
+/// Spaces the attempts to renew a token that is still valid, as the Go and
+/// TypeScript SDKs do.
+const RENEWAL_PAUSE: Duration = Duration::from_secs(10);
+
 /// An access token, and when it expires: what [`ApiKey::access_token`] gives.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -190,7 +194,9 @@ impl fmt::Debug for AccessToken {
 ///
 /// The token is cached and renewed shortly before it expires: when less than
 /// a minute, or half its lifetime, is left. Calls that ask at the same time
-/// share one exchange. A token refused with 401 is replaced at once.
+/// share one exchange. A token refused with 401 is replaced at once. A
+/// renewal that fails leaves the token in use until it expires, and is tried
+/// again after ten seconds, or half of what the token has left.
 /// [`access_token`](ApiKey::access_token) gives the token with when it
 /// expires.
 ///
@@ -290,9 +296,13 @@ impl ApiKey {
         match self.exchange(&mut state).await {
             Ok(token) => Ok(token),
             // A token that has not expired keeps serving while Tikti is
-            // out of reach.
-            Err(err) => match &state.token {
-                Some(cached) if now < cached.expires_at => Ok(cached.access_token()),
+            // out of reach, and the next exchange waits a while instead of
+            // following each call.
+            Err(err) => match &mut state.token {
+                Some(cached) if now < cached.expires_at => {
+                    cached.refresh_at = now + RENEWAL_PAUSE.min((cached.expires_at - now) / 2);
+                    Ok(cached.access_token())
+                }
                 _ => Err(err),
             },
         }
@@ -439,4 +449,82 @@ pub(crate) fn http_url(name: &str, raw: &str) -> Result<Url> {
         )));
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    /// A token URL that gives `tok-1` for an hour, once, and then answers
+    /// every exchange with `then`.
+    async fn one_token_then(then: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "tok-1", "token_type": "Bearer", "expires_in": 3600
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(then)
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// Makes the token of `source` due for renewal, with `left` of its
+    /// lifetime to go.
+    async fn due_for_renewal(source: &ApiKey, left: Duration) {
+        let mut state = source.state.lock().await;
+        let cached = state.token.as_mut().expect("a token");
+        cached.refresh_at = Instant::now();
+        cached.expires_at = Instant::now() + left;
+    }
+
+    async fn exchanges(server: &MockServer) -> usize {
+        server.received_requests().await.unwrap_or_default().len()
+    }
+
+    /// Calls go on with the token they have, and the next exchange waits a
+    /// while instead of following each of them.
+    #[tokio::test]
+    async fn a_renewal_that_failed_is_not_tried_again_at_once() {
+        let server = one_token_then(ResponseTemplate::new(503)).await;
+        let source = ApiKey::new(&format!("{}/token", server.uri()), "sk").expect("source");
+        let first = source.access_token().await.expect("first");
+        due_for_renewal(&source, Duration::from_secs(60)).await;
+
+        assert_eq!(source.access_token().await.expect("kept"), first);
+        assert_eq!(exchanges(&server).await, 2, "the renewal was tried");
+        for _ in 0..3 {
+            assert_eq!(source.access_token().await.expect("kept again"), first);
+        }
+        assert_eq!(exchanges(&server).await, 2, "and not again at once");
+
+        // The pause is ten seconds, or half of what the token has left.
+        let pause = |source: &ApiKey| {
+            let state = source.state.try_lock().expect("no call under way");
+            let cached = state.token.as_ref().expect("a token");
+            cached.refresh_at.saturating_duration_since(Instant::now())
+        };
+        let long = pause(&source);
+        assert!(
+            long > Duration::from_secs(9) && long <= RENEWAL_PAUSE,
+            "{long:?}"
+        );
+        due_for_renewal(&source, Duration::from_secs(4)).await;
+        assert_eq!(source.access_token().await.expect("kept"), first);
+        let short = pause(&source);
+        assert!(
+            short > Duration::from_secs(1) && short <= Duration::from_secs(2),
+            "{short:?}"
+        );
+    }
 }
