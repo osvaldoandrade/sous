@@ -44,8 +44,9 @@ import urllib.parse
 from same_artifact import PUBLISH, SKIP, Refused, fetch, wait_for
 from set_crate_version import SEMVER
 
-# How long npm may take to show a version just published, in seconds.
-WAIT = 120
+# How long npm may take to show a version just published, in seconds. It says
+# "a few minutes" itself, and took more than two for v0.8.0.
+WAIT = 600
 
 
 def precedence(version):
