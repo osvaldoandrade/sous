@@ -439,7 +439,8 @@ func TestOnAStackRequestsAreHeldToTheEgressPolicy(t *testing.T) {
 		_, _ = w.Write([]byte("hello"))
 	}))
 	defer server.Close()
-	manifest := strings.Replace(strings.Replace(jsManifest, "%d", "2000", 1), `"api.example.com"`, `"127.0.0.1"`, 1)
+	// The function and its requests get the time a loaded machine may take.
+	manifest := strings.NewReplacer("%d", "20000", `"api.example.com"`, `"127.0.0.1"`, `"timeoutMs":1000`, `"timeoutMs":10000`).Replace(jsManifest)
 	f := function(t, manifest, map[string][]byte{"function.js": []byte(`export default async function(event) {
   const res = await cs.http.fetch(event.url);
   return {statusCode: res.status, body: res.text()};

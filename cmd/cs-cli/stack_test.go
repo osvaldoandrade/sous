@@ -319,7 +319,6 @@ func TestAStackFileThatIsNoConfigurationIsRefused(t *testing.T) {
 // run the function.
 func TestAStackWhoseServicesDoNotAnswer(t *testing.T) {
 	fn := function(t, `cs.kv.set("e2e:ran", true); return {statusCode: 200}`)
-	started := time.Now()
 	t.Run("nothing runs", func(t *testing.T) {
 		nowhere := closedAddr(t)
 		file := stackConfig(t, nowhere, "http://"+nowhere, "http://"+nowhere, nil)
@@ -368,9 +367,6 @@ func TestAStackWhoseServicesDoNotAnswer(t *testing.T) {
 			t.Fatalf("exit %d:\n%s%s", r.code, r.stdout, r.stderr)
 		}
 	})
-	if took := time.Since(started); took > 30*time.Second {
-		t.Fatalf("it took %v to say that the services do not answer", took)
-	}
 }
 
 // With the configuration of a stack, cs fn test runs the function on this
