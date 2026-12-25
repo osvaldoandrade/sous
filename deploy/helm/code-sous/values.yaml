@@ -8,7 +8,7 @@ image:
 # server. A role with no replicas is left out. The Cadence poller is left out
 # by default: an installation with Cadence sets cadencePoller (2 is a good
 # start) together with config.cs_cadence_poller.cadence.addr and
-# cadenceTenantDomains.
+# config.cs_cadence_poller.tenant_domains.
 replicas:
   control: 2
   httpGateway: 3
@@ -20,15 +20,6 @@ service:
   httpGateway: 8081
   invokerPool: 8082
   cadencePoller: 8084
-
-# The Cadence domains of each tenant, which config renders as
-# cs_cadence_poller.tenant_domains. A tenant's worker bindings name only its
-# domains, and the poller polls no other. A domain belongs to one tenant at
-# most, and a tenant left out has none, so an installation with Cadence lists
-# every tenant that binds workers, for example:
-#   cadenceTenantDomains:
-#     acme: [orders, billing]
-cadenceTenantDomains: {}
 
 resources: {}
 
@@ -177,7 +168,7 @@ config: |
   # cs-invoker-pool records there the heartbeats of the activities it runs, so
   # both need to reach it. Empty means no Cadence; with Cadence set it, for
   # example to cadence-frontend:7833, replicas.cadencePoller and
-  # cadenceTenantDomains.
+  # tenant_domains.
   cs_cadence_poller:
     cadence:
       addr: ""
@@ -188,8 +179,12 @@ config: |
         # cert_file: /etc/cadence/client.pem
         # key_file: /etc/cadence/client.key
         # server_name: cadence-frontend
-    # The Cadence domains of each tenant: cadenceTenantDomains above.
-    tenant_domains: {{ toJson .Values.cadenceTenantDomains }}
+    # The Cadence domains of each tenant: its worker bindings name only
+    # these, and the poller polls no other. A domain belongs to one tenant at
+    # most, and a tenant left out has none, so an installation with Cadence
+    # lists every tenant that binds workers.
+    # tenant_domains:
+    #   acme: [orders, billing]
     # Where cs-cadence-poller serves its probes and its metrics: the port
     # service.cadencePoller names for its Service and its probes.
     http:
