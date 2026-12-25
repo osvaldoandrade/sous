@@ -2,6 +2,7 @@ package cefasdb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
@@ -29,6 +31,28 @@ const (
 	topicClaimGrace = time.Minute
 )
 
+// storedSubscription is a subscription as the store keeps it: the
+// subscription, and the claim of its topic that the write that stored it
+// made (attrClaim). A delete or a move frees the topic by that claim, so that
+// it never frees the claim of a later write of the subscription, such as the
+// create of a subscription of the same name and topic that crosses a delete.
+// A subscription stored before the claims were kept with it has none, and
+// frees its topic by its name, as it always did.
+type storedSubscription struct {
+	domain.Subscription
+	TopicClaim string `json:"topic_claim,omitempty"`
+}
+
+// storedSubscriptionOf decodes the row of a subscription as the store keeps
+// it.
+func storedSubscriptionOf(r row) (storedSubscription, error) {
+	var sub storedSubscription
+	if err := json.Unmarshal(r.doc, &sub); err != nil {
+		return storedSubscription{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode subscription binding", err)
+	}
+	return sub, nil
+}
+
 // PutSubscriptionBinding claims the topic of the binding for it, stores the
 // binding whatever is stored under its name, and then frees the topic the
 // binding consumed before, if it moved.
@@ -37,18 +61,21 @@ const (
 // with persistence.ErrExists. The claim is one conditional write, so of
 // subscriptions created at once, one gets the topic.
 func (s *Store) PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
-	previous, err := s.GetSubscriptionBinding(ctx, rec.Tenant, rec.Namespace, rec.Name)
+	var previous storedSubscription
+	_, err := s.getJSON(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), &previous)
 	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
 		return err
 	}
-	if _, err := s.claimTopic(ctx, rec); err != nil {
+	claim, err := s.claimTopic(ctx, rec)
+	if err != nil {
 		return err
 	}
-	if err := s.putJSON(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), rec, 0); err != nil {
+	stored := storedSubscription{Subscription: rec, TopicClaim: claim.id}
+	if err := s.putJSON(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), stored, 0); err != nil {
 		return err
 	}
 	if previous.Topic != "" && previous.Topic != rec.Topic {
-		return s.releaseTopic(ctx, rec.Tenant, previous.Topic, topicHolder(rec))
+		return s.releaseTopic(ctx, previous)
 	}
 	return nil
 }
@@ -76,30 +103,35 @@ func (s *Store) ReplaceSubscriptionBinding(ctx context.Context, read, next domai
 	if err != nil {
 		return err
 	}
+	was, err := storedSubscriptionOf(stored)
+	if err != nil {
+		return err
+	}
 	replaced, err := s.writeBinding(ctx, next, unchanged(stored))
 	switch {
 	case err != nil:
 		return err
 	case !replaced:
 		return persistence.NotFound(what)
-	case read.Topic != next.Topic:
-		return s.releaseTopic(ctx, read.Tenant, read.Topic, topicHolder(read))
+	case was.Topic != next.Topic:
+		return s.releaseTopic(ctx, was)
 	}
 	return nil
 }
 
-// writeBinding claims the topic of rec for it and stores rec where cond holds
-// of the row stored under its name, and reports whether it stored it. When
-// cond does not hold, the topic was claimed for a write that did not happen,
-// and the claim is given up (giveUp). A write that fails leaves the claim, as
-// the write may have happened; a claim without its binding stops holding by
-// itself (topicHeld).
+// writeBinding claims the topic of rec for it and stores rec, with the claim,
+// where cond holds of the row stored under its name, and reports whether it
+// stored it. When cond does not hold, the topic was claimed for a write that
+// did not happen, and the claim is given up (giveUp). A write that fails
+// leaves the claim, as the write may have happened; a claim without its
+// binding stops holding by itself (topicHeld).
 func (s *Store) writeBinding(ctx context.Context, rec domain.Subscription, cond condition) (bool, error) {
 	claim, err := s.claimTopic(ctx, rec)
 	if err != nil {
 		return false, err
 	}
-	written, err := s.putJSONIf(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), rec, cond)
+	stored := storedSubscription{Subscription: rec, TopicClaim: claim.id}
+	written, err := s.putJSONIf(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), stored, cond)
 	if err != nil || written {
 		return written, err
 	}
@@ -200,11 +232,22 @@ func (s *Store) topicHeld(ctx context.Context, tenant, topic string, claim row) 
 	return err == nil && holder.Enabled && holder.Topic == topic, err
 }
 
-// releaseTopic frees a topic that holder claimed, and leaves the claim of any
-// other subscription. Only a conditional write can tell whose claim is there.
-func (s *Store) releaseTopic(ctx context.Context, tenant, topic, holder string) error {
-	freed := row{key: subscriptionTopics.row(tenant, topic), attrs: map[string]string{attrBinding: holder}, expires: s.db.now()}
-	_, err := s.db.put(ctx, freed, condition{expression: "binding = :binding", values: map[string]string{"binding": holder}})
+// releaseTopic frees the topic of sub, a subscription that was deleted or
+// moved, by the claim the write that stored it made. It leaves any other
+// claim: that of another subscription, and that of a later write of the same
+// one, such as the create of a subscription of the same name and topic, or a
+// move back to the topic, that crossed the delete or the move. Only a
+// conditional write can tell which claim is there. A subscription stored
+// without its claim frees the topic by its name.
+func (s *Store) releaseTopic(ctx context.Context, sub storedSubscription) error {
+	holder := topicHolder(sub.Subscription)
+	freed := row{key: subscriptionTopics.row(sub.Tenant, sub.Topic), attrs: map[string]string{attrBinding: holder}, expires: s.db.now()}
+	cond := condition{expression: "binding = :binding", values: map[string]string{"binding": holder}}
+	if sub.TopicClaim != "" {
+		freed.attrs[attrClaim] = sub.TopicClaim
+		cond = condition{expression: attrClaim + " = :claim", values: map[string]string{"claim": sub.TopicClaim}}
+	}
+	_, err := s.db.put(ctx, freed, cond)
 	return writeFailure("subscription topic", err)
 }
 
@@ -225,14 +268,15 @@ func (s *Store) ListAllSubscriptionBindings(ctx context.Context) ([]domain.Subsc
 	return listJSON[domain.Subscription](ctx, s, "subscription bindings", subscriptions)
 }
 
-// DeleteSubscriptionBinding removes the binding, then frees its topic.
+// DeleteSubscriptionBinding removes the binding, then frees its topic by the
+// claim the binding holds it by (releaseTopic).
 func (s *Store) DeleteSubscriptionBinding(ctx context.Context, tenant, namespace, name string) error {
-	rec, err := s.GetSubscriptionBinding(ctx, tenant, namespace, name)
-	if err != nil {
+	var rec storedSubscription
+	if _, err := s.getJSON(ctx, "subscription binding", subscriptions.row(tenant, namespace, name), &rec); err != nil {
 		return err
 	}
 	if err := writeFailure("subscription binding", s.db.remove(ctx, subscriptions.row(tenant, namespace, name))); err != nil {
 		return err
 	}
-	return s.releaseTopic(ctx, tenant, rec.Topic, topicHolder(rec))
+	return s.releaseTopic(ctx, rec)
 }

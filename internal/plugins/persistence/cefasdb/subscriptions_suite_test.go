@@ -364,3 +364,79 @@ func testReplaceDisabledSubscription(t *testing.T, a, b *Store) {
 		t.Fatalf("a refused enable stored %+v", got)
 	}
 }
+
+// A delete frees the topic by the claim of the subscription it removed, and
+// no other. Here a create of a subscription of the same name and topic
+// crosses it: after the delete removed the record and before it frees the
+// topic, the create renews the claim and stores its subscription. The new
+// subscription then keeps its topic, and one of another name is refused it,
+// also once the claim is no longer new.
+func testDeleteCrossedByACreate(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	orders := domain.Subscription{Tenant: tenant, Namespace: "default", Name: "orders", Topic: "orders", Enabled: true}
+	check(t, a.CreateSubscriptionBinding(ctx, orders))
+	deleting := crossed(a, &crossing{key: subscriptionTopics.row(tenant, "orders"), frees: true, do: func() {
+		check(t, b.CreateSubscriptionBinding(ctx, orders))
+	}})
+	check(t, deleting.DeleteSubscriptionBinding(ctx, tenant, "default", "orders"))
+	if stored := must(b.GetSubscriptionBinding(ctx, tenant, "default", "orders")); stored != orders {
+		t.Fatalf("stored %+v, want the subscription created again, %+v", stored, orders)
+	}
+	for _, s := range []*Store{b, later(b, 2*topicClaimGrace)} {
+		if topicFree(t, s, tenant, "orders") {
+			t.Fatal("another subscription took the topic of the subscription created again: the delete freed a claim that was not its own")
+		}
+	}
+}
+
+// A move of a subscription frees the topic it leaves by the claim it held
+// there. Here a move back crosses it: after the move stored the subscription
+// on its new topic and before it frees the old one, the move back renews the
+// claim of the old topic and stores the subscription there. The subscription
+// then keeps the topic it is on, and the one it left is free.
+func testMoveCrossedByAMoveBack(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	there := domain.Subscription{Tenant: tenant, Namespace: "default", Name: "orders", Topic: "there", Enabled: true}
+	elsewhere := there
+	elsewhere.Topic = "elsewhere"
+	check(t, a.CreateSubscriptionBinding(ctx, there))
+	moving := crossed(a, &crossing{key: subscriptionTopics.row(tenant, "there"), frees: true, do: func() {
+		check(t, b.ReplaceSubscriptionBinding(ctx, elsewhere, there))
+	}})
+	check(t, moving.ReplaceSubscriptionBinding(ctx, there, elsewhere))
+	if stored := must(b.GetSubscriptionBinding(ctx, tenant, "default", "orders")); stored != there {
+		t.Fatalf("stored %+v, want the subscription moved back, %+v", stored, there)
+	}
+	for _, s := range []*Store{b, later(b, 2*topicClaimGrace)} {
+		if topicFree(t, s, tenant, "there") {
+			t.Fatal("another subscription took the topic of the subscription moved back: the first move freed a claim that was not its own")
+		}
+	}
+	if !topicFree(t, b, tenant, "elsewhere") {
+		t.Fatal("the topic the subscription moved back from is not free")
+	}
+}
+
+// A subscription stored before the store kept the claim of its topic with it
+// frees its topic by its name when it is deleted or moved, as it always did.
+func testSubscriptionStoredWithoutItsClaim(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	for name, change := range map[string]func(domain.Subscription) error{
+		"deleted": func(sub domain.Subscription) error {
+			return b.DeleteSubscriptionBinding(ctx, tenant, "default", sub.Name)
+		},
+		"moved": func(sub domain.Subscription) error {
+			moved := sub
+			moved.Topic = sub.Topic + "-moved"
+			return b.ReplaceSubscriptionBinding(ctx, sub, moved)
+		},
+	} {
+		sub := domain.Subscription{Tenant: tenant, Namespace: "default", Name: name, Topic: "topic-" + name, Enabled: true}
+		must(a.claimTopic(ctx, sub))
+		check(t, a.putJSON(ctx, "subscription binding", subscriptions.row(tenant, "default", name), sub, 0))
+		check(t, change(sub))
+		if !topicFree(t, b, tenant, sub.Topic) {
+			t.Fatalf("the topic of a subscription stored without its claim is not free once it is %s", name)
+		}
+	}
+}
