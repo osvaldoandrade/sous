@@ -29,6 +29,9 @@ type store struct {
 	// calls land.
 	landsLate bool
 	late      func()
+	// readErr, when set, fails the next read of a schedule by its name,
+	// once.
+	readErr error
 	// afterRead, when set, runs once after the next read of a schedule by
 	// its name: what another request does between the read of an update and
 	// its write.
@@ -85,6 +88,10 @@ func (s *store) CreateSchedule(ctx context.Context, rec domain.Schedule) error {
 
 func (s *store) GetSchedule(ctx context.Context, _, _, name string) (domain.Schedule, error) {
 	if err := ctx.Err(); err != nil {
+		return domain.Schedule{}, err
+	}
+	if err := s.readErr; err != nil {
+		s.readErr = nil
 		return domain.Schedule{}, err
 	}
 	rec, ok := s.records[name]
@@ -656,6 +663,66 @@ func TestUpdateIsMadeOnWhatAnotherRequestStoredMeanwhile(t *testing.T) {
 	}
 }
 
+// An update whose record the storage refused, because another request wrote
+// the schedule meanwhile, starts again, and its second attempt fails. The
+// queue has the rule of the first attempt, which is known not to be stored:
+// the update gives the queue the rule of the record back, unless its second
+// attempt failed at the write of a record that may have been stored.
+func TestUpdateThatFailsAfterItsRecordWasRefused(t *testing.T) {
+	failure := errors.New("down")
+	for name, tc := range map[string]struct {
+		// fail makes the second attempt fail. It runs after the first read
+		// of the update.
+		fail func(f *fixture)
+		// inLine is whether the queue ends with the rule of the record.
+		inLine bool
+	}{
+		"the schedule cannot be read again": {
+			fail:   func(f *fixture) { f.store.readErr = failure },
+			inLine: true,
+		},
+		"the queue does not take the rule again": {
+			fail: func(f *fixture) {
+				f.store.afterRead = func() {
+					f.queue.refuse = failure
+					// The queue is back when the update puts it in line.
+					f.store.afterRead = func() { f.queue.refuse = nil }
+				}
+			},
+			inLine: true,
+		},
+		"the storage fails to answer for the record": {
+			fail:   func(f *fixture) { f.store.afterRead = func() { f.store.writeErr = failure } },
+			inLine: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture()
+			f.stored(true)
+			f.store.afterRead = func() {
+				other := f.store.records["nightly"]
+				other.Cron = "0 5 * * *"
+				f.store.records["nightly"] = other
+				f.queue.rules[scheduler.RuleOf(other).Name] = scheduler.RuleOf(other)
+				tc.fail(f)
+			}
+			if _, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, failure) {
+				t.Fatalf("Update = %v, want the failure of its second attempt", err)
+			}
+			stored := f.store.records["nightly"]
+			if stored.Cron != "0 5 * * *" || len(f.trail.changes) != 0 {
+				t.Fatalf("stored %+v, audited %+v; want what the other request stored and nothing audited", stored, f.trail.changes)
+			}
+			if inLine := f.rule() == scheduler.RuleOf(stored); inLine != tc.inLine {
+				t.Fatalf("the queue has %+v and the record makes %+v: in line = %v, want %v", f.rule(), scheduler.RuleOf(stored), inLine, tc.inLine)
+			}
+			if !tc.inLine && f.rule().Rule != "@every 30s" {
+				t.Fatalf("the queue has %+v, want the rule the update left", f.rule())
+			}
+		})
+	}
+}
+
 // A schedule that another request writes every time the update read it ends
 // the update with an error. Nothing of the update is stored, and the queue
 // is left with the rule of the record.
@@ -804,6 +871,39 @@ func TestReconcileOnceDoesNotUndoAChangeThatCrossesIt(t *testing.T) {
 		}
 		if calls := f.queue.took(); f.rule() != scheduler.RuleOf(rec) || len(calls) != 0 {
 			t.Fatalf("the queue was asked %v and has %+v, want the rule of the record, %+v, left alone", calls, f.rule(), scheduler.RuleOf(rec))
+		}
+	})
+	t.Run("an update, after the records were listed, of a schedule whose rule was off", func(t *testing.T) {
+		f := newFixture()
+		f.stored(true)
+		f.queue.rules[name] = scheduler.Rule{Name: name, Rule: "0 9 * * *", Timezone: "UTC"}
+		rec := later(f)
+		f.store.afterList = func() {
+			f.store.records["nightly"], f.queue.rules[name] = rec, scheduler.RuleOf(rec)
+		}
+		if err := f.svc.ReconcileOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if f.rule() != scheduler.RuleOf(rec) {
+			t.Fatalf("the queue has %+v, want the rule of the record, %+v", f.rule(), scheduler.RuleOf(rec))
+		}
+	})
+	t.Run("a schedule that cannot be read again", func(t *testing.T) {
+		f := newFixture()
+		rec := f.stored(true)
+		off := scheduler.Rule{Name: name, Rule: "0 9 * * *", Timezone: "UTC"}
+		f.queue.rules[name] = off
+		down := errors.New("storage down")
+		f.store.afterList = func() { f.store.readErr = down }
+		if err := f.svc.ReconcileOnce(t.Context()); !errors.Is(err, down) {
+			t.Fatalf("ReconcileOnce = %v, want the failure of the read", err)
+		}
+		// Nothing is known of the schedule: its rule waits for the next round.
+		if calls := f.queue.took(); len(calls) != 0 || f.rule() != off {
+			t.Fatalf("the queue was asked %v and has %+v, want the rule left as it was", calls, f.rule())
+		}
+		if err := f.svc.ReconcileOnce(t.Context()); err != nil || f.rule() != scheduler.RuleOf(rec) {
+			t.Fatalf("the next round = %v, and the queue has %+v, want the rule of the record", err, f.rule())
 		}
 	})
 	t.Run("a delete after the records were listed", func(t *testing.T) {
