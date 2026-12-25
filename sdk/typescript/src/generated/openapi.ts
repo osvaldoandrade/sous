@@ -630,7 +630,7 @@ export interface paths {
         put?: never;
         /**
          * Create a Cadence worker binding
-         * @description Requires the action cs:cadence:worker:create. A name that is taken is 409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. Of bindings of one name created at once, one is stored. The binding keeps its kind (activity, the default, or workflow) and its codecs; a codec the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
+         * @description Requires the action cs:cadence:worker:create. A name that is taken is 409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. Of bindings of one name created at once, one is stored. The binding keeps its kind (activity, the default, or workflow) and its codecs; a codec the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC. The domain is one that the operator gives the tenant in cs_cadence_poller.tenant_domains: another is 403 CS_AUTHZ_DENIED, whether another tenant has it or none does.
          */
         post: operations["createWorkerBinding"];
         delete?: never;
@@ -660,7 +660,7 @@ export interface paths {
         get: operations["getWorkerBinding"];
         /**
          * Update a Cadence worker binding
-         * @description Requires the action cs:cadence:worker:update. Replaces the settings of a binding that exists with those of the body, under the name of the path (a name in the body is ignored); enabled false pauses the binding. A binding that does not exist is 404 CS_NOT_FOUND, and so is one that is deleted while it is updated: it stays deleted.
+         * @description Requires the action cs:cadence:worker:update. Replaces the settings of a binding that exists with those of the body, under the name of the path (a name in the body is ignored); enabled false pauses the binding. A binding that does not exist is 404 CS_NOT_FOUND, and so is one that is deleted while it is updated: it stays deleted. A domain the tenant does not own is 403 CS_AUTHZ_DENIED, as for a create, also for a binding stored with it, which is updated to a domain of its tenant or deleted.
          */
         put: operations["updateWorkerBinding"];
         post?: never;
@@ -1519,6 +1519,7 @@ export interface components {
         CreateWorkerBindingRequest: {
             /** @description A lowercase letter followed by 2 to 63 lowercase letters, digits, '_' or '-', as a function name; spaces around it are dropped. Any other name is 400 CS_VALIDATION_NAME_INVALID. */
             name: string;
+            /** @description A Cadence domain of the tenant: one that the operator gives it in cs_cadence_poller.tenant_domains. Another is 403 CS_AUTHZ_DENIED. */
             domain: string;
             tasklist: string;
             worker_id: string;
