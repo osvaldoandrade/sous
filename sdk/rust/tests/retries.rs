@@ -336,6 +336,29 @@ async fn the_rotation_of_a_signing_key_is_never_repeated() {
     assert_eq!(count(&server).await, 1);
 }
 
+/// The server does not honour an `Idempotency-Key` on a rotation, whose
+/// answer holds the private key and is never stored: the call sends none,
+/// whatever the caller set, as the Go SDK does.
+#[tokio::test]
+async fn the_rotation_of_a_signing_key_sends_no_idempotency_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(503).set_body_json(envelope("CS_STORAGE_UNAVAILABLE", "down")),
+        )
+        .mount(&server)
+        .await;
+    client(&server)
+        .signing_keys()
+        .rotate()
+        .idempotency_key("rotate-key-1")
+        .await
+        .expect_err("503");
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers.get("idempotency-key"), None);
+}
+
 #[tokio::test]
 async fn a_call_is_never_repeated_after_500_or_504() {
     for status in [500, 504] {

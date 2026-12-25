@@ -19,7 +19,8 @@ use crate::error::{Error, Result};
 ///   methods may reach a function that is not idempotent.
 ///
 /// [`SigningKeys::rotate`](crate::services::SigningKeys::rotate) is never
-/// repeated: the server ignores its key, so a repeat would rotate twice.
+/// repeated, and sends no key even when given one: the server does not honour
+/// a key there, so a repeat would rotate twice.
 ///
 /// It is repeated after a network failure that got no answer, and after an
 /// answer 429 or 503, waiting for the answer's `Retry-After` when it has one

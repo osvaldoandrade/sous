@@ -131,7 +131,7 @@ A call is repeated only when repeating it cannot do the work twice:
 - a `GET`, `PUT` or `DELETE` of the control plane;
 - a `GET` or `HEAD` through the gateway (`invocations().http`), whose other methods may reach a function that is not idempotent.
 
-`signing_keys().rotate()` is never repeated, even with a key: the server ignores the key of a rotation, so a repeat would rotate twice.
+`signing_keys().rotate()` sends no `Idempotency-Key`, even when given one, and is never repeated: the server does not honour a key on a rotation, whose answer holds the private key and is never stored, so a repeat would rotate twice.
 
 A call is repeated after a network failure that got no answer, and after 429 or 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count; an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark an answer is the gateway's only with a status of 400 or more, a JSON content type and the error envelope with a `CS_` code. The same holds for the 401 that renews the token. The answer to a `HEAD` has no body to tell the two apart, so a `HEAD` through the gateway is repeated after a network failure only. Nothing is repeated after 500 or 504. The default is 3 attempts in all, and `RetryPolicy::new(0)` is the default too, as in the Go SDK; `RetryPolicy::none()`, one attempt, turns retries off.
 

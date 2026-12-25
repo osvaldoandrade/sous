@@ -390,7 +390,8 @@ pub(crate) struct Request {
     /// `/v1/auth/provider` need none.
     pub(crate) authenticated: bool,
     /// Whether the server honours an `Idempotency-Key` on this call: not on
-    /// the rotation of a signing key, whose answer it never stores.
+    /// the rotation of a signing key, whose answer it never stores. A call
+    /// whose server does not sends none.
     pub(crate) honours_key: bool,
     /// Whether the request goes through the gateway to a function.
     pub(crate) gateway: bool,
@@ -412,23 +413,24 @@ impl Request {
         }
     }
 
-    /// The `Idempotency-Key` of the request. A key that is empty or only spaces
-    /// is none, as it is for the server.
+    /// The `Idempotency-Key` the request sends: none on a call whose server
+    /// does not honour one, whatever the caller set, and none for a key that
+    /// is empty or only spaces, as it is for the server.
     fn key(&self) -> Option<&str> {
+        if !self.honours_key {
+            return None;
+        }
         self.idempotency_key
             .as_deref()
             .filter(|key| !key.trim().is_empty())
     }
 
-    /// Whether repeating the request cannot do its work twice: a request with
-    /// an `Idempotency-Key` the server honours, a GET, PUT or DELETE of the
-    /// control plane, or a GET or HEAD through the gateway, since the function
-    /// behind the other methods may not be idempotent. The rotation of a
-    /// signing key is never repeated.
+    /// Whether repeating the request cannot do its work twice: a request that
+    /// sends an `Idempotency-Key`, a GET, PUT or DELETE of the control plane,
+    /// or a GET or HEAD through the gateway, since the function behind the
+    /// other methods may not be idempotent. The rotation of a signing key, a
+    /// POST that sends no key, is never repeated.
     fn repeatable(&self) -> bool {
-        if !self.honours_key {
-            return false;
-        }
         if self.key().is_some() {
             return true;
         }
@@ -517,8 +519,9 @@ impl<T> Call<T> {
     /// Sends an `Idempotency-Key`: the same request with the same key takes
     /// effect once, and the server answers a repeat with the stored answer. A
     /// call of any method with a key is repeated by the
-    /// [`RetryPolicy`](crate::RetryPolicy); the rotation of a signing key, whose
-    /// server ignores the key, is the exception.
+    /// [`RetryPolicy`](crate::RetryPolicy). The rotation of a signing key,
+    /// whose server does not honour a key, is the exception: it sends none,
+    /// and is never repeated.
     ///
     /// The key must match `^[A-Za-z0-9_-]{8,128}$`. One that is empty or only
     /// spaces counts as none, as it does for the server.
@@ -603,7 +606,8 @@ impl<T> Call<T> {
         self
     }
 
-    /// Marks the call as one whose server ignores an `Idempotency-Key`.
+    /// Marks the call as one whose server does not honour an
+    /// `Idempotency-Key`: it sends none, whatever the caller set.
     pub(crate) fn ignores_idempotency_key(mut self) -> Self {
         if let Ok(request) = &mut self.request {
             request.honours_key = false;
