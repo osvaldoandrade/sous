@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -51,13 +50,13 @@ func writeFailure(what string, err error) error {
 	return failure(cserrors.CSStorageWriteFailed, "failed to write "+what, err)
 }
 
-// putJSON stores a record unconditionally.
-func (s *Store) putJSON(ctx context.Context, what string, key rowKey, value any, ttl time.Duration) error {
+// putJSON stores a record unconditionally, until it is deleted.
+func (s *Store) putJSON(ctx context.Context, what string, key rowKey, value any) error {
 	doc, err := json.Marshal(value)
 	if err != nil {
 		return cserrors.Wrap(cserrors.CSInternal, "failed to encode "+what, err)
 	}
-	_, err = s.db.put(ctx, row{key: key, doc: doc, expires: s.db.expiry(ttl)}, condition{})
+	_, err = s.db.put(ctx, row{key: key, doc: doc}, condition{})
 	return writeFailure(what, err)
 }
 

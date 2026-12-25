@@ -42,6 +42,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"a publish cannot change a version":           testPublishTwice,
 		"a publish across a delete and a create":      testPublishCrossedByARecreate,
 		"an alias moved across a delete and a create": testAliasMoveCrossedByARecreate,
+		"a draft marked across a delete and a create": testDraftMarkCrossedByARecreate,
 		"activations complete once":                   testActivations,
 		"a queued activation starts once":             testQueuedActivations,
 		"an activation recorded in one write":         testRecordActivation,
@@ -1334,7 +1335,7 @@ func testSigningKeyHistory(t *testing.T, a, b *Store) {
 	_, err := a.GetSigningKeyByKID(ctx, tenant, "k0")
 	wantNotFound(t, err)
 	// A key stored before the history was kept is only in the active slot.
-	check(t, a.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), domain.SigningKey{KID: "k0", PublicKey: []byte{0}}, 0))
+	check(t, a.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), domain.SigningKey{KID: "k0", PublicKey: []byte{0}}))
 	if got := must(b.GetSigningKeyByKID(ctx, tenant, "k0")); got.KID != "k0" {
 		t.Fatalf("key k0 = %+v", got)
 	}

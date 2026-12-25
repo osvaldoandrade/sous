@@ -36,14 +36,14 @@ func (s *Store) RevokeSigningKey(ctx context.Context, tenant, kid string, atMS i
 				}
 				continue // a rotation came in between: the key is in the history now
 			}
-			return revoked, s.putJSON(ctx, "signing key", p.row(signingKeysRow, kid), revoked, 0)
+			return revoked, s.putJSON(ctx, "signing key", p.row(signingKeysRow, kid), revoked)
 		}
 		var kept domain.SigningKey
 		if _, err := s.getJSON(ctx, "signing key", p.row(signingKeysRow, kid), &kept); err != nil {
 			return domain.SigningKey{}, err
 		}
 		revoked := revokedAt(kept, atMS)
-		return revoked, s.putJSON(ctx, "signing key", p.row(signingKeysRow, kid), revoked, 0)
+		return revoked, s.putJSON(ctx, "signing key", p.row(signingKeysRow, kid), revoked)
 	}
 	return domain.SigningKey{}, cserrors.New(cserrors.CSStorageCASFailed, "the active signing key kept changing while it was revoked")
 }

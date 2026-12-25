@@ -11,7 +11,7 @@ import (
 // SetAlias points an alias of a function at a version.
 func (s *Store) SetAlias(ctx context.Context, tenant, namespace, function, alias string, version int64) error {
 	rec := domain.Alias{Alias: alias, Version: version, UpdatedAtMS: s.db.now().UnixMilli()}
-	return s.putJSON(ctx, "alias", functionPartition(tenant, namespace, function).row(aliasRow, alias), rec, 0)
+	return s.putJSON(ctx, "alias", functionPartition(tenant, namespace, function).row(aliasRow, alias), rec)
 }
 
 // GetAlias reads an alias of a function.

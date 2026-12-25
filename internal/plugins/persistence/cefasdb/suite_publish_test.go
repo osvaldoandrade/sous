@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -23,13 +24,13 @@ func pay(tenant string) domain.Function {
 	return domain.Function{Tenant: tenant, Namespace: "default", Name: "pay"}
 }
 
-// recreate deletes the function pay of tenant, as the first and the last
-// step of a delete do, and creates again as the function of the name.
-func recreate(ctx context.Context, t *testing.T, s *Store, again domain.Function) {
+// recreate deletes the function pay of the tenant of next, as the first and
+// the last step of a delete do, and creates next under the name.
+func recreate(ctx context.Context, t *testing.T, s *Store, next domain.Function) {
 	t.Helper()
-	check(t, s.SoftDeleteFunction(ctx, again.Tenant, "default", "pay", 1))
-	check(t, s.PurgeFunction(ctx, again.Tenant, "default", "pay"))
-	check(t, s.CreateFunction(ctx, again))
+	check(t, s.SoftDeleteFunction(ctx, next.Tenant, "default", "pay", 1))
+	check(t, s.PurgeFunction(ctx, next.Tenant, "default", "pay"))
+	check(t, s.CreateFunction(ctx, next))
 }
 
 // publicationOf is publication for the function rec, which the suite
@@ -184,5 +185,34 @@ func testAliasMoveCrossedByARecreate(t *testing.T, a, b *Store) {
 				t.Fatalf("the function created again lists %+v, want version %d alone", listed, own)
 			}
 		})
+	}
+}
+
+// The mark that a publish consumed its draft, written after the delete of
+// the function removed the draft, does not bring the draft back for the
+// function created again. A mark that another attempt of the publish wrote
+// first is kept.
+func testDraftMarkCrossedByARecreate(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	check(t, a.CreateFunction(ctx, pay(tenant)))
+	check(t, a.PutDraft(ctx, tenant, "default", "pay", domain.Draft{DraftID: "d1", SHA256: "x", Files: map[string]string{"function.js": "YQ=="}}, time.Hour))
+	again := pay(tenant)
+	again.CreatedAtMS = 2
+	// The mark is written with an expiry, as a put that frees a row is.
+	draft := functionPartition(tenant, "default", "pay").row(draftRow, "d1")
+	marking := crossed(a, &crossing{key: draft, frees: true, do: func() { recreate(ctx, t, b, again) }})
+	marked := marking.MarkDraftConsumed(ctx, tenant, "default", "pay", "d1", time.Hour)
+	_, err := b.GetDraft(ctx, tenant, "default", "pay", "d1")
+	wantNotFound(t, err)
+	wantNotFound(t, marked)
+
+	check(t, a.PutDraft(ctx, tenant, "default", "pay", domain.Draft{DraftID: "d2", SHA256: "x", Files: map[string]string{"function.js": "YQ=="}}, time.Hour))
+	draft = functionPartition(tenant, "default", "pay").row(draftRow, "d2")
+	twice := crossed(a, &crossing{key: draft, frees: true, do: func() {
+		check(t, b.MarkDraftConsumed(ctx, tenant, "default", "pay", "d2", time.Hour))
+	}})
+	check(t, twice.MarkDraftConsumed(ctx, tenant, "default", "pay", "d2", time.Hour))
+	if got := must(b.GetDraft(ctx, tenant, "default", "pay", "d2")); !got.Consumed {
+		t.Fatalf("the draft marked by two attempts is %+v, not consumed", got)
 	}
 }
