@@ -243,6 +243,34 @@ func TestPythonIsolationDefaultsToNamespaces(t *testing.T) {
 	}
 }
 
+// The example names the quota of the scratch directory of cs-python
+// interpreters, in megabytes; a file that names none leaves it to the
+// runtime, and one that names another keeps its word.
+func TestTheQuotaOfThePythonScratchIsRead(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "\n    python_scratch_mb: 64\n"
+	if !strings.Contains(string(example), line) {
+		t.Fatal("config.example.yaml no longer has the line of the cs-python scratch this test edits")
+	}
+	for body, want := range map[string]int{
+		string(example): 64,
+		strings.Replace(string(example), line, "\n", 1):                           0,
+		strings.Replace(string(example), line, "\n    python_scratch_mb: 8\n", 1): 8,
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil || cfg.CSInvokerPool.Limits.PythonScratchMB != want {
+			t.Fatalf("python_scratch_mb = %d, %v; want %d", cfg.CSInvokerPool.Limits.PythonScratchMB, err, want)
+		}
+	}
+}
+
 // A file that does not say where functions run gets a process for each
 // invocation; one that says none keeps its word.
 func TestIsolationDefaultsToProcesses(t *testing.T) {

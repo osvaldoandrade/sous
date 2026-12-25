@@ -91,6 +91,10 @@ type runMessage struct {
 	// IsolatePython runs each cs-python interpreter in namespaces of its
 	// own.
 	IsolatePython bool `json:"isolate_python,omitempty"`
+	// PythonScratchMB is how many megabytes the scratch directory of each
+	// cs-python interpreter may hold besides the files of its bundle. Zero
+	// means runtime.DefaultPythonScratchMB.
+	PythonScratchMB int `json:"python_scratch_mb,omitempty"`
 	// CodeCacheBytes bounds the memory the process keeps the compiled code
 	// of its function in. Zero means runtime.DefaultCodeCacheBytes.
 	CodeCacheBytes int64 `json:"code_cache_bytes,omitempty"`

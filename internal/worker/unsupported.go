@@ -46,6 +46,7 @@ type Config struct {
 	CodeCacheBytes        int64
 	AllowPrivateHosts     bool
 	IsolatePython         bool
+	PythonScratchMB       int
 	ParentActivationHosts []string
 	Logger                *observability.Logger
 	Started               func(how string)

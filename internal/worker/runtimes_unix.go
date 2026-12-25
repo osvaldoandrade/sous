@@ -18,6 +18,7 @@ type runtimeSettings struct {
 	codeCacheBytes    int64
 	allowPrivateHosts bool
 	isolatePython     bool
+	pythonScratchMB   int
 }
 
 func settingsOf(run runMessage) runtimeSettings {
@@ -28,6 +29,7 @@ func settingsOf(run runMessage) runtimeSettings {
 		codeCacheBytes:    run.CodeCacheBytes,
 		allowPrivateHosts: run.AllowPrivateHosts,
 		isolatePython:     run.IsolatePython,
+		pythonScratchMB:   run.PythonScratchMB,
 	}
 }
 
@@ -72,6 +74,7 @@ func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 		HTTPClient:        egress.NewHTTPClient(func() bool { return guard }),
 		AllowPrivateHosts: settings.allowPrivateHosts,
 		IsolatePython:     settings.isolatePython,
+		PythonScratchMB:   settings.pythonScratchMB,
 		// The process runs one version of one function, one invocation at a
 		// time: the interpreter of a cs-python function serves the next.
 		KeepPython: true,

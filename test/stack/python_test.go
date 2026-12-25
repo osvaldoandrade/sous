@@ -246,3 +246,76 @@ def handler(event, ctx):
 		})
 	}
 }
+
+// scratchOf gives the scratch directory of every cs-python interpreter a quota
+// of megabytes (cs_invoker_pool.limits.python_scratch_mb).
+func scratchOf(megabytes int) setup {
+	return func(in *installation, config string) string {
+		const depth = "    invoke_depth: 8\n"
+		if !strings.Contains(config, depth) {
+			in.t.Fatal("the configuration has no limits of the invoker")
+		}
+		// A configuration written before the setting was has no line of it.
+		config = strings.Replace(config, "    python_scratch_mb: 64\n", "", 1)
+		return strings.Replace(config, depth, fmt.Sprintf("%s    python_scratch_mb: %d\n", depth, megabytes), 1)
+	}
+}
+
+// The quota an installation gives the scratch directory of cs-python
+// interpreters holds a function on the real stack: no file it writes grows
+// beyond it, and what it leaves from one invocation to the next does not
+// either. An interpreter in namespaces of its own is refused the write; one
+// that runs as the user of the server is replaced after the invocation that
+// left too much.
+func TestAPythonFunctionIsHeldToTheQuotaOfItsScratchOnTheStack(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("cs-server runs cs-python functions with the python3 on its PATH: %v", err)
+	}
+	in := install(t, scratchOf(2))
+	name := fmt.Sprintf("pyscratch_%d", time.Now().UnixNano())
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name, "runtime": "cs-python", "entry": "function.py"}, nil)
+	in.publishPython(name, `import errno, os, tempfile
+runs = 0
+def handler(event, ctx):
+    global runs
+    runs += 1
+    path = os.path.join(tempfile.gettempdir(), "file-%d" % runs)
+    try:
+        with open(path, "wb") as f:
+            for _ in range(event["megabytes"]):
+                f.write(bytes(1 << 20))
+        stopped = "nothing"
+    except OSError as e:
+        stopped = errno.errorcode.get(e.errno, str(e.errno))
+    isolated = "isolated" if os.getcwd() == "/work" else "shared"
+    return {"statusCode": 200, "body": "%d %d %s %s" % (runs, os.path.getsize(path), stopped, isolated)}
+`, "prod")
+	// write has the function write megabytes to a new file, and returns what
+	// it answered and where its interpreter runs, isolated or shared.
+	write := func(megabytes int) (answer, place string) {
+		body := in.invoke(name, map[string]any{"megabytes": megabytes})
+		last := strings.LastIndex(body, " ")
+		if last < 0 {
+			t.Fatalf("the function answered %q", body)
+		}
+		return body[:last], body[last+1:]
+	}
+	// 3 MB to one file, with 2 MB of scratch and 64 MB of memory.
+	first, place := write(3)
+	if want := fmt.Sprintf("1 %d EFBIG", 2<<20); first != want {
+		t.Fatalf("a function that writes a file of 3 MB with python_scratch_mb: 2 answered %q (%s), want %q", first, place, want)
+	}
+	// The file of 2 MB is still there for the next invocation of the kept
+	// interpreter, which has no room for another megabyte.
+	want := []string{"2 0 ENOSPC", "3 0 ENOSPC"}
+	if place == "shared" {
+		// The directory holds its quota, and the interpreter is kept; with a
+		// megabyte more it is replaced, and the next one starts afresh.
+		want = []string{fmt.Sprintf("2 %d nothing", 1<<20), fmt.Sprintf("1 %d nothing", 1<<20)}
+	}
+	for i, wanted := range want {
+		if got, _ := write(1); got != wanted {
+			t.Fatalf("invocation %d of a function that writes a megabyte more, in a %s scratch directory of 2 MB, answered %q, want %q", i+2, place, got, wanted)
+		}
+	}
+}

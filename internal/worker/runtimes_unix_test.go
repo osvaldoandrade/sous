@@ -160,6 +160,34 @@ func TestAProcessKeepsItsCodeCompiledInOneCache(t *testing.T) {
 	}
 }
 
+// The pool sends its processes the quota of the scratch directory of their
+// cs-python interpreters with every invocation, and a process builds its
+// runtimes with it: with the default of the runtime when the pool names none.
+func TestThePoolSendsTheQuotaOfThePythonScratch(t *testing.T) {
+	for _, megabytes := range []int{0, 8} {
+		run := (&Pool{cfg: Config{PythonScratchMB: megabytes}}).runMessage(Job{})
+		if run.PythonScratchMB != megabytes {
+			t.Fatalf("a pool with a python scratch of %d MB sent %d", megabytes, run.PythonScratchMB)
+		}
+		var wirings []runtime.Wiring
+		c := &child{assemble: func(w runtime.Wiring) *runtime.Registry {
+			wirings = append(wirings, w)
+			return testRuntimes(w)
+		}}
+		c.runner(run)
+		c.runner(run)
+		if len(wirings) != 1 || wirings[0].PythonScratchMB != megabytes {
+			t.Fatalf("with %d MB sent, the runtimes of the process were wired %d times, with %+v", megabytes, len(wirings), wirings)
+		}
+		// Another quota, which no pool sends to the same process, is not run
+		// on the runtimes of the first.
+		run.PythonScratchMB = 16
+		if c.runner(run); len(wirings) != 2 || wirings[1].PythonScratchMB != 16 {
+			t.Fatalf("another quota ran on the runtimes of the first: %d assemblies", len(wirings))
+		}
+	}
+}
+
 // The pool sends its processes the size of their code cache with every
 // invocation, as it sends the other settings of their runtimes.
 func TestThePoolSendsTheSizeOfTheCodeCache(t *testing.T) {

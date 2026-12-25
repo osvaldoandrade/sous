@@ -108,6 +108,11 @@ type Config struct {
 	// IsolatePython runs each cs-python interpreter in namespaces of its
 	// own (runtime.Wiring.IsolatePython).
 	IsolatePython bool
+	// PythonScratchMB is how many megabytes the scratch directory of each
+	// cs-python interpreter may hold besides the files of its bundle
+	// (runtime.Wiring.PythonScratchMB). Zero means
+	// runtime.DefaultPythonScratchMB.
+	PythonScratchMB int
 	// ParentActivationHosts are the hosts that the requests of functions
 	// may carry X-CS-Parent-Activation to: those of the installation's
 	// gateway (see observability.WithParentHosts).
