@@ -108,7 +108,7 @@ Dropping the future cancels the call; wrap it in `tokio::time::timeout` to bound
 
 ## Errors
 
-Every answer outside 2xx is `Error::Api { status, code, message, request_id, retry_after, details, .. }`, from the error envelope `{"error":{code,message,request_id,details}}`. An answer that is not an envelope, such as a proxy's HTML page, has the code `CS_INTERNAL` and the start of its body as the message. A call that got no complete answer is `Error::Http`, which wraps the `reqwest::Error`: no answer at all, or an answer whose body broke off while it was read, whatever its status.
+Every answer outside 2xx is `Error::Api { status, code, message, request_id, retry_after, details, .. }`, from the error envelope `{"error":{code,message,request_id,details}}`. An answer that is not an envelope, such as a proxy's HTML page, has the code `CS_INTERNAL` and the start of its body as the message. A call that got no complete answer is `Error::Http`, which wraps the `reqwest::Error`: no answer at all, or an answer whose body broke off while it was read, whatever its status. The client reads 32 MiB of an answer at most, as the Go SDK does: a longer one is `Error::AnswerTooLarge`, read no further, and the call is not repeated, since the same request would get it again.
 
 ```rust,no_run
 # async fn run(client: sous_client::Client) {

@@ -82,6 +82,9 @@ pub enum Connection {
     /// It answers with the head of `200 {"status":"ok"}` and the start of its
     /// body, then closes the connection: a body that breaks off.
     Break,
+    /// It answers `200` with a body of that many bytes, in chunks and without
+    /// a length.
+    Chunked(usize),
 }
 
 /// A server that does what `script` says with its first connections, one
@@ -109,6 +112,10 @@ pub async fn scripted_server(
             }
             tokio::spawn(async move {
                 read_request(&mut socket).await;
+                if let Some(Connection::Chunked(size)) = what {
+                    write_chunked(&mut socket, size).await;
+                    return;
+                }
                 let body = r#"{"status":"ok"}"#;
                 let sent = match what {
                     Some(Connection::Break) => &body[..body.len() / 2],
@@ -123,6 +130,28 @@ pub async fn scripted_server(
         }
     });
     (format!("http://{addr}"), accepted)
+}
+
+/// Answers `200` with a body of `size` bytes, in chunks of a MiB and without
+/// a length. A client that stops reading ends it.
+async fn write_chunked(socket: &mut tokio::net::TcpStream, size: usize) {
+    use tokio::io::AsyncWriteExt;
+
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    if socket.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    let bytes = vec![b'a'; 1 << 20];
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(bytes.len());
+        let chunk = [format!("{n:x}\r\n").as_bytes(), &bytes[..n], b"\r\n"].concat();
+        if socket.write_all(&chunk).await.is_err() {
+            return;
+        }
+        left -= n;
+    }
+    let _ = socket.write_all(b"0\r\n\r\n").await;
 }
 
 /// Reads a request whole, its body included, so that closing the connection

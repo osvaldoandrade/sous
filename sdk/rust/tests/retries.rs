@@ -544,6 +544,64 @@ async fn an_answer_whose_body_broke_off_is_repeated_for_a_post_only_with_a_key()
     assert_eq!(accepted.load(Ordering::SeqCst), 3);
 }
 
+/// The most bytes the client reads of an answer, as the Go SDK does.
+const MAX_ANSWER_BYTES: usize = 32 << 20;
+
+/// What a call through the gateway gave: the length of the body it read, or
+/// its error, which is `Error::AnswerTooLarge` for an answer too long.
+fn read_or_failed(outcome: &sous_client::Result<sous_client::services::WebResponse>) -> String {
+    match outcome {
+        Ok(answer) => format!("read {} bytes", answer.body.len()),
+        Err(err @ Error::AnswerTooLarge { limit, .. }) => {
+            assert_eq!(*limit, MAX_ANSWER_BYTES);
+            err.to_string()
+        }
+        Err(err) => format!("{err:?}"),
+    }
+}
+
+/// The client reads 32 MiB of an answer at most, as the Go SDK does: a
+/// longer one is an error, and the call is not repeated, since the same
+/// request would get the same answer. An answer of 32 MiB is read.
+#[tokio::test]
+async fn an_answer_longer_than_the_client_reads_ends_the_call_at_once() {
+    let too_long = format!(
+        "the answer to invokeWebGet is larger than the {MAX_ANSWER_BYTES} bytes the client reads"
+    );
+    for (size, want) in [
+        (MAX_ANSWER_BYTES + 1, too_long.clone()),
+        (MAX_ANSWER_BYTES, format!("read {MAX_ANSWER_BYTES} bytes")),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_raw(vec![b'a'; size], "text/plain"))
+            .mount(&server)
+            .await;
+        let outcome = client(&server)
+            .invocations()
+            .http(Method::GET, "hello", "prod")
+            .await;
+        assert_eq!(read_or_failed(&outcome), want);
+        assert_eq!(count(&server).await, 1, "{size} bytes");
+    }
+
+    // An answer without a length is read up to the bound, and no further.
+    let (url, accepted) = scripted_server(vec![Connection::Chunked(MAX_ANSWER_BYTES + 1)]).await;
+    let client = Client::builder()
+        .base_url(url.as_str())
+        .gateway_url(url.as_str())
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let outcome = client
+        .invocations()
+        .http(Method::GET, "hello", "prod")
+        .await;
+    assert_eq!(read_or_failed(&outcome), too_long);
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+}
+
 /// A token source whose first token is refused, and that counts renewals.
 #[derive(Default)]
 struct Rotating {

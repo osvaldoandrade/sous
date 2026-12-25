@@ -17,7 +17,8 @@ const MESSAGE_PREFIX_BYTES: usize = 512;
 /// What went wrong with a call.
 ///
 /// An answer of the server outside 2xx is always [`Error::Api`], whether its
-/// body is the error envelope of the API or not. A call that got no complete
+/// body is the error envelope of the API or not, unless it is longer than the
+/// client reads: [`Error::AnswerTooLarge`]. A call that got no complete
 /// answer, none at all or one whose body broke off while it was read, is
 /// [`Error::Http`].
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +61,16 @@ pub enum Error {
     /// repeated.
     #[error("the call to Sous failed: {0}")]
     Http(#[from] reqwest::Error),
+
+    /// The answer is longer than the client reads, 32 MiB, as in the Go SDK.
+    /// The call is not repeated: the same request would get it again.
+    #[error("the answer to {operation} is larger than the {limit} bytes the client reads")]
+    AnswerTooLarge {
+        /// The operationId of the call.
+        operation: &'static str,
+        /// The most bytes the client reads of an answer.
+        limit: usize,
+    },
 
     /// The server answered with a body this crate cannot read as the type the
     /// operation answers.

@@ -24,6 +24,9 @@ use crate::error::{Error, Result};
 ///
 /// It is repeated after an attempt that got no complete answer: no answer at
 /// all, or one whose body broke off while it was read, whatever its status.
+/// It is not repeated after an answer longer than the 32 MiB the client
+/// reads, [`Error::AnswerTooLarge`](crate::Error::AnswerTooLarge): the same
+/// request would get it again.
 /// It is also repeated after an answer 429 or 503, waiting for the answer's
 /// `Retry-After` when it has one and otherwise for an exponential backoff
 /// with jitter. Through the gateway only the gateway's own 429 and 503 count,

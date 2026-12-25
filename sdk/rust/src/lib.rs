@@ -91,7 +91,8 @@
 //! details. An answer that is not an envelope, such as a proxy's HTML page, is
 //! `CS_INTERNAL` with the start of the body as its message. A call that got no
 //! complete answer, none at all or one whose body broke off, is
-//! [`Error::Http`].
+//! [`Error::Http`]; one whose answer is longer than the 32 MiB the client
+//! reads is [`Error::AnswerTooLarge`].
 //!
 //! ```no_run
 //! # async fn run(client: sous_client::Client) {

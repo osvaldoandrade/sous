@@ -272,15 +272,22 @@ impl Client {
             // The body is read within its attempt. An answer whose body broke
             // off while it was read is no complete answer, any more than no
             // answer at all, and a call that may be repeated is repeated
-            // after either.
+            // after either. One longer than the client reads ends the call:
+            // the same request would get it again.
             let complete = match shared.http.execute(built).await {
                 Ok(response) => Answer::read(response).await,
-                Err(err) if no_answer(&err) => Err(err),
+                Err(err) if no_answer(&err) => Err(Unread::Incomplete(err)),
                 Err(err) => return Err(Error::Http(err)),
             };
             let answer = match complete {
                 Ok(answer) => answer,
-                Err(err) => {
+                Err(Unread::TooLarge) => {
+                    return Err(Error::AnswerTooLarge {
+                        operation: request.operation,
+                        limit: MAX_ANSWER_BYTES,
+                    });
+                }
+                Err(Unread::Incomplete(err)) => {
                     if repeatable && attempt < policy.max_attempts() {
                         sleep(policy.backoff(attempt)).await;
                         attempt += 1;
@@ -383,6 +390,9 @@ impl Client {
     }
 }
 
+/// The most bytes the client reads of an answer, as the Go SDK does.
+const MAX_ANSWER_BYTES: usize = 32 << 20;
+
 /// An answer of the server, its body read whole within its attempt.
 pub(crate) struct Answer {
     pub(crate) status: StatusCode,
@@ -390,18 +400,37 @@ pub(crate) struct Answer {
     pub(crate) body: Bytes,
 }
 
+/// Why an attempt has no answer to keep.
+enum Unread {
+    /// No answer came, or its body broke off while it was read, or the HTTP
+    /// client gave up on it: another attempt may get one.
+    Incomplete(reqwest::Error),
+    /// The answer is longer than [`MAX_ANSWER_BYTES`]: another attempt would
+    /// get it again.
+    TooLarge,
+}
+
 impl Answer {
-    /// Reads the body of `response` whole. A body that breaks off while it is
-    /// read, or that the HTTP client gives up on, is an error: the attempt got
-    /// no complete answer.
-    async fn read(mut response: reqwest::Response) -> reqwest::Result<Answer> {
+    /// Reads the body of `response` whole, up to [`MAX_ANSWER_BYTES`]: what
+    /// is past them is not read.
+    async fn read(mut response: reqwest::Response) -> std::result::Result<Answer, Unread> {
+        let length = response.content_length();
+        if length.is_some_and(|length| length > MAX_ANSWER_BYTES as u64) {
+            return Err(Unread::TooLarge);
+        }
         let status = response.status();
         let headers = std::mem::take(response.headers_mut());
-        let body = response.bytes().await?;
+        let mut body = Vec::with_capacity(length.map_or(0, |length| length as usize));
+        while let Some(chunk) = response.chunk().await.map_err(Unread::Incomplete)? {
+            if body.len() + chunk.len() > MAX_ANSWER_BYTES {
+                return Err(Unread::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
         Ok(Answer {
             status,
             headers,
-            body,
+            body: Bytes::from(body),
         })
     }
 }
