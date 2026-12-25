@@ -86,6 +86,20 @@ Returns a promise of the input, decoded from JSON, of the next signal of that na
 
 Throws an error that, when the workflow function ends with it, closes the run as failed, with `reason` and `details` (as JSON). A `catch` that swallows it also swallows the failure.
 
+### `signalExternal(workflowId, runId, signalName, input, options)`
+
+Sends the signal `signalName`, with `input` as JSON, to another run, and returns a promise that resolves once Cadence delivered it. An empty `runId` names the current run of `workflowId`. `options.domain` names the domain of that run; the default is the run's (see [Domains](#domains)). The signals a run sends are named `signal-0`, `signal-1`, ... in the order the function sends them; a history that has another signal name under the name fails the decision task.
+
+When Cadence cannot deliver the signal, the promise rejects with an `Error` that names the run, with the properties `workflowId`, `runId`, `signalName`, `kind` (`"failed"`) and `reason`: Cadence's cause, `"UNKNOWN_EXTERNAL_WORKFLOW_EXECUTION"` for a run that is not there or `"WORKFLOW_ALREADY_COMPLETED"` for one that closed.
+
+### `cancelExternal(workflowId, runId, options)`
+
+Asks Cadence to cancel another run, and returns a promise that resolves once Cadence recorded the request in that run, which then decides how it ends. An empty `runId` names the current run of `workflowId`, and `options.domain` names its domain, as for `signalExternal`. The cancel requests of a run are named `cancel-0`, `cancel-1`, ...; a history that has another workflow ID under the name fails the decision task. When Cadence cannot deliver the request, the promise rejects with an `Error` that names the run, with the properties `workflowId`, `runId`, `kind` (`"failed"`) and `reason`, Cadence's cause.
+
+### Domains
+
+Cadence knows no tenants: whoever names a domain may start workflows in it and signal or cancel its runs. So a workflow names no domain other than its run's in `signalExternal` and `cancelExternal`: a call that names another domain throws a `TypeError`. The run's own domain, named or left out, is always allowed.
+
 ### Returning
 
 The value the function returns, or the value its promise resolves to, closes the run as completed, with the value as JSON.

@@ -31,6 +31,12 @@ type replayLog struct {
 	timers map[string]bool
 	// markers are the recorded values of side effects, by their ID.
 	markers map[int]json.RawMessage
+	// initiated holds the Initiated event of each signal and cancel request
+	// the workflow sent to another run, by the ID its decision carried as
+	// control (signal-N, cancel-N), and initiatedBy the ID of each such
+	// event's ID.
+	initiated   map[string]cadence.HistoryEvent
+	initiatedBy map[int64]string
 	// start is the workflow's clock when its function first runs, and
 	// clocks[i] its clock when it reacts to events[i]: the time of the
 	// first decision task started after the event, at which the original
@@ -42,11 +48,13 @@ type replayLog struct {
 // newReplayLog indexes the history of a run.
 func newReplayLog(history []cadence.HistoryEvent) *replayLog {
 	log := &replayLog{
-		events:     history,
-		scheduled:  map[string]cadence.HistoryEvent{},
-		activityOf: map[int64]string{},
-		timers:     map[string]bool{},
-		markers:    map[int]json.RawMessage{},
+		events:      history,
+		scheduled:   map[string]cadence.HistoryEvent{},
+		activityOf:  map[int64]string{},
+		timers:      map[string]bool{},
+		markers:     map[int]json.RawMessage{},
+		initiated:   map[string]cadence.HistoryEvent{},
+		initiatedBy: map[int64]string{},
 	}
 	for _, ev := range history {
 		log.index(ev)
@@ -70,6 +78,11 @@ func (l *replayLog) index(ev cadence.HistoryEvent) {
 		var effect sideEffect
 		if ev.MarkerName == sideEffectMarker && json.Unmarshal(ev.Payload, &effect) == nil {
 			l.markers[effect.ID] = effect.Value
+		}
+	case cadence.EventSignalExternalWorkflowExecutionInitiated, cadence.EventRequestCancelExternalWorkflowExecutionInitiated:
+		if _, seen := l.initiated[ev.Control]; !seen && ev.Control != "" {
+			l.initiated[ev.Control] = ev
+			l.initiatedBy[ev.ID] = ev.Control
 		}
 	default:
 	}

@@ -38,7 +38,13 @@ type retryPolicy struct {
 // activityOptionsOf reads the options a workflow passed, an object or
 // nothing.
 func activityOptionsOf(v any) (activityOptions, error) {
-	var opts activityOptions
+	return optionsOf[activityOptions](v)
+}
+
+// optionsOf reads the options a workflow passed to a call, an object or
+// nothing, into the options of that call.
+func optionsOf[T any](v any) (T, error) {
+	var opts T
 	if v == nil {
 		return opts, nil
 	}

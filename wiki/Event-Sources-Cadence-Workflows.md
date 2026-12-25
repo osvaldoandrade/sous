@@ -112,8 +112,20 @@ sequenceDiagram
 | `cs.workflow.now()`, `cs.workflow.random()` | none | nothing |
 | returns a value, or a promise that resolves | `CompleteWorkflowExecution`, with the value as JSON | `WorkflowExecutionCompleted` |
 | `cs.workflow.fail(reason, details)`, uncaught | `FailWorkflowExecution`, with the reason and the details as JSON | `WorkflowExecutionFailed` |
+| `cs.workflow.signalExternal(...)` | `SignalExternalWorkflowExecution`, with the control `signal-0`, `signal-1`, ... in the order of the calls | `SignalExternalWorkflowExecutionInitiated`, then `ExternalWorkflowExecutionSignaled` or `SignalExternalWorkflowExecutionFailed` |
+| `cs.workflow.cancelExternal(...)` | `RequestCancelExternalWorkflowExecution`, with the control `cancel-0`, `cancel-1`, ... in the order of the calls | `RequestCancelExternalWorkflowExecutionInitiated`, then `ExternalWorkflowExecutionCancelRequested` or `RequestCancelExternalWorkflowExecutionFailed` |
 
 An activity scheduled with no timeout gets five minutes to start and five to run (schedule-to-start and start-to-close). The options of `scheduleActivity`, including the retry policy, are listed in [Programming Model: Workflows](Programming-Model-Workflows#the-workflow-api).
+
+## Calls to other runs
+
+A workflow reaches other runs with two decisions: it signals a run (`SignalExternalWorkflowExecution`) and asks Cadence to cancel one (`RequestCancelExternalWorkflowExecution`). Each call has a name in the run, `signal-<n>` or `cancel-<n>`, numbered in the order the function makes the calls of its kind, and its decision carries the name in its `control` field. Cadence copies the control into the `...Initiated` event it records for the decision, and links the events that follow to that event by its ID. So a replay finds each call in the history by its name: it does not decide the call again, and settles its promise by the events that follow. A history that has another signal name under the name of a signal, or another workflow ID under the name of a cancel request, contradicts the code, and fails the decision task (`workflow: nondeterministic signal at signal-<n>: ...`, `nondeterministic cancel request at cancel-<n>: ...`).
+
+`signalExternal` and `cancelExternal` go at once, to the run they name, or to the current run of the workflow ID when the run ID is empty. A cancel request only asks: the run that gets it has a `WorkflowExecutionCancelRequested` event, and decides how it ends.
+
+### Domains
+
+Cadence knows no tenants: whoever names a domain may start workflows in it and signal or cancel its runs. So a workflow names no domain other than its run's in `signalExternal` and `cancelExternal`: a call that names another domain throws a `TypeError`, `signalExternal: the domain "<domain>" is not one this workflow may use`, which fails the decision task unless the function catches it.
 
 ## Payloads
 
@@ -123,6 +135,7 @@ An activity scheduled with no timeout gets five minutes to start and five to run
 - **Activity result.** The result payload is decoded from JSON. A payload that is not JSON is passed as a string, and an empty one as `undefined`. The result of a Sous activity is the function's response, `{ statusCode, headers, body }`, so the data is in `body`. The workflow gets that object only when the activity's binding keeps the `json` output codec.
 - **Signal input.** Decoded like an activity result.
 - **Result.** The value the function returns is encoded as JSON.
+- **Signals sent.** The input given to `signalExternal` is sent as JSON.
 
 ## Failure answers
 
@@ -130,6 +143,7 @@ A run that cannot decide fails its decision task: the poller answers `RespondDec
 
 - the function throws, or its promise rejects, with anything other than what `cs.workflow.fail` throws; an activity failure that the function does not catch is such a rejection;
 - the history contradicts the code: at an activity ID, the history has another activity type than the one the function schedules there;
+- the history contradicts the code at a signal or a cancel request (see [Calls to other runs](#calls-to-other-runs)), or the function names a domain other than its run's (see [Domains](#domains)) and does not catch the `TypeError`;
 - the function makes more than 10,000 calls of the workflow API in one run, or runs for more than 5 seconds;
 - the source does not load, has no default export, or returns a value that cannot be encoded as JSON;
 - the workflow type is not in `activity_map`, the function is deleted, the version does not resolve or does not allow the poller (`role_missing`), the bundle does not verify, or its manifest does not say it is a workflow.
@@ -144,8 +158,9 @@ Every replay of a run must make the same calls of the workflow API, in the same 
 
 - **At publish**, the [Determinism Linter](Development-Tools-Determinism-Linter) refuses a workflow that calls `Date.now`, `new Date()`, `performance.now`, `Math.random`, `crypto.getRandomValues`, `setTimeout`, `setInterval`, `setImmediate` or a bare `fetch(`, with `422 CS_WORKFLOW_NON_DETERMINISTIC`. The workflow API has the deterministic replacements: `cs.workflow.now()`, `cs.workflow.random()`, `cs.workflow.sideEffect(fn)` and `cs.workflow.sleep(ms)`.
 - **At replay**, the executor checks each activity against the history. An activity whose type differs from the one the history has at its ID fails the decision task with `workflow: nondeterministic activity at act-<n>: history had "<type>", code requested "<type>"`.
+- **At replay** too, it checks each signal and cancel request against the history, by its name in the run (see [Calls to other runs](#calls-to-other-runs)).
 
-The replay check sees only activity types. A change that keeps the types but changes their order, or the timers, or the branches taken, replays without an error and may misbehave. A workflow binding that names an alias moves running runs to the new version at their next decision task; pin a version, or publish the change under a new workflow type, when a new version would decide differently.
+The replay checks see only those types, signal names and workflow IDs. A change that keeps the types but changes their order, or the timers, or the branches taken, replays without an error and may misbehave. A workflow binding that names an alias moves running runs to the new version at their next decision task; pin a version, or publish the change under a new workflow type, when a new version would decide differently.
 
 ## Limits
 

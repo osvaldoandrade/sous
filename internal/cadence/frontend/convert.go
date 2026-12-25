@@ -53,6 +53,8 @@ func historyEvent(ev *apiv1.HistoryEvent) cadence.HistoryEvent {
 	case *apiv1.HistoryEvent_MarkerRecordedEventAttributes:
 		attrs := a.MarkerRecordedEventAttributes
 		out.MarkerName, out.Payload = attrs.GetMarkerName(), attrs.GetDetails().GetData()
+	default:
+		otherRunEvent(ev, &out)
 	}
 	return out
 }
@@ -115,6 +117,9 @@ func wireDecision(d cadence.Decision) (*apiv1.Decision, error) {
 				Failure: &apiv1.Failure{Reason: d.FailWorkflowExecution.Reason, Details: d.FailWorkflowExecution.Details},
 			},
 		}}, nil
+	}
+	if wire, ok := wireOtherRunDecision(d); ok {
+		return wire, nil
 	}
 	return nil, fmt.Errorf("a %q decision without its attributes", d.Type)
 }

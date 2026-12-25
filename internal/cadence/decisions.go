@@ -21,17 +21,25 @@ const (
 	// DecisionFailWorkflowExecution closes the run as failed (a workflow's
 	// fail).
 	DecisionFailWorkflowExecution DecisionType = "FailWorkflowExecution"
+	// DecisionSignalExternalWorkflowExecution signals another run (a
+	// workflow's signalExternal).
+	DecisionSignalExternalWorkflowExecution DecisionType = "SignalExternalWorkflowExecution"
+	// DecisionRequestCancelExternalWorkflowExecution asks Cadence to cancel
+	// another run (a workflow's cancelExternal).
+	DecisionRequestCancelExternalWorkflowExecution DecisionType = "RequestCancelExternalWorkflowExecution"
 )
 
 // Decision is one decision of a workflow. Exactly one of the attribute
 // pointers is set, the one of Type.
 type Decision struct {
-	Type                      DecisionType
-	ScheduleActivityTask      *ScheduleActivityTaskDecision
-	StartTimer                *StartTimerDecision
-	RecordMarker              *RecordMarkerDecision
-	CompleteWorkflowExecution *CompleteWorkflowDecision
-	FailWorkflowExecution     *FailWorkflowDecision
+	Type                                   DecisionType
+	ScheduleActivityTask                   *ScheduleActivityTaskDecision
+	StartTimer                             *StartTimerDecision
+	RecordMarker                           *RecordMarkerDecision
+	CompleteWorkflowExecution              *CompleteWorkflowDecision
+	FailWorkflowExecution                  *FailWorkflowDecision
+	SignalExternalWorkflowExecution        *SignalExternalWorkflowDecision
+	RequestCancelExternalWorkflowExecution *RequestCancelExternalWorkflowDecision
 }
 
 // ScheduleActivityTaskDecision schedules an activity. ActivityID is unique in
@@ -91,4 +99,33 @@ type CompleteWorkflowDecision struct {
 type FailWorkflowDecision struct {
 	Reason  string
 	Details []byte
+}
+
+// SignalExternalWorkflowDecision sends the signal SignalName, with Input, to
+// another run. ChildWorkflowOnly makes Cadence refuse it unless that run is a
+// child of the workflow. Control is what the events of the signal carry back.
+type SignalExternalWorkflowDecision struct {
+	// Domain is the domain of the run. Empty means the workflow's.
+	Domain     string
+	WorkflowID string
+	// RunID names the run; empty means the current run of WorkflowID.
+	RunID             string
+	SignalName        string
+	Input             []byte
+	ChildWorkflowOnly bool
+	Control           string
+}
+
+// RequestCancelExternalWorkflowDecision asks Cadence to cancel another run,
+// which then decides how to end. ChildWorkflowOnly makes Cadence refuse it
+// unless that run is a child of the workflow. Control is what the events of
+// the request carry back.
+type RequestCancelExternalWorkflowDecision struct {
+	// Domain is the domain of the run. Empty means the workflow's.
+	Domain     string
+	WorkflowID string
+	// RunID names the run; empty means the current run of WorkflowID.
+	RunID             string
+	ChildWorkflowOnly bool
+	Control           string
 }

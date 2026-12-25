@@ -15,6 +15,16 @@
 //     name;
 //   - fail(reason, details): ends the run as failed.
 //
+// The calls that reach other runs:
+//
+//   - signalExternal(workflowId, runId, signalName, input, options): a promise
+//     that resolves once Cadence delivered the signal to the run;
+//   - cancelExternal(workflowId, runId, options): a promise that resolves once
+//     Cadence recorded the cancel request in the run.
+//
+// Cadence knows no tenants, so a call may name a domain other than its run's
+// only when the Executor allows it (OtherDomain).
+//
 // Workflow code must give the same decisions for the same history; the
 // determinism linter (internal/cadence/determinism) refuses the usual
 // sources of nondeterminism at publish time.
@@ -41,6 +51,10 @@ type Executor struct {
 	// Timeout bounds the time a run takes, which must stay below the
 	// decision task's timeout. Zero means defaultTimeout.
 	Timeout time.Duration
+	// OtherDomain says whether a workflow may name a domain other than its
+	// run's, where signalExternal and cancelExternal take one. Nil allows
+	// none. It must be safe for concurrent use.
+	OtherDomain func(domain string) bool
 }
 
 const (
@@ -71,7 +85,8 @@ func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadenc
 		return Result{}, errors.New("workflow executor: nil decision task")
 	}
 	rt := goja.New()
-	a := newActivation(rt, newReplayLog(task.History), task.RunID, e.maxSteps())
+	a := newActivation(rt, newReplayLog(task.History), task, e.maxSteps())
+	a.otherDomain = e.OtherDomain
 	stop := time.AfterFunc(e.timeout(ctx), func() { rt.Interrupt(errTooLong) })
 	defer stop.Stop()
 	if err := bindWorkflowAPI(rt, a); err != nil {

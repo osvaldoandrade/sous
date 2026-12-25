@@ -125,9 +125,10 @@ of a workflow binding, and runs the activities it schedules, through an
 activity binding, on an invoker. The workflow API, `cs.workflow`, schedules activities (with
 timeouts and retry policies, one at a time or several with
 `Promise.all`), starts durable timers, waits for signals, records side
-effects, and completes or fails the run. Activities can send heartbeats
-and learn of their cancellation. A workflow written with a Cadence
-client library can also call Sous functions as activities.
+effects, and completes or fails the run. It also signals other runs and
+asks Cadence to cancel them. Activities can send heartbeats and learn of
+their cancellation. A workflow written with a Cadence client library can
+also call Sous functions as activities.
 
 Child workflows, continue-as-new, queries, cancelling an activity or a
 timer from a Sous workflow, search attributes and local activities are
