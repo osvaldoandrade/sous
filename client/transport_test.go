@@ -119,6 +119,38 @@ func TestEveryCallCarriesItsHeaders(t *testing.T) {
 	}
 }
 
+// A request id that is empty or blank asks for none, and the server makes
+// one; one with a character that a header cannot hold is refused before
+// anything is sent, as in the TypeScript and Rust SDKs.
+func TestARequestIDIsSentOnlyWhenAHeaderHoldsIt(t *testing.T) {
+	for _, id := range []string{"", "  \t"} {
+		h := newHarness(t, ok(api.Function{}))
+		if _, err := h.c.Functions.Get(context.Background(), "fn", RequestID(id)); err != nil {
+			t.Fatalf("request id %q: %v", id, err)
+		}
+		if got := h.only().Header.Values("X-Request-Id"); len(got) != 0 {
+			t.Errorf("request id %q sent X-Request-Id %q", id, got)
+		}
+	}
+	for _, id := range []string{"req\n42", "req\x7f", "réq-42"} {
+		h := newHarness(t, ok(api.Function{}))
+		_, err := h.c.Functions.Get(context.Background(), "fn", RequestID(id))
+		if !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("request id %q: error %v, want ErrInvalidArgument", id, err)
+		}
+		if got := h.requests(); len(got) != 0 {
+			t.Errorf("request id %q: %d requests, want none", id, len(got))
+		}
+	}
+	h := newHarness(t, ok(api.Function{}))
+	if _, err := h.c.Functions.Get(context.Background(), "fn", RequestID("req 42\tb")); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.only().Header.Get("X-Request-Id"); got != "req 42\tb" {
+		t.Errorf("X-Request-Id %q", got)
+	}
+}
+
 func TestACallWithoutATokenSourceSendsNoAuthorization(t *testing.T) {
 	h := newHarness(t, ok(api.Whoami{}))
 	if _, err := h.c.Auth.Whoami(context.Background()); err != nil {

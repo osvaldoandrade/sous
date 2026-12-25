@@ -3,6 +3,7 @@ package client
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,6 +20,9 @@ type callOptions struct {
 	query          url.Values
 	// wait is how long Activations.Get asks the server to hold its answer.
 	wait time.Duration
+	// err is an option that cannot be sent, such as a request id that no
+	// header holds: the call fails with it before anything is sent.
+	err error
 }
 
 func applyOptions(opts []CallOption) callOptions {
@@ -49,8 +53,20 @@ func IdempotencyKey(key string) CallOption {
 }
 
 // RequestID sends the X-Request-Id of the call, which the server writes in
-// its log and in the request_id of an error. Without it the server makes one.
-func RequestID(id string) CallOption { return Header("X-Request-Id", id) }
+// its log and in the request_id of an error. Without it, or with an id that is
+// empty or blank, the server makes one. An id with another character than
+// visible ASCII, a space or a tab is one that a header cannot hold: the call
+// fails with ErrInvalidArgument before anything is sent.
+func RequestID(id string) CallOption {
+	if strings.TrimSpace(id) == "" {
+		return func(*callOptions) {}
+	}
+	if strings.ContainsFunc(id, func(r rune) bool { return r != '\t' && (r < ' ' || r > '~') }) {
+		err := fmt.Errorf("%w: the request id %q holds a character that a header cannot", ErrInvalidArgument, id)
+		return func(o *callOptions) { o.err = err }
+	}
+	return Header("X-Request-Id", id)
+}
 
 // Signature sends the X-CS-Signature of a publish, <kid>:<signature>, for
 // Versions.Publish. See wiki/Managing-Functions-Signing-and-SBOM.md for what

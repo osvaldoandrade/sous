@@ -81,6 +81,9 @@ func (c *call) String() string { return c.method + " " + c.path }
 // An answer that is an error becomes an *APIError.
 func (t *transport) do(ctx context.Context, c *call, opts []CallOption) (*answer, error) {
 	o := applyOptions(opts)
+	if o.err != nil {
+		return nil, fmt.Errorf("sous: %s: %w", c, o.err)
+	}
 	if c.once {
 		o.idempotencyKey = ""
 	}
