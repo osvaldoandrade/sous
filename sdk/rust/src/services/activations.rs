@@ -1,7 +1,9 @@
 use std::future::IntoFuture;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use futures::stream::{self, Stream};
 use reqwest::Method;
 use serde::Deserialize;
@@ -155,11 +157,14 @@ impl Logs {
     /// lines of a function whose log is live come as they are written; after
     /// a page without one, the activation is read to learn whether it ended.
     /// It ends at the trailer that says `eof`, or, once the activation is
-    /// final, at the end of its log: a page without a line, read again three
-    /// times at most, 100 ms after it and twice as long before each next
-    /// read, since a log may be stored a moment after the record of its
-    /// activation. A follower that read lines goes on while the activation is
-    /// not on record yet, as a call whose caller waits is not until it ends.
+    /// final, at the end of its log. A log may be stored a moment after the
+    /// record of its activation, so a page without a line is then read again
+    /// three times at most, counted from the end whatever lines come between,
+    /// 100 ms after it and twice as long before each next read: the follow
+    /// waits 700 ms at most once the activation ended, and reads the page
+    /// after one with lines at once. A follower that read lines goes on while
+    /// the activation is not on record yet, as a call whose caller waits is
+    /// not until it ends.
     ///
     /// ```no_run
     /// # async fn run(client: sous_client::Client, id: &str) -> sous_client::Result<()> {
@@ -252,7 +257,13 @@ struct LogStream {
     /// one if the server did not hold it.
     fetched: Instant,
     pause: Duration,
+    /// How the stream pauses between two reads: with [`sleep`], which tests
+    /// replace to see the pauses without waiting for them.
+    pauser: Pauser,
 }
+
+/// How a stream of a log pauses between two reads.
+type Pauser = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
 
 impl LogStream {
     fn new(client: Client, activation_id: &str, options: LogOptions, follow: bool) -> Self {
@@ -275,6 +286,7 @@ impl LogStream {
             rereads: 0,
             fetched: Instant::now(),
             pause: FIRST_PAUSE,
+            pauser: Arc::new(|duration| Box::pin(sleep(duration))),
         }
     }
 
@@ -357,13 +369,13 @@ impl LogStream {
                         Err(err) => return Err(err),
                     }
                     if !self.terminal && self.fetched.elapsed() < HELD_AT_LEAST {
-                        sleep(self.pause).await;
+                        (self.pauser)(self.pause).await;
                         self.pause = (self.pause * 2).min(LONGEST_PAUSE);
                     }
                     self.phase = Phase::Fetch;
                 }
                 Phase::Pause(pause) => {
-                    sleep(*pause).await;
+                    (self.pauser)(*pause).await;
                     self.phase = Phase::Fetch;
                 }
             }
@@ -397,9 +409,7 @@ impl LogStream {
         } else if self.entries > 0 {
             // Lines came, of a full page or of a live log: there may be more
             // already. The page sent no limit unless the caller named one, so
-            // a full page is not told from another, as in the Go SDK. Once
-            // the activation ended, the reads again count from here.
-            self.rereads = 0;
+            // a full page is not told from another, as in the Go SDK.
             Phase::Fetch
         } else if !self.terminal {
             Phase::Wait
@@ -407,7 +417,9 @@ impl LogStream {
             // The activation ended, and its log may be stored a moment after
             // its record: read it again a few times before taking the end of
             // what is stored as the end of the log, 100 ms after this page
-            // and twice as long before each next read.
+            // and twice as long before each next read. The reads count from
+            // the end, whatever lines come between, so that the follow waits
+            // 700 ms at most once the activation ended.
             self.rereads += 1;
             if self.rereads > MAX_REREADS {
                 Phase::Done
@@ -465,5 +477,94 @@ mod tests {
         }
         let ms = |ms| Some(Duration::from_millis(ms));
         assert_eq!(pauses, [ms(100), ms(200), ms(400), None]);
+    }
+
+    /// The three reads again count from the end of the activation, whatever
+    /// lines come between, so that the follow waits 700 ms at most after the
+    /// end; a page with lines is followed by the next read at once. The
+    /// scenario of the Go SDK's TestFollowReadsAnEndedLogThreeTimesMoreAtMost:
+    /// pages empty, empty, empty, empty, lines, then empty; an activation
+    /// that runs, runs, then succeeds; a server that answers at once.
+    #[tokio::test]
+    async fn the_reads_after_the_end_count_from_the_end_whatever_lines_come_between() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let pages = AtomicUsize::new(0);
+        Mock::given(method("GET"))
+            .and(path("/v1/tenants/acme/activations/act-1/logs"))
+            .respond_with(move |_: &wiremock::Request| {
+                let body = match pages.fetch_add(1, Ordering::SeqCst) {
+                    4 => concat!(
+                        "{\"offset\":0,\"line\":\"a\"}\n{\"offset\":1,\"line\":\"b\"}\n",
+                        "{\"eof\":false,\"next_cursor\":\"2\",\"truncated\":false}\n"
+                    ),
+                    _ => "{\"eof\":false,\"next_cursor\":\"\",\"truncated\":false}\n",
+                };
+                ResponseTemplate::new(200).set_body_raw(body, "application/x-ndjson")
+            })
+            .mount(&server)
+            .await;
+        let reads = AtomicUsize::new(0);
+        Mock::given(method("GET"))
+            .and(path("/v1/tenants/acme/activations/act-1"))
+            .respond_with(move |_: &wiremock::Request| {
+                let status = match reads.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => "running",
+                    _ => "success",
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "activation_id": "act-1", "tenant": "acme", "namespace": "default",
+                    "function": "hello", "ref": {"function": "hello", "alias": "prod"},
+                    "trigger": {"type": "api", "source": {}},
+                    "status": status, "start_ms": 1, "result_truncated": false
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let client = Client::builder()
+            .base_url(server.uri())
+            .tenant("acme")
+            .build()
+            .expect("client");
+        let mut stream = LogStream::new(client, "act-1", LogOptions::default(), true);
+        let pauses = Arc::new(Mutex::new(Vec::new()));
+        let seen = pauses.clone();
+        stream.pauser = Arc::new(move |pause| {
+            seen.lock().expect("pauses").push(pause);
+            Box::pin(async {})
+        });
+        let entries: Vec<LogEntry> = futures::TryStreamExt::try_collect(stream.into_stream())
+            .await
+            .expect("the log");
+
+        assert_eq!(entries.len(), 2);
+        let ms = Duration::from_millis;
+        assert_eq!(
+            *pauses.lock().expect("pauses"),
+            [ms(100), ms(200), ms(100), ms(200), ms(400)]
+        );
+        let paths: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                r.url
+                    .path()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        let count = |last: &str| paths.iter().filter(|p| *p == last).count();
+        assert_eq!((count("logs"), count("act-1")), (8, 3), "{paths:?}");
     }
 }
