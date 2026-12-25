@@ -13,8 +13,9 @@ import { Service, type ServiceContext } from "./service.js";
 
 // The log of an activation is stored with its final state or right after
 // it. A follower that finds the activation final and its log not yet whole
-// reads again after these pauses, then stops.
-const settlePausesMs: readonly number[] = [100, 200, 400, 800];
+// reads it at once, then three more times at most, after these pauses, as
+// the Go and Rust SDKs do, and stops.
+const settlePausesMs: readonly number[] = [100, 200, 400];
 
 /** The options of a read of a log as entries. */
 export interface LogReadOptions extends RequestOptions {
@@ -78,10 +79,12 @@ export class LogsService extends Service {
    * asks the server to hold its answer until there is a line (`wait`), so
    * that the lines of a function whose log is live come as they are written;
    * after a page without one, the follower reads the activation to learn
-   * whether it ended, and once it did, reads its log to the end. A follower
-   * that read lines goes on while the activation is not on record yet, as a
-   * call whose caller waits is not until it ends. The signal, or leaving the
-   * loop, stops it.
+   * whether it ended, and once it did, reads its log to the end, which is
+   * stored with the end of the activation or right after it: after a page
+   * without a line, three more times at most, 100, 200 and 400 ms apart. A
+   * follower that read lines goes on while the activation is not on record
+   * yet, as a call whose caller waits is not until it ends. The signal, or
+   * leaving the loop, stops it.
    */
   async *follow(activationId: string, options: LogReadOptions = {}): AsyncIterable<LogEntry> {
     const { signal } = options;

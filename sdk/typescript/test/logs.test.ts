@@ -219,6 +219,30 @@ test("follow ends at a final activation whose log never becomes whole", async (t
   assert.equal(server.requests.filter((r) => !r.path.endsWith("/logs")).length, 1);
 });
 
+test("once the activation ended, follow reads its log three more times at most, 100, 200 and 400 ms apart, as Go and Rust do", async (t) => {
+  const readAt: number[] = [];
+  const server = await serve(t, (req, res) => {
+    if (req.path.endsWith("/logs")) {
+      readAt.push(Date.now());
+      ndjson(res, { eof: false, next_cursor: "0", truncated: false });
+    } else {
+      sendJson(res, 200, activation("a1", "success"));
+    }
+  });
+  assert.deepEqual(await collect(clientOf(server).logs.follow("a1")), []);
+  // The read the server holds, the read of the activation, a read at once,
+  // then the three after a pause.
+  assert.deepEqual(
+    server.requests.map((r) => (r.path.endsWith("/logs") ? r.url.replace(/.*\/logs/, "logs") : "activation")),
+    ["logs?format=ndjson&wait=60s", "activation", "logs?format=ndjson&cursor=0", "logs?format=ndjson&cursor=0", "logs?format=ndjson&cursor=0", "logs?format=ndjson&cursor=0"],
+  );
+  // A timer may fire a millisecond early, never later than it is asked to.
+  const pauses = readAt.slice(1).map((at, i) => at - (readAt[i] ?? at));
+  for (const [i, pause] of [100, 200, 400].entries()) {
+    assert.ok((pauses[i + 1] ?? 0) >= pause - 2, `pause ${i + 1} of ${pauses[i + 1]} ms, not ${pause}`);
+  }
+});
+
 test("leaving the loop lets go of the answer that streams", { timeout: 5000 }, async (t) => {
   let closed = (): void => undefined;
   const gone = new Promise<void>((resolve) => {
