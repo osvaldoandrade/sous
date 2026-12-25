@@ -194,7 +194,8 @@ export class Transport {
     if (call.json !== undefined) {
       headers.set("content-type", "application/json");
     }
-    if (token !== undefined) {
+    // A source with no token to give says so with an empty one.
+    if (token !== undefined && token !== "") {
       headers.set("authorization", `Bearer ${token}`);
     }
     if (idempotencyKey !== undefined) {

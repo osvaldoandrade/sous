@@ -16,7 +16,7 @@ export interface TokenRequest {
 
 /** Where the bearer token of a call comes from. */
 export interface TokenSource {
-  /** The token for a call. */
+  /** The token for a call, or "" to send none: the call then carries no Authorization. */
   token(request?: TokenRequest): Promise<string>;
 }
 

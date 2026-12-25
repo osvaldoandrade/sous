@@ -82,7 +82,7 @@ println!("a token until {:?}", token.expires_at);
 # }
 ```
 
-A call answered 401 asks the source for a new token once and repeats the call once. A static token cannot be renewed, so its 401 is returned. The health checks, `/v1/info` and `/v1/auth/provider` go without a token.
+A call answered 401 asks the source for a new token once and repeats the call once. A static token cannot be renewed, so its 401 is returned. A source that gives an empty token sends none: the call carries no `Authorization` header. An API key that is empty is refused when the source, or the client, is built. The health checks, `/v1/info` and `/v1/auth/provider` go without a token.
 
 ## Calls
 

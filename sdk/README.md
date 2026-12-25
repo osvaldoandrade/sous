@@ -59,6 +59,14 @@ The API-key source also gives its token together with when it expires, for a cal
 
 The expiry is the `expires_in` of the exchange, counted from the exchange on the clock of the machine the SDK runs on, not on Tikti's: a time of the wall clock, to store, to show or to compare with the present. Go and TypeScript take another clock as an option of the source (`Now`, `now`). The method gives the token that the source gives a call, kept and renewed the same way, and callers that need a new token at once share one exchange whichever of the two they call.
 
+What holds for the API-key source in every SDK:
+- its requests carry the key, so they follow no redirect, whatever HTTP client the caller gave;
+- it reads 64 KiB of an answer of the token URL or of `GET /v1/auth/provider` at most, and takes a longer one for an error;
+- while an exchange fails, a token that has not expired is still given, and the next exchange waits, ten seconds at most, instead of following each call;
+- a key that is empty is refused when the source is made.
+
+A source may give an empty token, to send none: the call then carries no `Authorization` header.
+
 A call answered with 401 asks the source for a new token once, then retries the call once. Credentials files and profiles belong to the CLI, not to the SDKs.
 
 `Health.Live`, `Health.Ready`, `Info.Get` and `Auth.Provider` send no token, and do not ask the source for one: they answer while the identity provider is down.

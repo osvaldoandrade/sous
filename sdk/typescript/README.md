@@ -106,7 +106,7 @@ console.log(`a token until ${expiresAt.toISOString()}`);
 
 `expiresAt` is a `Date`: the `expires_in` of the exchange, counted from its start on the clock of the source, which is `Date.now` unless the `now` option gives another.
 
-A call answered with 401 asks the source for a new token once, and is sent once more with it. A source of your own implements one method:
+A call answered with 401 asks the source for a new token once, and is sent once more with it. A source that gives an empty token sends none: the call carries no `Authorization` header. A source of your own implements one method:
 
 ```ts
 import type { TokenRequest, TokenSource } from "@osvaldoandrade/sous";

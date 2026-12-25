@@ -39,7 +39,8 @@ use crate::types::LoginInfo;
 /// }
 /// ```
 pub trait TokenSource: Send + Sync {
-    /// The token for a call.
+    /// The token for a call, or an empty one to send none: the call then
+    /// carries no `Authorization` header.
     fn token(&self) -> BoxFuture<'_, Result<String>>;
 
     /// A new token, after a call made with `rejected` was answered 401; `None`
@@ -259,32 +260,39 @@ impl fmt::Debug for ApiKey {
 
 impl ApiKey {
     /// The key `api_key`, exchanged at `token_url`, such as
-    /// `https://tikti.example.com/v1/oauth2/token`.
+    /// `https://tikti.example.com/v1/oauth2/token`. A key that is empty, or
+    /// only white space, is refused with [`Error::InvalidArgument`].
     pub fn new(token_url: &str, api_key: impl Into<String>) -> Result<Self> {
-        Ok(ApiKey::with_endpoint(
+        ApiKey::with_endpoint(
             Endpoint::TokenUrl(http_url("token_url", token_url)?),
             api_key,
-        ))
+        )
     }
 
     /// The key `api_key`, exchanged where the control plane at
-    /// `control_plane_url` says (`token_url` of `GET /v1/auth/provider`).
+    /// `control_plane_url` says (`token_url` of `GET /v1/auth/provider`). A
+    /// key that is empty, or only white space, is refused with
+    /// [`Error::InvalidArgument`].
     pub fn from_provider(control_plane_url: &str, api_key: impl Into<String>) -> Result<Self> {
-        Ok(ApiKey::with_endpoint(
+        ApiKey::with_endpoint(
             Endpoint::Provider(http_url("control_plane_url", control_plane_url)?),
             api_key,
-        ))
+        )
     }
 
-    fn with_endpoint(endpoint: Endpoint, api_key: impl Into<String>) -> Self {
-        ApiKey {
-            key: api_key.into().trim().to_owned(),
+    fn with_endpoint(endpoint: Endpoint, api_key: impl Into<String>) -> Result<Self> {
+        let key = api_key.into().trim().to_owned();
+        if key.is_empty() {
+            return Err(Error::InvalidArgument("the API key is empty".into()));
+        }
+        Ok(ApiKey {
+            key,
             endpoint,
             http: None,
             renew_before: Duration::from_secs(60),
             exchange_timeout: EXCHANGE_TIMEOUT,
             state: Mutex::new(State::default()),
-        }
+        })
     }
 
     /// Makes the requests of the source with the client of `builder` instead

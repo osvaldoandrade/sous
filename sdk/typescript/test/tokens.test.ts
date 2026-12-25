@@ -52,6 +52,14 @@ test("a static token is the bearer of every call", async (t) => {
   assert.throws(() => new StaticTokenSource(" "), TypeError);
 });
 
+test("a source that gives an empty token sends no Authorization", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, whoami));
+  const empty: TokenSource = { token: () => Promise.resolve("") };
+  await clientOf(server, { tokenSource: empty }).auth.whoami();
+  assert.equal(server.requests.length, 1);
+  assert.equal(server.requests[0]?.headers.authorization, undefined);
+});
+
 test("a 401 asks the source for a new token once, then retries the call once", async (t) => {
   const server = await serve(t, (req, res) =>
     req.headers.authorization === "Bearer new"

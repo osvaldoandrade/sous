@@ -517,6 +517,48 @@ async fn an_answer_larger_than_the_source_reads_is_an_error() {
     assert_eq!(count(&tikti).await, 1);
 }
 
+/// A source may have no token to give: a call then goes without an
+/// `Authorization` header, as one of a client without a source does.
+#[tokio::test]
+async fn an_empty_token_sends_no_authorization() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(whoami())
+        .mount(&server)
+        .await;
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .token("")
+        .build()
+        .expect("client");
+    client.auth().whoami().await.expect("whoami");
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers.get("authorization"), None);
+}
+
+#[test]
+fn an_api_key_cannot_be_empty() {
+    for blank in ["", "  ", "\n"] {
+        let refused =
+            |outcome: Result<(), Error>| matches!(outcome, Err(Error::InvalidArgument(_)));
+        assert!(
+            refused(ApiKey::new("https://tikti.example/v1/oauth2/token", blank).map(drop)),
+            "ApiKey::new with {blank:?}"
+        );
+        assert!(
+            refused(ApiKey::from_provider("https://sous.example", blank).map(drop)),
+            "ApiKey::from_provider with {blank:?}"
+        );
+        let built = Client::builder()
+            .base_url("https://sous.example")
+            .api_key(blank)
+            .build();
+        assert!(refused(built.map(drop)), "a client with the key {blank:?}");
+    }
+}
+
 #[test]
 fn sources_do_not_print_their_secrets() {
     let key = ApiKey::new("https://tikti.example/v1/oauth2/token", "sk_secret").expect("source");

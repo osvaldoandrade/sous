@@ -317,7 +317,8 @@ impl Client {
         if let Some(accept) = request.accept {
             builder = builder.header(ACCEPT, accept);
         }
-        if let Some(token) = token {
+        // A source with no token to give says so with an empty one.
+        if let Some(token) = token.filter(|token| !token.is_empty()) {
             let mut value = HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| {
                 Error::InvalidArgument("the token holds characters a header cannot".into())
             })?;
