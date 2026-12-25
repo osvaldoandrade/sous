@@ -136,6 +136,17 @@ func TestInvokerLevelsAndCounts(t *testing.T) {
 	wantLines(t, scrape(t, m), `cs_invoker_cache_items 5`)
 }
 
+// The Cadence poller says how many enabled worker bindings it does not poll
+// because their tenant does not own their domain, as of its last look.
+func TestTheBindingsThePollerLeavesOutAreCounted(t *testing.T) {
+	m := NewMetrics()
+	wantLines(t, scrape(t, m), `cs_cadence_bindings_unowned 0`)
+	m.UnownedBindings(2)
+	wantLines(t, scrape(t, m), `cs_cadence_bindings_unowned 2`)
+	m.UnownedBindings(0)
+	wantLines(t, scrape(t, m), `cs_cadence_bindings_unowned 0`)
+}
+
 // The writer of the activations whose callers were answered first says how
 // many it holds, how long the last ones it wrote had waited, how many it
 // writes at once, and how many it did not hold or could not write.
@@ -237,6 +248,7 @@ func TestNoMetricsIsNotAnError(t *testing.T) {
 	m.QueueLag("cs.invoke", time.Second)
 	m.ColdStart("cs-js")
 	m.ScheduleTick("ran")
+	m.UnownedBindings(1)
 	m.ActivationQueue(1)
 	m.ActivationsWritten(1, time.Millisecond)
 	m.ActivationFallback("full")

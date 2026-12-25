@@ -30,6 +30,7 @@ type Metrics struct {
 	scheduleTicks      *prometheus.CounterVec
 	processes          *prometheus.CounterVec
 	stopped            *prometheus.CounterVec
+	unownedBindings    prometheus.Gauge
 	activations        *activationWrites
 	liveLogs           *liveLogWrites
 	caches             *cacheLookups
@@ -104,7 +105,11 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		Name: "cs_invoker_functions_stopped_total",
 		Help: "Invocations whose process ended without an answer, by reason: timeout, canceled, memory, cpu, stack or crash.",
 	}, []string{"reason"})
-	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped)
+	m.unownedBindings = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "cs_cadence_bindings_unowned",
+		Help: "Enabled worker bindings that the Cadence poller does not poll because their tenant does not own their domain (cs_cadence_poller.tenant_domains).",
+	})
+	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped, m.unownedBindings)
 	m.activations = newActivationWrites()
 	m.registry.MustRegister(m.activations.collectors()...)
 	m.liveLogs = newLiveLogWrites()
@@ -218,6 +223,14 @@ func (m *Metrics) FunctionStopped(reason string) {
 func (m *Metrics) ScheduleTick(outcome string) {
 	if m != nil {
 		m.scheduleTicks.WithLabelValues(outcome).Inc()
+	}
+}
+
+// UnownedBindings records how many enabled worker bindings the Cadence
+// poller does not poll because their tenant does not own their domain.
+func (m *Metrics) UnownedBindings(n int) {
+	if m != nil {
+		m.unownedBindings.Set(float64(n))
 	}
 }
 

@@ -69,7 +69,7 @@ func pollerDeps(frontend cadence.Frontend, grace time.Duration, invoker invoke.I
 		},
 		PingFn: func(context.Context) error { return nil },
 	}
-	return roles.Deps{Config: cfg, Store: store, Broker: &testutil.FakeMessaging{}, Invoker: invoker, Cadence: frontend}
+	return roles.Deps{Config: cfg, Store: store, Broker: &testutil.FakeMessaging{}, Invoker: invoker, Cadence: frontend, CadenceDomains: testDomains}
 }
 
 // When the process stops, the poller does not return before the activities
