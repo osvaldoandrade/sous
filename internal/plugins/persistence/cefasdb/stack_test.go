@@ -265,6 +265,17 @@ func TestStackDatabaseKilledWhileWriting(t *testing.T) {
 		db.start()
 	}
 	time.Sleep(300 * time.Millisecond)
+	// The writers go on until both counts are past what the check below
+	// asks, however fast the machine is: one that other suites keep busy
+	// fits fewer writes in the time of the kills.
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		mu.Lock()
+		enough := len(acknowledged) >= 100 && len(started) >= 100
+		mu.Unlock()
+		if enough {
+			break
+		}
+	}
 	close(stop)
 	wg.Wait()
 	db.kill()
