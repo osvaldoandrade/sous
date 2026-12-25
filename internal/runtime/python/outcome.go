@@ -126,13 +126,31 @@ func (r *Runner) exitFailure(run *interpreterRun, execErr error) (*domain.Invoca
 	}
 	// The system ended the interpreter at its limit of processor time.
 	// A function that computes on several threads reaches it before its
-	// timeout. The system counts in ticks, and reports a hair less than
-	// the limit it enforced.
-	if state := run.cmd.ProcessState; state != nil && state.UserTime()+state.SystemTime() >= time.Duration(run.cpuSeconds)*time.Second-rt.CPUTimeSlack {
+	// timeout.
+	if state := run.cmd.ProcessState; state != nil && endedAtCPULimit(state.UserTime()+state.SystemTime(), time.Duration(run.cpuSeconds)*time.Second, killed(state)) {
 		errType = rt.ErrorTypeCPULimit
 		tail = cpuLimitMessage(run.allowance)
 	}
 	return &domain.InvocationError{Type: errType, Message: tail}, mapped
+}
+
+// endedAtCPULimit reports whether a process that is reported to have used
+// used of processor time ended because the system held it to limit. killed
+// says that the system ended it with SIGKILL, as it does at that limit.
+//
+// The system enforces the limit on the ticks it charged the process, and
+// reports afterwards the time the process ran. With the processors to
+// itself the two agree to a tick (rt.CPUTimeSlack). On a machine that shares
+// them, a process that computes without pause is charged whole ticks of
+// which it ran most, and the limit comes before the reported time reaches
+// it: a process the system killed that is reported to have run for seven
+// eighths of its limit ended at it. A process that ended in another way, or
+// was killed further from the limit, ended for another reason.
+func endedAtCPULimit(used, limit time.Duration, killed bool) bool {
+	if used >= limit-rt.CPUTimeSlack {
+		return true
+	}
+	return killed && used >= limit-limit/8
 }
 
 // cpuLimitMessage is the message of an invocation that used more than its
