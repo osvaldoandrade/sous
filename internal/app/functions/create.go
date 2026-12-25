@@ -30,7 +30,9 @@ type Spec struct {
 // Create creates the function spec describes and reports whether it did.
 // Creating a function that exists with the same runtime, entry and handler
 // returns the stored record and false. One that exists with others, or whose
-// delete has not finished, is CS_ALREADY_EXISTS.
+// delete has not finished, is CS_ALREADY_EXISTS. A function it creates has a
+// generation of its own, so that it is told apart from one that had the name
+// before it, even one created in the same millisecond.
 func (s *Service) Create(ctx context.Context, spec Spec) (domain.Function, bool, error) {
 	if err := (ID{Tenant: spec.Tenant, Namespace: spec.Namespace, Name: spec.Name}).validate(); err != nil {
 		return domain.Function{}, false, err
@@ -43,6 +45,7 @@ func (s *Service) Create(ctx context.Context, spec Spec) (domain.Function, bool,
 		Entry:       orDefault(spec.Entry, defaultEntry),
 		Handler:     orDefault(spec.Handler, defaultHandler),
 		CreatedAtMS: s.opts.Now().UnixMilli(),
+		Generation:  s.opts.NewID(),
 	}
 	return s.createIdempotent(ctx, rec)
 }
