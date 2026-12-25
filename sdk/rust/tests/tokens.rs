@@ -459,6 +459,64 @@ async fn the_source_takes_the_builder_of_a_client_and_holds_it_to_no_redirects()
     );
 }
 
+/// The answers of the token URL and of the control plane that names it are
+/// small. The source reads 64 KiB of one, as the Go SDK does, and takes a
+/// longer one for an error instead of holding whatever a server sends.
+#[tokio::test]
+async fn an_answer_larger_than_the_source_reads_is_an_error() {
+    let padding = "a".repeat(65 * 1024);
+    let tikti = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "tok-large", "token_type": "Bearer", "expires_in": 60, "padding": padding
+        })))
+        .mount(&tikti)
+        .await;
+    let token_url = format!("{}/v1/oauth2/token", tikti.uri());
+    let source = ApiKey::new(&token_url, "sk").expect("source");
+    let err = source
+        .token()
+        .await
+        .expect_err("a token of an answer larger than 64 KiB");
+    let Error::Token(inner) = &err else {
+        panic!("not a token error: {err:?}");
+    };
+    assert!(
+        matches!(
+            inner.downcast_ref::<ApiKeyError>(),
+            Some(ApiKeyError::TooLarge { limit: 65_536 })
+        ),
+        "{err:?}"
+    );
+
+    let control = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/auth/provider"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "provider": "tikti", "issuer": tikti.uri(), "token_url": token_url, "audience": "sous",
+            "padding": padding
+        })))
+        .mount(&control)
+        .await;
+    let source = ApiKey::from_provider(&control.uri(), "sk").expect("source");
+    let err = source
+        .token()
+        .await
+        .expect_err("a token URL of an answer larger than 64 KiB");
+    let Error::Token(inner) = &err else {
+        panic!("not a token error: {err:?}");
+    };
+    assert!(
+        matches!(
+            inner.downcast_ref::<ApiKeyError>(),
+            Some(ApiKeyError::Provider(cause)) if matches!(**cause, Error::Protocol { .. })
+        ),
+        "{err:?}"
+    );
+    // The key was not sent on the word of that answer.
+    assert_eq!(count(&tikti).await, 1);
+}
+
 #[test]
 fn sources_do_not_print_their_secrets() {
     let key = ApiKey::new("https://tikti.example/v1/oauth2/token", "sk_secret").expect("source");

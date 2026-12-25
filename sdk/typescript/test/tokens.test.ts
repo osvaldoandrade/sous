@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiKeyTokenSource, StaticTokenSource, TokenExchangeError, type TokenRequest, type TokenSource } from "../src/index.js";
+import { ApiKeyTokenSource, SousError, StaticTokenSource, TokenExchangeError, type TokenRequest, type TokenSource } from "../src/index.js";
 import { clientOf, sendError, sendJson, serve } from "./helpers.js";
 
 const info = {
@@ -292,6 +292,27 @@ test("an answer of Tikti without a token is a TokenExchangeError that is not a r
   const error = await new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token` }).token().catch((e: unknown) => e);
   assert.ok(error instanceof TokenExchangeError);
   assert.equal(error.refused, false);
+});
+
+test("an answer of Tikti or of the provider larger than 64 KiB is an error, not read", async (t) => {
+  const padding = "a".repeat(65 * 1024);
+  const server = await serve(t, (req, res) => {
+    if (req.path === "/v1/auth/provider") {
+      sendJson(res, 200, { provider: "tikti", issuer: "i", token_url: `http://${req.headers.host}/token`, audience: "sous", padding });
+    } else {
+      sendJson(res, 200, { access_token: "tok-large", expires_in: 300, padding });
+    }
+  });
+  const exchanged = await new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token` }).token().catch((e: unknown) => e);
+  assert.ok(exchanged instanceof TokenExchangeError, `the token URL: ${String(exchanged)}`);
+  assert.equal(exchanged.refused, false);
+  const discovered = await new ApiKeyTokenSource({ apiKey: "k", baseUrl: server.url }).token().catch((e: unknown) => e);
+  assert.ok(discovered instanceof SousError, `the provider: ${String(discovered)}`);
+  // The key was not sent on the word of that answer.
+  assert.deepEqual(
+    server.requests.map((r) => r.path),
+    ["/token", "/v1/auth/provider"],
+  );
 });
 
 test("an API key source needs a key and a way to the token URL", () => {

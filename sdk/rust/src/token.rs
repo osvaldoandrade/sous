@@ -114,6 +114,12 @@ pub enum ApiKeyError {
     /// Tikti answered without a token or its lifetime.
     #[error("Tikti answered a token request without a token")]
     NoToken,
+    /// Tikti answered with more than the source reads of such an answer.
+    #[error("Tikti answered a token request with more than {limit} bytes")]
+    TooLarge {
+        /// The most bytes the source reads.
+        limit: usize,
+    },
     /// Tikti could not be reached.
     #[error("could not reach Tikti: {0}")]
     Http(#[source] reqwest::Error),
@@ -173,6 +179,23 @@ const RENEWAL_PAUSE: Duration = Duration::from_secs(10);
 /// token shares, as the TypeScript SDK does.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The most bytes the source reads of an answer of the token URL or of
+/// `GET /v1/auth/provider`, as in the Go SDK: such an answer is small.
+const MAX_ANSWER_BYTES: usize = 64 << 10;
+
+/// The body of an answer, or `None` when it holds more than
+/// [`MAX_ANSWER_BYTES`].
+async fn read_bounded(mut answer: reqwest::Response) -> reqwest::Result<Option<Vec<u8>>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = answer.chunk().await? {
+        if body.len() + chunk.len() > MAX_ANSWER_BYTES {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
+
 /// An access token, and when it expires: what [`ApiKey::access_token`] gives.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -201,7 +224,8 @@ impl fmt::Debug for AccessToken {
 /// share one exchange. A token refused with 401 is replaced at once. A
 /// renewal that fails leaves the token in use until it expires, and is tried
 /// again after ten seconds, or half of what the token has left. Each request
-/// of an exchange may take 15 seconds.
+/// of an exchange may take 15 seconds, and 64 KiB of its answer are read at
+/// most.
 /// [`access_token`](ApiKey::access_token) gives the token with when it
 /// expires.
 ///
@@ -369,14 +393,21 @@ impl ApiKey {
                     .send()
                     .await
                     .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?;
-                if !answer.status().is_success() {
-                    let err = Error::from_response(answer).await;
+                let status = answer.status();
+                let headers = answer.headers().clone();
+                let raw = read_bounded(answer)
+                    .await
+                    .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?
+                    .ok_or_else(|| {
+                        token_error(ApiKeyError::Provider(Box::new(Error::Protocol {
+                            operation: "getLoginInfo",
+                            reason: format!("the answer holds more than {MAX_ANSWER_BYTES} bytes"),
+                        })))
+                    })?;
+                if !status.is_success() {
+                    let err = Error::from_answer(status.as_u16(), &headers, &raw);
                     return Err(token_error(ApiKeyError::Provider(Box::new(err))));
                 }
-                let raw = answer
-                    .bytes()
-                    .await
-                    .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?;
                 let info: LoginInfo = serde_json::from_slice(&raw).map_err(|source| {
                     token_error(ApiKeyError::Provider(Box::new(Error::Decode {
                         operation: "getLoginInfo",
@@ -409,10 +440,14 @@ impl ApiKey {
             .await
             .map_err(|e| token_error(ApiKeyError::Http(e)))?;
         let status = answer.status().as_u16();
-        let raw = answer
-            .bytes()
+        let raw = read_bounded(answer)
             .await
-            .map_err(|e| token_error(ApiKeyError::Http(e)))?;
+            .map_err(|e| token_error(ApiKeyError::Http(e)))?
+            .ok_or_else(|| {
+                token_error(ApiKeyError::TooLarge {
+                    limit: MAX_ANSWER_BYTES,
+                })
+            })?;
 
         #[derive(Default, Deserialize)]
         struct Answer {

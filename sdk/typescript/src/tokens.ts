@@ -1,4 +1,4 @@
-import { SousError, SousNetworkError, TokenExchangeError, apiErrorOf } from "./errors.js";
+import { SousError, SousNetworkError, TokenExchangeError, apiErrorFromBody } from "./errors.js";
 import { isRecord, parseJson } from "./json.js";
 import { httpUrl, isHttpUrl, trimBaseUrl } from "./urls.js";
 
@@ -81,6 +81,9 @@ const defaultRenewBeforeMs = 60_000;
 // The longest lifetime of a token, as in the Go SDK. With it, the expiry of
 // a token is a date whatever its expires_in says.
 const maxLifetimeSeconds = 366 * 86_400;
+// The most bytes read of an answer of the token URL or of GET
+// /v1/auth/provider, as in the Go SDK: such an answer is small.
+const maxAnswerBytes = 64 * 1024;
 
 // A token as the source keeps it. One is never changed: a renewal that
 // failed puts a copy in its place.
@@ -215,10 +218,14 @@ export class ApiKeyTokenSource implements TokenSource {
     } catch (error) {
       throw new SousNetworkError("GET", url, error);
     }
-    if (!response.ok) {
-      throw await apiErrorOf(response);
+    const text = await boundedText(response);
+    if (text === undefined) {
+      throw new SousError(`GET ${url} answered with more than ${maxAnswerBytes} bytes`);
     }
-    const info = parseJson(await response.text().catch(() => ""));
+    if (!response.ok) {
+      throw apiErrorFromBody(response, text);
+    }
+    const info = parseJson(text);
     if (info === undefined) {
       throw new SousError(`GET ${url} answered ${response.status} with a body that is not JSON`);
     }
@@ -244,7 +251,11 @@ export class ApiKeyTokenSource implements TokenSource {
     } catch (error) {
       throw new SousNetworkError("POST", tokenUrl, error);
     }
-    const parsed = parseJson(await response.text().catch(() => ""));
+    const text = await boundedText(response);
+    if (text === undefined) {
+      throw new TokenExchangeError(`Tikti answered a token request with more than ${maxAnswerBytes} bytes`, response.status);
+    }
+    const parsed = parseJson(text);
     const fields = isRecord(parsed) ? parsed : {};
     const reason = typeof fields["error"] === "string" ? fields["error"] : undefined;
     if (response.status === 400 || response.status === 401) {
@@ -259,6 +270,37 @@ export class ApiKeyTokenSource implements TokenSource {
       throw new TokenExchangeError("Tikti answered a token request without a token", response.status);
     }
     return { token, lifetimeMs: Math.min(expiresIn, maxLifetimeSeconds) * 1000 };
+  }
+}
+
+/**
+ * The body of an answer as text, or undefined when it holds more than
+ * maxAnswerBytes: the rest is not read. A body that breaks off reads as what
+ * came of it.
+ */
+async function boundedText(response: Response): Promise<string | undefined> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) {
+    return "";
+  }
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return text + decoder.decode();
+      }
+      size += value.byteLength;
+      if (size > maxAnswerBytes) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    return text;
   }
 }
 
