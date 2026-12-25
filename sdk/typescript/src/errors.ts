@@ -37,7 +37,11 @@ export class SousApiError extends SousError {
   readonly code: SousErrorCode;
   /** The request id: the envelope's, or else the `X-Request-Id` of the answer. */
   readonly requestId: string | undefined;
-  /** How long `Retry-After` asks to wait, in milliseconds. */
+  /**
+   * How long `Retry-After` asks to wait, in milliseconds, a day at most: from
+   * a number of seconds in digits alone or an HTTP date in the IMF-fixdate
+   * form, and undefined for any other value.
+   */
   readonly retryAfter: number | undefined;
   /** The fields at fault, for an invalid request. */
   readonly details: readonly ErrorDetail[];
@@ -167,18 +171,52 @@ export function parseEnvelope(text: string): ParsedEnvelope | undefined {
   };
 }
 
+// The longest wait of a Retry-After, as in the Go SDK: a longer one is a day.
+const maxRetryAfterMs = 86_400_000;
+
 /**
- * The wait `Retry-After` asks for, in milliseconds: a number of seconds or
- * an HTTP date. A wait of 0, a time that has passed and a header that is
- * neither are as no header: the call then waits the backoff of its policy.
+ * The wait `Retry-After` asks for, in milliseconds, a day at most: a whole
+ * number of seconds in digits alone, or an HTTP date in the IMF-fixdate form
+ * (`Sun, 06 Nov 1994 08:49:37 GMT`). Any other value is as no header, and so
+ * are a wait of 0 and a date that has passed: the call then waits the backoff
+ * of its policy.
  */
 export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
   if (value === null) {
     return undefined;
   }
-  const trimmed = value.trim();
-  const wait = /^\d+$/.test(trimmed) ? Number(trimmed) * 1000 : Date.parse(trimmed) - now;
-  return wait > 0 ? wait : undefined;
+  const wait = /^[0-9]+$/.test(value) ? Number(value) * 1000 : imfFixdate(value) - now;
+  return wait > 0 ? Math.min(wait, maxRetryAfterMs) : undefined;
+}
+
+const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const imfFixdatePattern = new RegExp(`^(${weekdays.join("|")}), ([0-9]{2}) (${months.join("|")}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT$`);
+
+/**
+ * The time of an HTTP date in the IMF-fixdate form of RFC 9110, or NaN for
+ * any other text: a date of another form, or one that does not exist, such
+ * as 31 Feb, 24:00:00 or a weekday that is not the date's.
+ */
+function imfFixdate(value: string): number {
+  const fields = imfFixdatePattern.exec(value);
+  if (fields === null) {
+    return Number.NaN;
+  }
+  const [weekday = "", day, month = "", year, hour, minute, second] = fields.slice(1);
+  const date = new Date(0);
+  // setUTCFullYear, since Date.UTC takes a year below 100 for one of the 1900s.
+  date.setUTCFullYear(Number(year), months.indexOf(month), Number(day));
+  date.setUTCHours(Number(hour), Number(minute), Number(second));
+  // A field out of its range moves the date to another one.
+  const exists =
+    date.getUTCDate() === Number(day) &&
+    date.getUTCMonth() === months.indexOf(month) &&
+    date.getUTCHours() === Number(hour) &&
+    date.getUTCMinutes() === Number(minute) &&
+    date.getUTCSeconds() === Number(second) &&
+    weekdays[date.getUTCDay()] === weekday;
+  return exists ? date.getTime() : Number.NaN;
 }
 
 function startOf(text: string): string {

@@ -187,6 +187,65 @@ test("a Retry-After of 0, or of a time that has passed, is as none: the backoff 
   assert.equal(server.requests.length, 2);
 });
 
+test("Retry-After is whole seconds in digits alone or an IMF-fixdate, read strictly: anything else is as none", async (t) => {
+  // A Monday.
+  const now = Date.parse("2026-12-21T10:00:00Z");
+  const cases: [string, number | undefined][] = [
+    ["3", 3000],
+    ["0003", 3000],
+    ["Mon, 21 Dec 2026 10:00:05 GMT", 5000],
+    ["Fri, 01 Jan 2027 00:00:00 GMT", 86_400_000],
+    // Not digits alone.
+    ["+3", undefined],
+    ["3.5", undefined],
+    ["3e2", undefined],
+    ["1 2", undefined],
+    [" 3", undefined],
+    ["3 ", undefined],
+    ["٣", undefined],
+    // Dates of other forms, which Date.parse reads.
+    ["Monday, 21-Dec-26 10:00:05 GMT", undefined],
+    ["Mon Dec 21 10:00:05 2026", undefined],
+    ["2026-12-21T10:00:05Z", undefined],
+    ["mon, 21 Dec 2026 10:00:05 GMT", undefined],
+    ["Mon, 21 DEC 2026 10:00:05 GMT", undefined],
+    ["Mon, 21 Dec 2026 10:00:05 UTC", undefined],
+    ["Mon, 21 Dec 2026 10:00:05 +0000", undefined],
+    ["Mon, 21 Dec 2026 10:00:05", undefined],
+    ["Mon,21 Dec 2026 10:00:05 GMT", undefined],
+    ["Mon, 21 Dec 26 10:00:05 GMT", undefined],
+    ["Mon, 21 Dec 2026 10:0:05 GMT", undefined],
+    // Dates that do not exist: another weekday, a day the month lacks, an hour or a second past its range.
+    ["Tue, 21 Dec 2026 10:00:05 GMT", undefined],
+    ["Wed, 31 Feb 2027 10:00:05 GMT", undefined],
+    ["Mon, 21 Dec 2026 24:00:00 GMT", undefined],
+    ["Mon, 21 Dec 2026 10:00:60 GMT", undefined],
+  ];
+  for (const [header, want] of cases) {
+    assert.equal(parseRetryAfter(header, now), want, `Retry-After: ${header}`);
+  }
+  // A date that Date.parse reads, in the future, is as no header: the call is
+  // sent again after its backoff, of a few milliseconds here.
+  const later = new Date(Date.now() + 20_000).toISOString();
+  const server = await serve(
+    t,
+    inTurn((res) => sendError(res, 503, "CS_STORAGE_UNAVAILABLE", "CefasDB is out of reach", { headers: { "retry-after": later } })),
+  );
+  await clientOf(server).functions.get("hello");
+  assert.equal(server.requests.length, 2);
+});
+
+test("a Retry-After of more than a day is a day, as in the Go SDK", async (t) => {
+  const now = Date.parse("2026-12-21T10:00:00Z");
+  assert.equal(parseRetryAfter("86400", now), 86_400_000);
+  assert.equal(parseRetryAfter("86401", now), 86_400_000);
+  assert.equal(parseRetryAfter("99999999999999999999999", now), 86_400_000);
+  assert.equal(parseRetryAfter("Tue, 22 Dec 2026 10:00:01 GMT", now), 86_400_000);
+  const server = await serve(t, (_req, res) => sendError(res, 429, "CS_RATE_LIMITED", "slow down", { headers: { "retry-after": "90000" } }));
+  await assert.rejects(clientOf(server).functions.get("hello"), { status: 429, retryAfter: 86_400_000 });
+  assert.equal(server.requests.length, 1);
+});
+
 test("a Retry-After longer than maxBackoffMs is not waited for: the error carries it", async (t) => {
   const server = await serve(t, (_req, res) => sendError(res, 429, "CS_RATE_LIMITED", "slow down", { headers: { "retry-after": "2" } }));
   const started = Date.now();

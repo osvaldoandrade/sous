@@ -131,7 +131,7 @@ Every answer outside 2xx is a `SousApiError`. Its fields come from the error env
 | `code` | the `CS_*` code, such as `CS_NOT_FOUND` |
 | `message` | the message of the envelope |
 | `requestId` | the request id, to report with an incident |
-| `retryAfter` | the wait that `Retry-After` asks for, in milliseconds |
+| `retryAfter` | the wait that `Retry-After` asks for, in milliseconds, a day at most |
 | `details` | the fields at fault of an invalid request |
 | `violations` | the call sites of a workflow that is not deterministic |
 
@@ -166,7 +166,7 @@ A call is retried only when repeating it cannot do the work twice:
 - a `GET`, `PUT` or `DELETE` of the control plane;
 - a `GET` or `HEAD` through the gateway (`invocations.http`). Its other methods are retried only with a key, since the function behind them may not be idempotent.
 
-It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. A `Retry-After` of 0, or of a time that has passed, counts as absent. It is never retried after 500 or 504. A wait is never longer than `maxBackoffMs`, 30 s by default as in the Go SDK: an answer whose `Retry-After` asks for longer is not waited for, and its `SousApiError` carries the `retryAfter` for the caller to decide on. The call's signal ends a wait at once. Through the gateway, only the gateway's own 429 and 503 count: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark an answer is the gateway's only with a status of 400 or more, a JSON content type and the error envelope with a `CS_` code. The function's answer is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
+It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. `Retry-After` is a whole number of seconds in digits alone, such as `120`, or an HTTP date in the IMF-fixdate form, such as `Sun, 06 Nov 1994 08:49:37 GMT`: any other value counts as absent, and so do a wait of 0 and a time that has passed, while a wait of more than a day is a day, as in the Go SDK. It is never retried after 500 or 504. A wait is never longer than `maxBackoffMs`, 30 s by default as in the Go SDK: an answer whose `Retry-After` asks for longer is not waited for, and its `SousApiError` carries the `retryAfter` for the caller to decide on. The call's signal ends a wait at once. Through the gateway, only the gateway's own 429 and 503 count: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark an answer is the gateway's only with a status of 400 or more, a JSON content type and the error envelope with a `CS_` code. The function's answer is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
 
 The default policy is 3 attempts in all, which `{ maxAttempts: 0 }` also gives, as in the Go SDK; `{ maxAttempts: 1 }` turns retries off, and a negative or fractional number of attempts is a `RangeError`. The calls that change something take an `idempotencyKey`, which makes them safe to retry:
 
