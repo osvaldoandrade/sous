@@ -9,6 +9,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -72,6 +73,6 @@ func newTestInvoker(store *testutil.FakePersistence, broker *testutil.FakeMessag
 		bundles:         newBundleCache(0, 0),
 		retryMetrics:    &retryMetrics{},
 	}
-	i.runner = runtime.NewRunner(runtimeKV{store: store}, runtimePublisher{broker: broker}, 256*1024, 64*1024, 1024*1024)
+	i.runner = runtime.NewRunner(hostservices.NewKV(store), hostservices.NewPublisher(broker, config.Config{}), 256*1024, 64*1024, 1024*1024)
 	return i
 }

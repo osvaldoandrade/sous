@@ -17,9 +17,16 @@ import (
 type store struct {
 	byName map[string]domain.Subscription
 	err    error
+	// afterRead, when set, runs once after the next read of a subscription
+	// by its name: what another request does between the read of a change
+	// and its write.
+	afterRead func()
+	// replaced counts the writes that replaced a subscription.
+	replaced int
 }
 
-func (s *store) PutSubscriptionBinding(_ context.Context, rec domain.Subscription) error {
+// write stores rec unless another subscription has its topic.
+func (s *store) write(rec domain.Subscription) error {
 	if s.err != nil {
 		return s.err
 	}
@@ -32,8 +39,30 @@ func (s *store) PutSubscriptionBinding(_ context.Context, rec domain.Subscriptio
 	return nil
 }
 
+func (s *store) CreateSubscriptionBinding(_ context.Context, rec domain.Subscription) error {
+	if _, taken := s.byName[rec.Name]; taken {
+		return domain.Exists("the name has a subscription")
+	}
+	return s.write(rec)
+}
+
+func (s *store) ReplaceSubscriptionBinding(_ context.Context, read, next domain.Subscription) error {
+	if stored, ok := s.byName[read.Name]; !ok || stored != read {
+		return domain.NotFound("subscription")
+	}
+	if err := s.write(next); err != nil {
+		return err
+	}
+	s.replaced++
+	return nil
+}
+
 func (s *store) GetSubscriptionBinding(_ context.Context, _, _, name string) (domain.Subscription, error) {
 	rec, ok := s.byName[name]
+	if cross := s.afterRead; cross != nil {
+		s.afterRead = nil
+		cross()
+	}
 	if !ok {
 		return rec, domain.NotFound("subscription")
 	}

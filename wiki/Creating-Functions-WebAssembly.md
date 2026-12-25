@@ -90,6 +90,7 @@ The guest may import functions only from the wasm module named `env`. Any other 
 | `cs_env_list`        | `(out: i32)`                                                | `i32 status`; the names at `out`                 |
 | `cs_last_error`      | `(out: i32)`                                                | `i32 status`; the last failure at `out`          |
 | `cs_invoke`          | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the answer of the function at `out` |
+| `cs_cadence_heartbeat` | `(details_ptr: i32, details_len: i32)`                    | `i32 status`                                     |
 | `cs_fail`            | `(failure_ptr: i32, failure_len: i32)`                      | does not return                                  |
 | `cs_fail_last`       | `()`                                                        | does not return                                  |
 | `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
@@ -112,6 +113,7 @@ The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` 
 | -1    | `StatusErrInvalidArg`  | `CS_ERR_INVALID_ARG`  | Bytes out of the memory of the module, a result the module has no room for, or `CS_VALIDATION_FAILED`. |
 | -2    | `StatusErrCapDenied`   | `CS_ERR_CAP_DENIED`   | Refused: `CS_RUNTIME_CAPABILITY_DENIED` or `CS_EGRESS_DENIED`. |
 | -3    | `StatusErrHostFailure` | `CS_ERR_HOST_FAILURE` | Anything else, such as a failure of the storage, of codeQ or of a request. |
+| -4    | `StatusErrCanceled`    | `CS_ERR_CANCELED`     | The workflow asked to cancel the Cadence activity the invocation runs: `CS_CADENCE_CANCELED`, which `cs_cadence_heartbeat` alone answers. |
 
 ### Errors
 
@@ -121,7 +123,7 @@ The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` 
 { "code": "CS_STORAGE_UNAVAILABLE", "message": "CefasDB is not ready", "retryable": true }
 ```
 
-A failure that carries the failure a function chose — a function `cs_invoke` called that failed on purpose — has it as `functionError`, with that function's own word on retrying (see [Calling another function](#calling-another-function)). It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. The code is the one the host gives the failure in every runtime: a failure that the service behind a call reports without a code of the platform has the code of the failure of that call, as in cs-js — `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set`, `cs_kv_del`, `cs_kv_incr` and `cs_kv_set_if`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`, `CS_INVOKER_UNAVAILABLE` for `cs_invoke` — and `CS_INTERNAL` is left for an error nothing gave a code to (see the [host contract](Reference-Host-Contract#host-calls)). An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
+A failure that carries the failure a function chose — a function `cs_invoke` called that failed on purpose — has it as `functionError`, with that function's own word on retrying (see [Calling another function](#calling-another-function)). It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. The code is the one the host gives the failure in every runtime: a failure that the service behind a call reports without a code of the platform has the code of the failure of that call, as in cs-js — `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set`, `cs_kv_del`, `cs_kv_incr` and `cs_kv_set_if`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`, `CS_INVOKER_UNAVAILABLE` for `cs_invoke`, `CS_CADENCE_HEARTBEAT_FAILED` for `cs_cadence_heartbeat` — and `CS_INTERNAL` is left for an error nothing gave a code to (see the [host contract](Reference-Host-Contract#host-calls)). An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
 
 ### Failing on purpose
 
@@ -133,7 +135,7 @@ A failure that carries the failure a function chose — a function `cs_invoke` c
 
 The invocation fails as an `Exception` whose error carries `code`, `message` and `retryable`, as a failure a function chooses does in every runtime: queued work honours `retryable` (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)), and the message has the version's secrets replaced by `[redacted]`. `retryable` may be left out, which leaves the decision to the retry policy. A code is a letter followed by up to 63 letters, digits, `_`, `.` or `-`, and codes that start with `CS_` are the platform's. A failure `cs_fail` cannot take — a code of the platform, no code, bytes that are not JSON or that are out of the memory of the module — ends the invocation all the same, as an `Exception` with no code whose message starts with `CS_VALIDATION_FAILED` and says why. Everything else the module answers keeps the [response rule](#guest-abi): a JSON object with an `error` field is an answer like any other, not a failure. Declare `cs_fail` as a function that does not return (`__attribute__((noreturn))` in C, `-> !` in Rust).
 
-`cs_fail_last()` fails the invocation with the last failure of a host call, the one `cs_last_error` answers, as an error the module did not handle: as a cs-js function fails that lets a `CsError` of the platform through, and a cs-python function that lets `cs.HostError` through. The invocation has the type and the code that error resolves to — `EgressDenied` and `CS_EGRESS_DENIED` for a refusal of the egress policy, an `Exception` resolved to `CS_RUNTIME_EXCEPTION` otherwise — its text, `CODE: what happened`, as the message, and no code of the function, unless the error is that of a function `cs_invoke` called that failed on purpose: then it has that function's code and word on retrying. It does not return. Before any call failed, it ends the invocation with `CS_VALIDATION_FAILED`. It is the way a module lets an error of the platform through, which `cs_fail` does not take; a module built before it, which does not import it, sees nothing change.
+`cs_fail_last()` fails the invocation with the last failure of a host call, the one `cs_last_error` answers, as an error the module did not handle: as a cs-js function fails that lets a `CsError` of the platform through, and a cs-python function that lets `cs.HostError` through. The invocation has the type and the code that error resolves to — `EgressDenied` and `CS_EGRESS_DENIED` for a refusal of the egress policy, `ActivityCanceled` and `CS_CADENCE_CANCELED` for the cancellation a [heartbeat](#heartbeats) reported, an `Exception` resolved to `CS_RUNTIME_EXCEPTION` otherwise — its text, `CODE: what happened`, as the message, and no code of the function, unless the error is that of a function `cs_invoke` called that failed on purpose: then it has that function's code and word on retrying. It does not return. Before any call failed, it ends the invocation with `CS_VALIDATION_FAILED`. It is the way a module lets an error of the platform through, which `cs_fail` does not take; a module built before it, which does not import it, sees nothing change.
 
 ### Versions of the ABI
 
@@ -222,6 +224,44 @@ On status `0` that JSON is in a fresh guest allocation, described at `out`. It i
 
 A module that does not handle the failure fails with it through `cs_fail_last`, with the called function's code and word on retrying, as a cs-js function that does not catch the error does; `functionError` has the shape `cs_fail` takes, for a module that fails with the called function's failure as its own. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
 
+### Heartbeats
+
+`cs_cadence_heartbeat(details_ptr, details_len)` records a heartbeat of the Cadence activity the invocation runs, as `cs.cadence.heartbeat` does in cs-js and cs-python (see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats)). The details are the progress Cadence shows for the pending activity: any JSON value, which the host records as JSON, compact and with the keys of its objects in order, as it records those of the other runtimes. No bytes, and the JSON `null`, record none. A module that runs longer than the heartbeat timeout of its activity calls it more often than that, or Cadence times the activity out. The invoker records the heartbeat, and sends at most `cs_cadence_poller.heartbeat.max_per_second` heartbeats of one activity to Cadence a second; a call that comes sooner returns at once, with what the last one sent was answered. In a function process the call crosses the pipe to the invoker.
+
+The import is for an invocation whose trigger is `cadence`, and needs no capability of the manifest. Its status says what happened:
+
+| Status | Name | Meaning | `cs_last_error` |
+| ------ | ---- | ------- | --------------- |
+|  0 | `CS_OK` | The heartbeat is recorded, and the workflow has not asked to cancel the activity. | as it was |
+| -4 | `CS_ERR_CANCELED` | The workflow asked to cancel the activity. Every heartbeat from then on says so. | `CS_CADENCE_CANCELED`, not retryable |
+| -2 | `CS_ERR_CAP_DENIED` | The invocation is no Cadence activity: its trigger is `http`, `api`, `schedule`, `subscription` or `invoke`. Nothing was recorded. | `CS_RUNTIME_CAPABILITY_DENIED`, not retryable |
+| -1 | `CS_ERR_INVALID_ARG` | The details are out of the memory of the module, or are not JSON. Nothing was recorded. | `CS_VALIDATION_FAILED`, not retryable |
+| -3 | `CS_ERR_HOST_FAILURE` | Cadence could not be told: it refused the heartbeat or could not be reached, the invoker has no `cs_cadence_poller.cadence.addr`, or the invocation carries no task token. Calling again may succeed. | `CS_CADENCE_HEARTBEAT_FAILED`, retryable |
+
+A heartbeat is how a module learns that the workflow asked to cancel its activity; a module that sends none runs to its end. Once the workflow asked, the heartbeat of a cs-js or a cs-python function throws `CS_CADENCE_CANCELED`, and a function that does not catch the error ends as canceled. A module gets the status `-4` instead: it cleans up and calls `cs_fail_last()`, the invocation ends with the error type `ActivityCanceled`, and the poller answers Cadence that the activity was canceled. A module that answers from `handle` instead completes the activity with that answer, as a cs-js function does that catches the error and returns. `-4` is a status of this import alone, so that a module knows of the cancellation without reading `cs_last_error`. The other failures of a heartbeat leave the activity running, and a module may go on after them.
+
+```c
+#include "cs_host.h"
+
+static const uint8_t progress[] = "{\"step\":\"copying\"}";
+
+/* One part of the work of the activity. */
+static void copy_part(uint32_t part) { (void)part; }
+
+uint64_t handle(const uint8_t *request, uint32_t request_len) {
+	(void)request;
+	(void)request_len;
+	for (uint32_t part = 0; part < 1000; part++) {
+		copy_part(part);
+		if (cs_cadence_heartbeat(progress, sizeof progress - 1) == CS_ERR_CANCELED) {
+			/* Remove what was copied, then end as canceled. */
+			cs_fail_last(); /* does not return */
+		}
+	}
+	return 0; /* an empty 200 completes the activity */
+}
+```
+
 ## Capability enforcement
 
 The capability model is the same allowlist-first model the cs-js runtime uses, with one tightening at the wasm layer: the import-validation step rejects forbidden host functions before the module is instantiated, not when the function is called. This means a guest that imports `cs_http_fetch` but does not declare `manifest.capabilities.http` will still pass the import check; the denial happens at call time when `httpHostAllowed` returns false. Conversely, a guest that imports `fd_write` from `wasi_snapshot_preview1` fails the validate step with `CS_RUNTIME_CAPABILITY_DENIED`, surfaced as `errForbiddenImport` in `runner.go`.
@@ -231,6 +271,7 @@ The bridge enforces:
 - KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`, `incr` and `setIf`, one for each import on keys); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
 - codeQ: `manifest.capabilities.codeq.publishTopics` lists the allowed topics. A trailing `*` makes the entry a prefix match.
 - HTTP: `manifest.capabilities.http.allowHosts` lists the allowed hostnames (case-insensitive exact match). Private/loopback addresses are blocked by default.
+- Cadence: `cs_cadence_heartbeat` is for an invocation whose trigger is `cadence`. The manifest has no capability for it.
 
 Denials never panic into the guest. The bridge returns `StatusErrCapDenied` (`0` from `cs_kv_get` and `cs_http_fetch` of the first ABI) and keeps the denial for `cs_last_error`. The guest is expected to inspect the return value and decide whether to fail open or fail closed.
 
@@ -256,7 +297,7 @@ The codeQ topic check supports a single trailing `*` wildcard. A manifest that d
 
 The HTTP host check is a case-insensitive exact match against the hostname component of the request URL. A manifest that declares `["api.example.com"]` allows `https://api.example.com/foo` and `https://API.EXAMPLE.COM/foo`, but rejects `https://other.example.com/foo` and `https://example.com/foo`. Subdomain wildcards are not supported in v0.1; that decision is intentional because the cs-js runtime takes the same line and parity is more valuable than expressivity.
 
-The runner also refuses RFC1918 addresses (10/8, 172.16/12, 192.168/16, 127/8) and IPv6 loopback / unique-local prefixes by default. The check resolves the hostname via `net.LookupIP` and inspects every returned address. A guest that tries to fetch `http://10.0.0.5/secrets` is denied even if `10.0.0.5` literally appears in `allowHosts`; the prohibition is on the address class, not the string. Go tests that build a runner can disable this check via `disablePrivateIPCheck()` or `SetAllowPrivateIPCheck(false)`; neither the CLI nor the server configuration exposes it, and `cs fn test` keeps the check on.
+The runner also refuses RFC1918 addresses (10/8, 172.16/12, 192.168/16, 127/8) and IPv6 loopback / unique-local prefixes by default. The check resolves the hostname via `net.LookupIP` and inspects every returned address. A guest that tries to fetch `http://10.0.0.5/secrets` is denied even if `10.0.0.5` literally appears in `allowHosts`; the prohibition is on the address class, not the string. Go tests that build a runner can disable this check via `disablePrivateIPCheck()` or `SetAllowPrivateIPCheck(false)`; neither the CLI nor the server configuration exposes it, and `cs fn test --stack` keeps the check on.
 
 ## Host-side lifecycle
 
@@ -308,7 +349,7 @@ The first activation of a runner also sets up its wazero runtime (`wazero.NewRun
 
 Step 3 — compilation — is the dominant cost of the first activation of a module. wazero compiles the module ahead of execution; the compiler is single-threaded and proportional to module size. A small Rust handler (~50 KiB of wasm) compiles much faster than a TinyGo build that drags in the full Go runtime (1–4 MiB). The instantiation step (5) is cheap by comparison: it walks imports and allocates linear memory.
 
-The runner compiles a module once, in its runtime, and keeps it, named by the SHA-256 digest of the module, in the cache of compiled code of the process (`cs_invoker_pool.cache.code_bytes_max`, 128 MiB by default, shared with the programs of cs-js; a module counts four times its size, about what wazero takes for it compiled and the bytes of the module, which the runner keeps). A later activation finds its module by the length and a sample of its bytes, and takes it only when its bytes are the same, byte for byte, as those the module was compiled from; bytes it does not find so are hashed. When that cache lets go of a module, used longest ago, wazero drops its code once the activations that run it have ended, and the next activation of the module compiles it again. A digest names the content, so a compiled module never goes stale. For a module of 215 KB, a warm activation took about 16 ms when every activation compiled its module, 1.5 ms when only the module was kept compiled and every activation still decoded it and built a runtime and a host module of its own, and takes about 70 µs now, 35 µs for a module of a few hundred bytes (`BenchmarkWasmRunner` in `internal/runtime/wasm`).
+The runner compiles a module once, in its runtime, and keeps it, named by the SHA-256 digest of the module, in the cache of compiled code of the process (`cs_invoker_pool.cache.code_bytes_max`, 128 MiB by default, shared with the programs of cs-js; a module counts four times its size, about what wazero takes for it compiled and the bytes of the module, which the runner keeps). A later activation finds its module by the length and a sample of its bytes, and takes it only when its bytes are the same, byte for byte, as those the module was compiled from; bytes it does not find so are hashed. The runner also keeps what it read from a bundle, the module and the parsed manifest, for the activations that come with the same bytes of the bundle (`runtime.OpenBundles`, see [Cold-start](Creating-Functions-JavaScript#cold-start)): such an activation unpacks nothing, and its module is the very bytes the compiled one came from, which are found equal without being read. When that cache lets go of a module, used longest ago, wazero drops its code once the activations that run it have ended, and the next activation of the module compiles it again. A digest names the content, so a compiled module never goes stale. For a module of 215 KB, a warm activation took about 16 ms when every activation compiled its module, 1.5 ms when only the module was kept compiled and every activation still decoded it and built a runtime and a host module of its own, about 70 µs when every activation still unpacked the bundle and compared the module, and takes about 25 µs now, as a module of a few hundred bytes does (`BenchmarkWasmRunner` in `internal/runtime/wasm`).
 
 The compile-time vs run-time tradeoff matters for build pipelines:
 
@@ -328,6 +369,7 @@ A function in Rust need not write the ABI by hand. The crate [`sous-function`](h
 | `http::fetch` | `cs_http_fetch2` |
 | `env::{get, list}` | `cs_env_get`, `cs_env_list` |
 | `invoke` | `cs_invoke` |
+| `cadence::{heartbeat, heartbeat_json}` | `cs_cadence_heartbeat` |
 | `fail`, `last_error` | `cs_fail`, `cs_fail_last`, `cs_last_error` |
 
 ```rust
@@ -356,6 +398,8 @@ What a handler returns as an error decides how the invocation ends:
 - A `CsError` with a code of the function's own fails the invocation through `cs_fail`, with that code and its word on retrying.
 - An error of a host call that the handler lets through, as `?` does, ends the invocation through `cs_fail_last`, as an error the function does not catch does in cs-js and cs-python: the type it sets, such as `EgressDenied`, the code it resolves to, its text as the message, nothing in the log, and, for a function `invoke` called that failed on purpose, that function's code and word on retrying. The crate does so for the error of the last host call that failed, which is the one `?` lets through right after the call. An older error of a host call, when a later call failed too, and an error made with a code of the platform, which `cs_fail` does not take, go to the log as `[error] CODE: message` before the module traps: an `Exception` without a code.
 - A panic goes to the log the same way before the trap.
+
+An activity sends its heartbeats with `cadence::heartbeat_json(&details)?`, or `cadence::heartbeat(b"")?` for none. Once the workflow asked to cancel the activity, the call answers the error `CS_CADENCE_CANCELED`; the `?` lets it through, and the invocation ends as canceled. A handler that cleans up first returns the error when it is done.
 
 The crate builds and tests on a workstation. On a target other than `wasm32`, stand-ins of the same signatures replace the imports: every host call fails with `CS_INTERNAL`, the log goes to standard error, and `fail` panics. `cargo test` of a function therefore runs its own logic, and `cs fn test` runs the module itself. All the unsafe code of the crate is in its module `abi`. `TestTheRustCrateDeclaresTheHeader` (`internal/runtime/wasm`) holds the crate to `cs_host.h`: the names and types of the imports and of their stand-ins, the exports `cs_alloc`, `cs_free` and `handle`, and the constants.
 
@@ -630,7 +674,7 @@ cs publish counter-reader . --alias prod --invoke-http-roles cs:function:invoke:
 cs invoke counter-reader@prod
 ```
 
-`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. It has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch2` calls fail with `-3`, and `cs_last_error` says that the call is not available, so this function fails here with its code `COUNTER_UNREADABLE`. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
+`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. Offline it has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch2` calls fail with `-3`, and `cs_last_error` says that the call is not available, so this function fails here with its code `COUNTER_UNREADABLE`. With `--stack <file> --tenant <tenant>` the same calls reach the storage and the queue of a stack as that tenant, and the function reads its counter; see [`cs fn test`](Developers-CLI#on-the-services-of-a-stack---stack). After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
 
 ### AssemblyScript variant
 
@@ -735,7 +779,7 @@ A short field guide for the most common failure modes.
 
 **KV writes silently disappear** — The guest receives `StatusOK` but the value is gone on the next invocation. Two common causes: `ttl_seconds` was set to a small positive value (the entry expired between calls), or the guest is writing to a key whose prefix is not declared in the manifest. Inspect the activation log for `kv prefix not allowed`; a denied `set` returns `StatusErrCapDenied`, not `StatusOK`.
 
-**HTTP fetch fails for an allowlisted host** — `cs_http_fetch2` returns `-2` (`cs_http_fetch` returns `0`) and `cs_last_error` says `private ip denied`: the hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
+**HTTP fetch fails for an allowlisted host** — `cs_http_fetch2` returns `-2` (`cs_http_fetch` returns `0`) and `cs_last_error` says `private ip denied`: the hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables, `cs fn test --stack` included; under an offline `cs fn test` every fetch fails, since it has no network. Route the request through a proxy on a public address.
 
 **Response decoded as a 200 with raw body** — The guest returned bytes that are not JSON. This is the documented fallback: such bytes are the `body` of a `200 OK`. JSON without a numeric `statusCode` is a `200` too, with the JSON as its body. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 

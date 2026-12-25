@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Scenario } from "../conformance/format.js";
 import { runScenario, type RunContext } from "../conformance/runner.js";
 import { SousClient, StaticTokenSource } from "../src/index.js";
-import { fns, functionRecord, sendError, sendJson, serve, type TestServer } from "./helpers.js";
+import { everyFunction, fns, functionRecord, sendError, sendJson, serve, type TestServer } from "./helpers.js";
 
 // The fixtures of the suite, as the runner reads them.
 const fixturesDir = fileURLToPath(new URL("../../../conformance/fixtures", import.meta.url));
@@ -273,6 +273,19 @@ test("functions.deploy deploys a fixture and returns what the publish answered",
   assert.ok(report.passed, report.problems.join("; "));
   assert.equal(server.requests.length, 5);
   assert.deepEqual((server.requests[3]?.json() as { config: { authz: { invoke_http_roles: unknown } } }).config.authz.invoke_http_roles, ["r"]);
+});
+
+test("functions.deploy without a function leaves the name to the SDK: the manifest's, before the directory's", async (t) => {
+  const server = await serve(t, everyFunction());
+  const report = await runScenario(
+    scenario({ steps: [{ call: "functions.deploy", args: { fixture: "named" }, expect: { result: { version: 4 } } }] }),
+    contextOf(server),
+  );
+  assert.ok(report.passed, report.problems.join("; "));
+  assert.deepEqual(
+    server.requests.map((r) => `${r.method} ${r.path}`),
+    [`GET ${fns}/named-by-manifest`, `PUT ${fns}/named-by-manifest/draft`, `POST ${fns}/named-by-manifest/versions`],
+  );
 });
 
 test("the log methods give strings, the JSON page and entries", async (t) => {

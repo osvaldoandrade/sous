@@ -102,7 +102,13 @@ func (g *guest) build() []byte {
 // when the guest answered, its memory.
 func (g *guest) run(ctx context.Context, t *testing.T, r *Runner, manifest domain.Manifest) (rt.ExecutionOutput, guestMemory) {
 	t.Helper()
-	out := r.Execute(ctx, buildWasmBundle(t, g.build(), manifest), invocation(5*time.Second))
+	return g.runAs(ctx, t, r, manifest, invocation(5*time.Second))
+}
+
+// runAs is run for the invocation request.
+func (g *guest) runAs(ctx context.Context, t *testing.T, r *Runner, manifest domain.Manifest, request domain.InvocationRequest) (rt.ExecutionOutput, guestMemory) {
+	t.Helper()
+	out := r.Execute(ctx, buildWasmBundle(t, g.build(), manifest), request)
 	if out.Status != "success" || out.Result == nil {
 		return out, nil
 	}
@@ -149,22 +155,23 @@ func (m guestMemory) buf(t *testing.T, addr int32) (string, bool) {
 func importOf(name string) wasmmod.Import {
 	i32, i64 := wasmmod.I32, wasmmod.I64
 	types := map[string][2][]wasmmod.ValueType{
-		"cs_log_write":     {{i32, i32, i32}, {i32}},
-		"cs_kv_get":        {{i32, i32}, {i64}},
-		"cs_kv_get2":       {{i32, i32, i32}, {i32}},
-		"cs_kv_set":        {{i32, i32, i32, i32, i32}, {i32}},
-		"cs_kv_del":        {{i32, i32}, {i32}},
-		"cs_kv_incr":       {{i32, i32, i64, i32, i32}, {i32}},
-		"cs_kv_set_if":     {{i32, i32, i32, i32, i32, i32, i32, i32}, {i32}},
-		"cs_codeq_publish": {{i32, i32, i32, i32}, {i32}},
-		"cs_http_fetch":    {{i32, i32}, {i64}},
-		"cs_http_fetch2":   {{i32, i32, i32}, {i32}},
-		"cs_env_get":       {{i32, i32, i32}, {i32}},
-		"cs_env_list":      {{i32}, {i32}},
-		"cs_last_error":    {{i32}, {i32}},
-		"cs_fail":          {{i32, i32}, nil},
-		"cs_invoke":        {{i32, i32, i32}, {i32}},
-		"cs_fail_last":     {nil, nil},
+		"cs_log_write":         {{i32, i32, i32}, {i32}},
+		"cs_kv_get":            {{i32, i32}, {i64}},
+		"cs_kv_get2":           {{i32, i32, i32}, {i32}},
+		"cs_kv_set":            {{i32, i32, i32, i32, i32}, {i32}},
+		"cs_kv_del":            {{i32, i32}, {i32}},
+		"cs_kv_incr":           {{i32, i32, i64, i32, i32}, {i32}},
+		"cs_kv_set_if":         {{i32, i32, i32, i32, i32, i32, i32, i32}, {i32}},
+		"cs_codeq_publish":     {{i32, i32, i32, i32}, {i32}},
+		"cs_http_fetch":        {{i32, i32}, {i64}},
+		"cs_http_fetch2":       {{i32, i32, i32}, {i32}},
+		"cs_env_get":           {{i32, i32, i32}, {i32}},
+		"cs_env_list":          {{i32}, {i32}},
+		"cs_last_error":        {{i32}, {i32}},
+		"cs_fail":              {{i32, i32}, nil},
+		"cs_invoke":            {{i32, i32, i32}, {i32}},
+		"cs_fail_last":         {nil, nil},
+		"cs_cadence_heartbeat": {{i32, i32}, {i32}},
 	}
 	sig, ok := types[name]
 	if !ok {

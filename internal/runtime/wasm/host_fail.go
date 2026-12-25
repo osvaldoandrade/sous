@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/tetratelabs/wazero/api"
 
@@ -53,7 +54,8 @@ var errNoFailure = cserrors.New(cserrors.CSValidationFailed, "cs_fail_last: no h
 // cs-js function fails that lets the error of that call through: the type
 // and the code the error resolves to (runtime.Classify), its text as the
 // message, and, for a function cs_invoke called that failed on purpose,
-// that function's code and word on retrying. cs_fail_last never returns;
+// that function's code and word on retrying. The cancellation a heartbeat
+// reported ends the invocation as canceled. cs_fail_last never returns;
 // before any call failed it ends the invocation with a validation failure.
 func (b *hostBridge) failLast(_ context.Context, _ api.Module, _ []uint64) {
 	b.mu.RLock()
@@ -62,7 +64,22 @@ func (b *hostBridge) failLast(_ context.Context, _ api.Module, _ []uint64) {
 	if err == nil {
 		err = errNoFailure
 	}
-	panic(&guestFailure{err: err})
+	panic(&guestFailure{err: withItsCode(err)})
+}
+
+// withItsCode is err, the last failure of a host call, as cs_fail_last fails
+// the invocation with it: "CODE: what happened". A failure with a code of
+// the platform says so itself. One the host detected where it happened
+// (runtime.Error), which is the cancellation a heartbeat reports, names no
+// code in its text, and gets the code it carries in front, as the CsError of
+// cs-js has it.
+func withItsCode(err error) error {
+	var coded *cserrors.CSError
+	var detected *rt.Error
+	if errors.As(err, &coded) || !errors.As(err, &detected) {
+		return err
+	}
+	return fmt.Errorf("%s: %w", detected.Code, err)
 }
 
 // endIfFailed lets a failure the module chose while the host called it, in

@@ -44,7 +44,10 @@ export interface ManifestImport {
 
 /** What a deploy reads of manifest.json; the control plane reads the rest at publish. */
 export interface FunctionManifest {
-  /** The name of the function, which `cs fn init` writes. */
+  /**
+   * The name of the function, which `cs fn init` writes. The control plane
+   * does not read it; a deploy that is given no name takes it.
+   */
   name?: string;
   schema?: string;
   /** cs-js (the default), cs-python or cs-wasm. */
@@ -82,6 +85,21 @@ const entryFiles: Readonly<Record<string, string>> = {
   "cs-wasm": "module.wasm",
 };
 
+/**
+ * The name a manifest gives its function: its `name`, unless it has none or
+ * one that is blank.
+ */
+export function manifestName(manifest: FunctionManifest): string | undefined {
+  const name: unknown = manifest.name;
+  if (name === undefined || name === null) {
+    return undefined;
+  }
+  if (typeof name !== "string") {
+    throw new SousError(`the name of ${manifestFile} is not a string`);
+  }
+  return name.trim() === "" ? undefined : name;
+}
+
 /** The runtime of a manifest: the one it names, or cs-js. */
 export function runtimeOf(manifest: FunctionManifest): string {
   return typeof manifest.runtime === "string" && manifest.runtime !== "" ? manifest.runtime : "cs-js";
@@ -98,9 +116,10 @@ export function entryFile(runtime: string): string {
 
 /**
  * The files that the imports of the manifest name by path, sorted, once
- * each. A path must be a clean path inside the function's directory, as the
- * control plane takes the files of a bundle: `lib/zod.js`, not `./lib/zod.js`
- * or `../shared/zod.js`.
+ * each. A blank path names none. A path must be one the control plane takes
+ * a file of a bundle under, since it reads the import by its path as the
+ * manifest writes it: `lib/zod.js`, not `./lib/zod.js` or
+ * `../shared/zod.js`.
  */
 export function importPaths(manifest: FunctionManifest): string[] {
   const paths = new Set<string>();
@@ -114,13 +133,20 @@ export function importPaths(manifest: FunctionManifest): string[] {
       continue;
     }
     if (!isCleanRelativePath(file)) {
-      throw new SousError(`the import ${JSON.stringify(spec)} names ${JSON.stringify(file)}, which is not a clean path inside the function's directory`);
+      throw new SousError(
+        `the import ${JSON.stringify(spec)} names ${JSON.stringify(file)}, which is not a clean relative path inside the function directory: the server refuses such a file name`,
+      );
     }
     paths.add(file);
   }
   return [...paths].sort();
 }
 
+/**
+ * Whether the control plane takes a file of a bundle under the name: not
+ * absolute, without a backslash, and without a segment that is empty, `.`
+ * or `..`.
+ */
 function isCleanRelativePath(file: string): boolean {
   if (file.startsWith("/") || file.includes("\\")) {
     return false;

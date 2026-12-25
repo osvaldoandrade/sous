@@ -1,7 +1,7 @@
 import { SousApiError, SousError } from "./errors.js";
 import { deployKey } from "./idempotency.js";
 import { isRecord } from "./json.js";
-import { entryFile, importPaths, manifestFile, parseManifest, runtimeOf, type FunctionManifest } from "./manifest.js";
+import { entryFile, importPaths, manifestFile, manifestName, parseManifest, runtimeOf, type FunctionManifest } from "./manifest.js";
 import type { Alias, DraftUploaded, FunctionRecord, VersionConfig, VersionPublished } from "./models.js";
 import type { RequestOptions } from "./options.js";
 import type { AliasesService } from "./services/aliases.js";
@@ -41,7 +41,13 @@ export type DeploySigner = (request: SignRequest) => string | Promise<string>;
 
 /** The options of a deploy. */
 export interface DeployOptions extends RequestOptions {
-  /** The name of the function. Default: the `name` of the manifest. */
+  /**
+   * The name of the function. Without one, or with an empty one, it is the
+   * `name` of the manifest, and then, for `deploy` of
+   * `@osvaldoandrade/sous/node`, which reads a directory, the base name of
+   * the directory. `functions.deploy` is given files and no directory: it
+   * needs the name here or in the manifest.
+   */
   name?: string | undefined;
   /** The alias to point at the new version. Without one, no alias moves. */
   alias?: string | undefined;
@@ -98,8 +104,8 @@ export async function deployFunction(
     throw new SousError(`the files of a function must hold ${manifestFile}`);
   }
   const manifest = parseManifest(manifestContent);
-  const name = options.name ?? (typeof manifest.name === "string" ? manifest.name : undefined);
-  if (name === undefined || name === "") {
+  const name = options.name !== undefined && options.name !== "" ? options.name : manifestName(manifest);
+  if (name === undefined) {
     throw new TypeError(`a deploy needs the name of the function: pass name, or set it in ${manifestFile}`);
   }
   const runtime = runtimeOf(manifest);
@@ -130,6 +136,14 @@ export async function deployFunction(
     }
     record = await services.functions.create({ name, runtime, entry, handler: "default" }, { signal, idempotencyKey: createKey });
     created = true;
+  }
+  // The record of a function keeps the runtime it was created with, and the
+  // server does not hold a version to it: a manifest of another runtime
+  // would publish versions that the record does not describe. A record
+  // without a runtime is not held to one.
+  const existing: unknown = record.runtime;
+  if (!created && typeof existing === "string" && existing !== "" && existing !== runtime) {
+    throw new SousError(`function ${name} runs on ${existing}, and its manifest names ${runtime}`);
   }
 
   const draft = await services.functions.uploadDraft(name, { files: source.files }, { signal });

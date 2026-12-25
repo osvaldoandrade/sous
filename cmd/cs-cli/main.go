@@ -50,6 +50,7 @@ func app() cli.App {
 		Now:        time.Now,
 		Version:    version.Get(),
 		Runtimes:   runtimes,
+		Stack:      stack,
 		ReadSecret: readSecret,
 		LookPath:   exec.LookPath,
 		// The keychain of this system, for the profiles that ask for it.

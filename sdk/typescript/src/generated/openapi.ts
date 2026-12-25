@@ -566,7 +566,7 @@ export interface paths {
         put?: never;
         /**
          * Create a schedule
-         * @description Requires the action cs:schedule:create. A name that is taken is refused with 409 CS_ALREADY_EXISTS, and the schedule that has it is left as it is: to change a schedule, delete it and create it again. The rule is given to codeQ, which produces the ticks, and then the record is stored.
+         * @description Requires the action cs:schedule:create. A name that is taken is refused with 409 CS_ALREADY_EXISTS, and the schedule that has it is left as it is: PUT changes a schedule. Of schedules of one name created at once, one is stored. The rule is given to codeQ, which produces the ticks, and then the record is stored.
          */
         post: operations["createSchedule"];
         delete?: never;
@@ -594,7 +594,11 @@ export interface paths {
          * @description Requires the action cs:schedule:read. A schedule that does not exist is 404 CS_NOT_FOUND.
          */
         get: operations["getSchedule"];
-        put?: never;
+        /**
+         * Change a schedule
+         * @description Requires the action cs:schedule:update. Replaces the rule of the schedule (every_seconds or cron, tz, jitter_ms and kind), its overlap_policy, its function and its payload, checked as on create; a field left out takes its default. Its name, created_at_ms and enabled stay. A schedule that does not exist is 404 CS_NOT_FOUND: a PUT never creates one, and one that is deleted while it is changed stays deleted. The new rule is given to codeQ first, and a rule codeQ refuses is 400 CS_VALIDATION_FAILED and changes nothing; then the record is stored. The ticks come by the new rule, the first at its next slot after the change; a PUT that leaves the rule as it is does not move the next tick. A tick that is already on the queue runs the function and the payload the schedule has when the tick is handled.
+         */
+        put: operations["updateSchedule"];
         post?: never;
         /**
          * Delete a schedule
@@ -626,7 +630,7 @@ export interface paths {
         put?: never;
         /**
          * Create a Cadence worker binding
-         * @description Requires the action cs:cadence:worker:create. A name that is taken is 409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. The binding keeps its kind (activity, the default, or workflow) and its codecs; a codec the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
+         * @description Requires the action cs:cadence:worker:create. A name that is taken is 409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. Of bindings of one name created at once, one is stored. The binding keeps its kind (activity, the default, or workflow) and its codecs; a codec the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
          */
         post: operations["createWorkerBinding"];
         delete?: never;
@@ -656,7 +660,7 @@ export interface paths {
         get: operations["getWorkerBinding"];
         /**
          * Update a Cadence worker binding
-         * @description Requires the action cs:cadence:worker:update. Replaces the settings of a binding that exists with those of the body, under the name of the path (a name in the body is ignored); enabled false pauses the binding. A binding that does not exist is 404 CS_NOT_FOUND.
+         * @description Requires the action cs:cadence:worker:update. Replaces the settings of a binding that exists with those of the body, under the name of the path (a name in the body is ignored); enabled false pauses the binding. A binding that does not exist is 404 CS_NOT_FOUND, and so is one that is deleted while it is updated: it stays deleted.
          */
         put: operations["updateWorkerBinding"];
         post?: never;
@@ -690,7 +694,7 @@ export interface paths {
         put?: never;
         /**
          * Create a subscription
-         * @description Requires the action cs:subscription:create. codeQ gives each message to one consumer, so a topic of the tenant that another enabled subscription consumes is refused with 409 CS_ALREADY_EXISTS; of subscriptions to one topic created at once, one is stored. A name that a subscription of the namespace already has is 409 CS_ALREADY_EXISTS too, and nothing changes: PUT changes a subscription.
+         * @description Requires the action cs:subscription:create. codeQ gives each message to one consumer, so a topic of the tenant that another enabled subscription consumes is refused with 409 CS_ALREADY_EXISTS; of subscriptions to one topic created at once, one is stored. A name that a subscription of the namespace already has is 409 CS_ALREADY_EXISTS too, and nothing changes: PUT changes a subscription. Of subscriptions of one name created at once, one is stored.
          */
         post: operations["createSubscription"];
         delete?: never;
@@ -720,7 +724,7 @@ export interface paths {
         get: operations["getSubscription"];
         /**
          * Change a subscription
-         * @description Requires the action cs:subscription:update. Replaces the topic, filter, mode, function and max_concurrency of the subscription, checked as on create; its name, created_at_ms and enabled stay. A subscription that does not exist is 404 CS_NOT_FOUND. A new topic is claimed as on create: one that another enabled subscription consumes is 409 CS_ALREADY_EXISTS, and the topic the subscription leaves is freed for others. The invoker's consumer takes the new settings at its next refresh (cs_control.subscriptions.refresh_seconds, 10 by default).
+         * @description Requires the action cs:subscription:update. Replaces the topic, filter, mode, function and max_concurrency of the subscription, checked as on create; its name, created_at_ms and enabled stay. A subscription that does not exist is 404 CS_NOT_FOUND, and so is one that is deleted while it is changed: it stays deleted. A new topic is claimed as on create: one that another enabled subscription consumes is 409 CS_ALREADY_EXISTS, and the topic the subscription leaves is freed for others. The invoker's consumer takes the new settings at its next refresh (cs_control.subscriptions.refresh_seconds, 10 by default).
          */
         put: operations["updateSubscription"];
         post?: never;
@@ -1434,6 +1438,30 @@ export interface components {
         CreateScheduleRequest: {
             /** @description A lowercase letter followed by 2 to 63 lowercase letters, digits, '_' or '-', as a function name; spaces around it are dropped. Any other name is 400 CS_VALIDATION_NAME_INVALID. */
             name: string;
+            /** @description For an interval schedule, 1 to 86400. It cannot be set with cron. */
+            every_seconds?: number;
+            /**
+             * @description What happens when a tick comes while the last run goes on. skip when empty.
+             * @enum {string}
+             */
+            overlap_policy?: "skip" | "queue" | "parallel";
+            ref: components["schemas"]["ScheduleRef"];
+            /** @description The event the function receives, any JSON value. */
+            payload?: unknown;
+            /**
+             * @description cron when cron is set and interval otherwise, unless given.
+             * @enum {string}
+             */
+            kind?: "interval" | "cron";
+            /** @description A 5-field cron rule, for kind cron. */
+            cron?: string;
+            /** @description The IANA time zone of the cron rule, UTC when empty. */
+            tz?: string;
+            /** Format: int64 */
+            jitter_ms?: number;
+        };
+        /** @description What PUT .../schedules/{name} replaces. A field left out takes its default, as on create: an interval schedule unless cron is given, the overlap policy skip, no payload and no jitter. api.UpdateScheduleRequest. */
+        UpdateScheduleRequest: {
             /** @description For an interval schedule, 1 to 86400. It cannot be set with cron. */
             every_seconds?: number;
             /**
@@ -2893,6 +2921,48 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateSchedule: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the request take effect once. The same request again with the key, by the same caller, gets the stored answer, marked with X-CS-Idempotency-Replay; another request with the key is 409 CS_IDEMPOTENCY_CONFLICT, and so is the same request while the first one is in progress, with Retry-After. On the gateway the function runs once and its answer is stored whatever its status. On the control plane only a successful answer is stored, for 24 hours, and an error lets the key be used again. A key that does not match the pattern is 400 CS_VALIDATION_FAILED. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The tenant. It must be the tenant of the access token. */
+                tenant: components["parameters"]["Tenant"];
+                /** @description The namespace, within the tenant. */
+                namespace: components["parameters"]["Namespace"];
+                /** @description The name of the schedule. A name that breaks the rule of names is 400 CS_VALIDATION_NAME_INVALID. */
+                name: components["parameters"]["ScheduleName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description The schedule as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };

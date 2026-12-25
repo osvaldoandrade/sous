@@ -29,7 +29,6 @@ import (
 
 	"github.com/dop251/goja"
 
-	"github.com/osvaldoandrade/sous/internal/bundle"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
@@ -174,27 +173,28 @@ func rewriteExportStatements(src string) string {
 }
 
 // bindImports installs `__cs_require` on the goja runtime. It uses the
-// frozen import map and the dep bytes carried in the bundle file set; a
+// frozen import map and the dep bytes of b, the files of the bundle; a
 // missing specifier raises CS_IMPORT_NOT_FOUND. Each dep is evaluated at
 // most once per activation and cached by specifier — deps are pure data
 // at this point (bytes pinned by SRI), so caching is safe. programs
 // compiles each dep once for its content, after checking it against the
-// import map; every activation evaluates the compiled dep anew.
-func bindImports(rt *goja.Runtime, programs jsPrograms, importMap bundle.FrozenImportMap, files map[string][]byte) error {
-	cache := make(map[string]goja.Value, len(importMap.Imports))
+// import map; every activation evaluates the compiled dep anew. opened
+// holds the digests of the deps, by their path.
+func bindImports(rt *goja.Runtime, programs jsPrograms, opened *OpenBundle, b *jsBundle) error {
+	cache := make(map[string]goja.Value, len(b.importMap.Imports))
 	resolve := func(spec string) (goja.Value, error) {
 		if v, ok := cache[spec]; ok {
 			return v, nil
 		}
-		entry, ok := importMap.Imports[spec]
+		entry, ok := b.importMap.Imports[spec]
 		if !ok {
 			return nil, cserrors.New(cserrors.CSImportNotFound, fmt.Sprintf("import %q not declared in manifest.imports", spec))
 		}
-		data, ok := files[entry.Path]
+		data, ok := b.files[entry.Path]
 		if !ok {
 			return nil, cserrors.New(cserrors.CSImportNotFound, fmt.Sprintf("import %q frozen path %q missing from bundle", spec, entry.Path))
 		}
-		code, err := programs.module(data, entry.Integrity)
+		code, err := programs.module(opened, entry.Path, data, entry.Integrity)
 		if err != nil {
 			return nil, cserrors.Wrap(cserrors.CSImportNotFound, fmt.Sprintf("import %q integrity verification failed", spec), err)
 		}

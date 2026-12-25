@@ -149,14 +149,27 @@ func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
 				outcome, err := handle(context.Background(), message("m1", `{}`, 1))
 				done <- handled{outcome, err}
 			}()
-			time.Sleep(150 * time.Millisecond)
+			// The work looks for room again and again, 50 ms after the first
+			// look and then at twice the wait each time. A look takes a place
+			// of the invoker for as long as it takes to find the function
+			// full, so one glance may catch it there: the places are watched
+			// over several looks, and work that waits holds none for nearly
+			// all of that time.
+			const glances = 300
+			held := 0
+			for range glances {
+				time.Sleep(time.Millisecond)
+				if b.exec.gate.Running() != 0 {
+					held++
+				}
+			}
 			select {
 			case got := <-done:
 				t.Fatalf("work of a subscription returned without room: %+v, %v", got.outcome, got.err)
 			default:
 			}
-			if held := b.exec.gate.Running(); held != 0 {
-				t.Fatalf("work of a subscription waiting for room holds %d places of the invoker", held)
+			if held > glances/4 {
+				t.Fatalf("work of a subscription waiting for room held a place of the invoker at %d of %d glances", held, glances)
 			}
 			free()
 			select {

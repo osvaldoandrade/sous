@@ -1,13 +1,17 @@
 // Package localrun runs a function on this machine, as cs fn test does: on
 // the runtime its manifest names, with the limits and the capability checks
-// of the platform, but none of its services. Offline, a call to cs.kv,
-// cs.codeq or cs.http fails with an error that says so; a Wiring of real
-// services makes them work.
+// of the platform. Offline it has none of the services of the platform: a
+// call to cs.kv, cs.codeq or cs.http fails with an error that says so. On a
+// stack, a Wiring of the services of an installation makes them work, for
+// the tenant the run names. Either way it runs one function: cs.invoke
+// fails.
 package localrun
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -20,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cli/fundir"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 // The triggers a local run can pretend to come from.
@@ -41,6 +46,10 @@ func Triggers() []string {
 // DefaultTimeout is the deadline of a function whose manifest sets none.
 const DefaultTimeout = 3 * time.Second
 
+// Local is the tenant and the namespace of a run that names none, and the
+// name of the function of every run.
+const Local = "local"
+
 // Input is what a local run gives the function.
 type Input struct {
 	// Event is what the function receives, any JSON value; {} when nil.
@@ -49,6 +58,14 @@ type Input struct {
 	Trigger string
 	// Env are the variables of the function (cs.env).
 	Env map[string]string
+	// Tenant is whom the function runs as: the tenant whose keys and topics
+	// its calls reach on a stack. Namespace is the namespace it runs in.
+	// Each is Local when empty.
+	Tenant, Namespace string
+	// Egress is what the hosts of the function's requests are checked
+	// against besides its manifest: the egress policy of its tenant. Nil
+	// checks none.
+	Egress *egress.Matcher
 }
 
 // Result is the outcome of a local run: what cs invoke prints for an
@@ -79,16 +96,30 @@ func Offline(assemble runtime.Assembler, now func() time.Time) *Runner {
 	return New(assemble, OfflineWiring(), now)
 }
 
+// OnStack returns a runner whose functions reach the services of a Sous
+// installation through w: their keys and their messages go where w says, as
+// the tenant of each run, and their requests leave this machine. The runner
+// still runs one function: a call of cs.invoke fails with ErrNoInvoke,
+// whatever w wires.
+func OnStack(assemble runtime.Assembler, w runtime.Wiring, now func() time.Time) *Runner {
+	w.Invoker = noInvoker{}
+	return New(assemble, w, now)
+}
+
 // ErrOffline is the cause of a call of a function to a service of the
 // platform in an offline run.
-var ErrOffline = errors.New("cs fn test runs the function without the services of the platform; run it on a stack with cs fn deploy and cs invoke")
+var ErrOffline = errors.New("cs fn test runs the function without the services of the platform; give it those of a stack with --stack, or run it on a stack with cs fn deploy and cs invoke")
+
+// ErrNoInvoke is the cause of a call of cs.invoke in a local run, offline
+// or on a stack: nothing here runs the function it names.
+var ErrNoInvoke = errors.New("cs fn test runs one function, on this machine, and none that it calls; run it on the platform with cs fn deploy and cs invoke")
 
 // OfflineWiring is the wiring of an offline run.
 func OfflineWiring() runtime.Wiring {
 	return runtime.Wiring{
 		KV:         offlineKV{},
 		CodeQ:      offlineCodeQ{},
-		Invoker:    offlineInvoker{},
+		Invoker:    noInvoker{},
 		HTTPClient: &http.Client{Transport: offlineTransport{}},
 		// Nothing is dialed offline: the check of the addresses a request
 		// would reach is left out, so that a request fails as offline rather
@@ -124,10 +155,11 @@ func (offlineCodeQ) Publish(context.Context, string, string, any) error {
 	return offline("cs.codeq.publish")
 }
 
-type offlineInvoker struct{}
+// noInvoker refuses the calls of cs.invoke.
+type noInvoker struct{}
 
-func (offlineInvoker) InvokeFunction(context.Context, domain.InvocationRequest, domain.FunctionCall) (domain.InvocationResult, error) {
-	return domain.InvocationResult{}, offline("cs.invoke")
+func (noInvoker) InvokeFunction(context.Context, domain.InvocationRequest, domain.FunctionCall) (domain.InvocationResult, error) {
+	return domain.InvocationResult{}, fmt.Errorf("cs.invoke is not available: %w", ErrNoInvoke)
 }
 
 type offlineTransport struct{}
@@ -156,13 +188,17 @@ func (r *Runner) Run(ctx context.Context, f fundir.Function, in Input) (Result, 
 	if f.Manifest.Limits.TimeoutMS > 0 {
 		timeout = time.Duration(f.Manifest.Limits.TimeoutMS) * time.Millisecond
 	}
-	trigger, err := triggerOf(in.Trigger)
+	tenant, namespace := cmp.Or(in.Tenant, Local), cmp.Or(in.Namespace, Local)
+	trigger, err := triggerOf(in.Trigger, tenant, namespace)
 	if err != nil {
 		return Result{}, err
 	}
 	if len(in.Env) > 0 {
 		ctx = runtime.WithEnv(ctx, in.Env)
 	}
+	// As the invoker holds the requests of a function to the egress policy
+	// of its tenant.
+	ctx = runtime.WithEgressMatcher(ctx, in.Egress)
 	if in.Event == nil {
 		in.Event = map[string]any{}
 	}
@@ -170,9 +206,9 @@ func (r *Runner) Run(ctx context.Context, f fundir.Function, in Input) (Result, 
 	out := r.runner.Execute(ctx, bundleBytes, domain.InvocationRequest{
 		ActivationID: id,
 		RequestID:    "req_" + uuid.NewString(),
-		Tenant:       "local",
-		Namespace:    "local",
-		Ref:          domain.Ref{Function: "local", Alias: "local", Version: 1},
+		Tenant:       tenant,
+		Namespace:    namespace,
+		Ref:          domain.Ref{Function: Local, Alias: Local, Version: 1},
 		Trigger:      trigger,
 		Principal:    domain.Principal{Sub: "cli", Roles: []string{"role:app"}},
 		DeadlineMS:   r.now().Add(timeout).UnixMilli(),
@@ -181,16 +217,23 @@ func (r *Runner) Run(ctx context.Context, f fundir.Function, in Input) (Result, 
 	return Result{Invocation: invokeResult(id, out), Logs: out.Logs, Truncated: out.Truncated}, nil
 }
 
-// triggerOf is the trigger of a local run, with the keys of its source that
-// the platform sets.
-func triggerOf(name string) (domain.Trigger, error) {
-	path := "/v1/web/local/local/local/local"
+// CheckTrigger fails, as wrong usage, unless name is one of Triggers or
+// empty: with what Run fails for such a name, for whoever wants to say so
+// before it prepares a run.
+func CheckTrigger(name string) error {
+	_, err := triggerOf(name, Local, Local)
+	return err
+}
+
+// triggerOf is the trigger of a local run of a function of tenant, in
+// namespace, with the keys of its source that the platform sets.
+func triggerOf(name, tenant, namespace string) (domain.Trigger, error) {
 	var source map[string]any
 	switch name {
 	case TriggerAPI, "":
-		name, source = TriggerAPI, map[string]any{"path": "/v1/tenants/local/namespaces/local/functions/local:invoke", "mode": "sync"}
+		name, source = TriggerAPI, map[string]any{"path": "/v1/tenants/" + tenant + "/namespaces/" + namespace + "/functions/" + Local + ":invoke", "mode": "sync"}
 	case TriggerHTTP:
-		source = map[string]any{"path": path, "traceparent": ""}
+		source = map[string]any{"path": "/v1/web/" + tenant + "/" + namespace + "/" + Local + "/" + Local, "traceparent": ""}
 	case TriggerSchedule:
 		source = map[string]any{"schedule_name": "local", "tick_id": uuid.NewString(), "attempt": 1}
 	case TriggerSubscription:

@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
-
-	"github.com/osvaldoandrade/sous/internal/bundle"
 )
 
 var (
@@ -22,15 +20,16 @@ var errNoHandler = errors.New("default handler not found")
 // programs compiles function.js and the modules it imports once for their
 // content, and rt runs what it compiled.
 //
-// importMap and files come from the bundle and let bare-specifier imports
-// resolve against the frozen deps/ subtree (E5.01) instead of failing to
-// parse; both are zero values for bundles without imports, in which case the
-// runtime behaves exactly like the v0.1 single-file path.
-func loadHandler(rt *goja.Runtime, programs jsPrograms, code []byte, importMap bundle.FrozenImportMap, files map[string][]byte) (goja.Callable, error) {
-	if err := bindImports(rt, programs, importMap, files); err != nil {
+// The import map and the files of b come from the bundle and let
+// bare-specifier imports resolve against the frozen deps/ subtree (E5.01)
+// instead of failing to parse; a bundle without imports has an empty map, in
+// which case the runtime behaves exactly like the v0.1 single-file path.
+// opened holds the digests of the code of the bundle.
+func loadHandler(rt *goja.Runtime, programs jsPrograms, opened *OpenBundle, b *jsBundle) (goja.Callable, error) {
+	if err := bindImports(rt, programs, opened, b); err != nil {
 		return nil, err
 	}
-	if _, err := programs.function(code).run(rt); err != nil {
+	if _, err := programs.function(opened, b.files["function.js"]).run(rt); err != nil {
 		return nil, err
 	}
 	h := rt.Get("__cs_default")

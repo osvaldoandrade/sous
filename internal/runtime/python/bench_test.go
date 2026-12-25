@@ -2,6 +2,7 @@ package python
 
 import (
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"testing"
 	"time"
@@ -125,5 +126,35 @@ func BenchmarkTheRunnersSideOfAHostCall(b *testing.B) {
 		if err := s.handle(m); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// BenchmarkTheMeasureOfAScratchDirectory measures what a runner that keeps an
+// interpreter which runs as the user of the server spends after each answer
+// to know that its scratch directory is within its quota: for a bundle of
+// function.py and its manifest, and for one with 3000 files in 300
+// directories besides.
+func BenchmarkTheMeasureOfAScratchDirectory(b *testing.B) {
+	for name, vendored := range map[string]int{"a small bundle": 0, "a bundle of 3000 files": 3000} {
+		b.Run(name, func(b *testing.B) {
+			files := map[string][]byte{"manifest.json": []byte("{}"), entryFile: []byte("pass\n")}
+			for i := range vendored {
+				files[fmt.Sprintf("vendor/p%d/m%d.py", i%300, i)] = []byte("VALUE = 1\n")
+			}
+			p, err := newSharedPlace(defaultScratch)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer p.remove()
+			if err := writeScratch(p.scratch(), files); err != nil {
+				b.Fatal(err)
+			}
+			p.begin()
+			for b.Loop() {
+				if !p.withinQuota() {
+					b.Fatal("a scratch directory nothing was written to is not within its quota")
+				}
+			}
+		})
 	}
 }

@@ -54,6 +54,7 @@ export type ActivationTreeNode = Schemas["ActivationTreeNode"];
 
 export type ScheduleRef = Schemas["ScheduleRef"];
 export type CreateScheduleRequest = Schemas["CreateScheduleRequest"];
+export type UpdateScheduleRequest = Schemas["UpdateScheduleRequest"];
 export type Schedule = Schemas["Schedule"];
 
 export type WorkerBindingRef = Schemas["WorkerBindingRef"];

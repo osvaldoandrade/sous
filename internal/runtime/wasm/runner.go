@@ -38,8 +38,13 @@ type Runner struct {
 	allowPrivateIPCheck bool
 	// invoker runs the functions that modules call. Nil runs none.
 	invoker rt.FunctionInvoker
+	// cadence records the heartbeats of the modules that run as Cadence
+	// activities. Nil records none: a heartbeat then fails.
+	cadence rt.CadenceProvider
 	// modules compiles the modules of functions once.
 	modules *modules
+	// bundles keeps open the bundles the runner was given.
+	bundles *rt.OpenBundles
 }
 
 // NewRunner returns a Runner configured with the same provider
@@ -65,7 +70,9 @@ func New(w rt.Wiring) *Runner {
 		maxLogBytes:         w.MaxLogBytes,
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
 		invoker:             w.Invoker,
+		cadence:             w.Cadence,
 		modules:             newModules(w.Code),
+		bundles:             w.Bundles,
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -80,18 +87,13 @@ func New(w rt.Wiring) *Runner {
 // by the runtime package and shared across every adapter.
 func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) rt.ExecutionOutput {
 	start := time.Now()
-	files, err := extractBundle(bundleBytes)
-	if err != nil {
-		return rt.Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
+	// The manifest and the module are read once for these bytes, at their
+	// first invocation (see rt.OpenBundles).
+	read := rt.ReadBundle(r.bundles.Open(bundleBytes), readBundle)
+	if read.failure != nil {
+		return read.failure.Outcome(start)
 	}
-	manifest, err := domain.ParseManifest(files["manifest.json"])
-	if err != nil {
-		return rt.Failed("ManifestError", err.Error(), cserrors.CSValidationManifest, start)
-	}
-	moduleBytes := files[entryFile]
-	if len(moduleBytes) == 0 {
-		return rt.Failed("BundleError", "bundle missing "+entryFile, cserrors.CSValidationManifest, start)
-	}
+	manifest, moduleBytes := read.manifest, read.module
 
 	deadline := time.UnixMilli(request.DeadlineMS)
 	if deadline.IsZero() || deadline.Before(time.Now()) {
@@ -126,11 +128,12 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 }
 
 // services are what the hosts of the runner serve the calls of modules
-// from. A module sends no heartbeats.
+// from.
 func (r *Runner) services() rt.Services {
 	return rt.Services{
 		KV:          r.kv,
 		CodeQ:       r.codeq,
+		Cadence:     r.cadence,
 		HTTP:        r.httpClient,
 		DenyPrivate: r.allowPrivateIPCheck,
 		MaxLogBytes: r.maxLogBytes,

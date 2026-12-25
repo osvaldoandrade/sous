@@ -9,21 +9,25 @@ import (
 // descriptor, beside the imports of the first version of the ABI, which a
 // module built against it keeps.
 const (
-	exportKVGet2     = "cs_kv_get2"
-	exportHTTPFetch2 = "cs_http_fetch2"
-	exportLastError  = "cs_last_error"
-	exportEnvGet     = "cs_env_get"
-	exportEnvList    = "cs_env_list"
-	exportKVIncr     = "cs_kv_incr"
-	exportKVSetIf    = "cs_kv_set_if"
-	exportFail       = "cs_fail"
-	exportInvoke     = "cs_invoke"
-	exportFailLast   = "cs_fail_last"
+	exportKVGet2           = "cs_kv_get2"
+	exportHTTPFetch2       = "cs_http_fetch2"
+	exportLastError        = "cs_last_error"
+	exportEnvGet           = "cs_env_get"
+	exportEnvList          = "cs_env_list"
+	exportKVIncr           = "cs_kv_incr"
+	exportKVSetIf          = "cs_kv_set_if"
+	exportFail             = "cs_fail"
+	exportInvoke           = "cs_invoke"
+	exportFailLast         = "cs_fail_last"
+	exportCadenceHeartbeat = "cs_cadence_heartbeat"
 )
 
 // statusImports are the names of the imports exportStatusImports installs.
 func statusImports() []string {
-	return []string{exportKVGet2, exportHTTPFetch2, exportLastError, exportEnvGet, exportEnvList, exportKVIncr, exportKVSetIf, exportFail, exportInvoke, exportFailLast}
+	return []string{
+		exportKVGet2, exportHTTPFetch2, exportLastError, exportEnvGet, exportEnvList, exportKVIncr, exportKVSetIf,
+		exportFail, exportInvoke, exportFailLast, exportCadenceHeartbeat,
+	}
 }
 
 // exportStatusImports installs in builder the imports of statusImports.
@@ -86,4 +90,10 @@ func exportStatusImports(builder wazero.HostModuleBuilder) {
 	builder.NewFunctionBuilder().
 		WithGoModuleFunction(served((*hostBridge).failLast), nil, nil).
 		Export(exportFailLast)
+
+	builder.NewFunctionBuilder().
+		WithGoModuleFunction(served((*hostBridge).cadenceHeartbeat), []api.ValueType{i32, i32}, []api.ValueType{i32}).
+		WithParameterNames("details_ptr", "details_len").
+		WithResultNames("status").
+		Export(exportCadenceHeartbeat)
 }

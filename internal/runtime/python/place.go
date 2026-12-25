@@ -27,13 +27,17 @@ const (
 )
 
 // place is where one interpreter runs: the directory the bundle is written
-// to, and how the interpreter is started there.
+// to, how the interpreter is started there, and how what its function writes
+// there is held to the quota of the place (scratch.go).
 type place interface {
 	// scratch is the directory, on this host, that the bundle is written to.
 	scratch() string
 	// workDir is that directory as the interpreter sees it: its working
 	// directory and TMPDIR.
 	workDir() string
+	// begin says that scratch holds what the interpreter starts with, which
+	// the quota does not count, and that the interpreter starts next.
+	begin()
 	// run runs cmd, an interpreter command built for workDir, and returns
 	// as exec.Cmd.Run does. It tells c, when it is not nil, that the process
 	// runs once it holds the descriptors cmd passes on, so that the caller
@@ -41,27 +45,71 @@ type place interface {
 	// error that wraps ErrIsolationUnavailable means the interpreter did not
 	// start.
 	run(cmd *exec.Cmd, c *child) error
+	// withinQuota reports whether what the interpreter left in its scratch
+	// directory is within the quota, so that the place may serve the next
+	// request of the interpreter as it is.
+	withinQuota() bool
 	// remove deletes what the run left behind.
 	remove()
 }
 
 // sharedPlace runs the interpreter as the user of the server, with the view
-// of the system the server has.
-type sharedPlace struct{ dir string }
+// of the system the server has. Its scratch directory is a directory of the
+// host, which the interpreter may fill while it runs: withinQuota measures it
+// afterwards.
+type sharedPlace struct {
+	dir string
+	// quota is what the directory may hold besides what the interpreter
+	// starts with.
+	quota usage
+	// root is the directory, and most what it may hold, from begin on. A
+	// place that never began, or whose directory could not be measured then,
+	// has no root, and is never within its quota.
+	root *os.Root
+	most usage
+}
 
 // newSharedPlace makes the scratch directory of an interpreter that runs as
-// the user of the server. Every activation gets a fresh one, so that two
+// the user of the server, which may hold quota bytes besides the files the
+// interpreter starts with. Every activation gets a fresh one, so that two
 // activations never share their bytes.
-func newSharedPlace() (*sharedPlace, error) {
+func newSharedPlace(quota int64) (*sharedPlace, error) {
 	dir, err := os.MkdirTemp("", "cs-py-")
 	if err != nil {
 		return nil, err
 	}
-	return &sharedPlace{dir: dir}, nil
+	return &sharedPlace{dir: dir, quota: quotaOf(quota)}, nil
 }
 
 func (p *sharedPlace) scratch() string { return p.dir }
 func (p *sharedPlace) workDir() string { return p.dir }
+
+// begin measures what the directory holds before the interpreter runs. It
+// keeps the directory open for the measures to come: the interpreter runs as
+// the user of the server, and could put another directory under its name.
+func (p *sharedPlace) begin() {
+	root, err := os.OpenRoot(p.dir)
+	if err != nil {
+		return
+	}
+	held, err := measure(root, everything())
+	if err != nil {
+		_ = root.Close()
+		return
+	}
+	p.root, p.most = root, held.plus(p.quota)
+}
+
+// withinQuota measures the directory, as far as it takes to know: a
+// directory that holds more than the interpreter started with and the quota,
+// or that cannot be measured, is not within it.
+func (p *sharedPlace) withinQuota() bool {
+	if p.root == nil {
+		return false
+	}
+	held, err := measure(p.root, p.most)
+	return err == nil && held.within(p.most)
+}
 
 // run runs the interpreter tied to the thread that starts it (see
 // runTiedToParent).
@@ -88,7 +136,12 @@ func collect(cmd *exec.Cmd, c *child) error {
 
 // remove deletes the scratch directory. The activation has its outcome by
 // then, so a failure to remove it is not reported.
-func (p *sharedPlace) remove() { _ = os.RemoveAll(p.dir) }
+func (p *sharedPlace) remove() {
+	if p.root != nil {
+		_ = p.root.Close()
+	}
+	_ = os.RemoveAll(p.dir)
+}
 
 // visiblePaths are the paths of the host that python3 needs to start: the
 // directories of the system that hold programs and their libraries, the

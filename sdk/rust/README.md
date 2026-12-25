@@ -60,9 +60,29 @@ A client may start without a tenant, to learn it from `auth().whoami()`. Until `
 A `TokenSource` gives the bearer token of each call. Two ship with the crate:
 
 - `StaticToken`, a fixed token: `.token("...")`.
-- `ApiKey`, a Tikti API key of the tenant, exchanged through OAuth 2.0 `client_credentials`. `.api_key("...")` reads the token URL from `GET /v1/auth/provider`; `ApiKey::new(token_url, key)` names it. The token is cached and renewed when less than a minute, or half its lifetime, is left.
+- `ApiKey`, a Tikti API key of the tenant, exchanged through OAuth 2.0 `client_credentials`. `.api_key("...")` reads the token URL from `GET /v1/auth/provider`; `ApiKey::new(token_url, key)` names it. The token is cached and renewed when less than a minute, or half its lifetime, is left. A renewal that fails leaves the token in use until it expires, and is tried again after ten seconds, or half of what the token has left. Each request of an exchange may take 15 seconds, whatever the timeouts of the calls that wait for its token, and the source reads 64 KiB of its answer at most: a longer one is an error. The source makes those requests with an HTTP client that follows no redirects, since they carry the key: one of the crate's own, and never the `http_client` given to the builder, which it cannot hold to that. `ApiKey::with_http_client_builder(builder)` gives the exchange the proxies, the certificates and the timeouts of a `reqwest::ClientBuilder` of your making, with redirects turned off.
 
-A call answered 401 asks the source for a new token once and repeats the call once. A static token cannot be renewed, so its 401 is returned. The health checks, `/v1/info` and `/v1/auth/provider` go without a token.
+`ApiKey::access_token()` gives that token with when it expires, for a program that stores the token or shows how long it lasts: an `AccessToken { token, expires_at }`, whose `expires_at` is a `SystemTime`, the `expires_in` of the exchange counted from its answer. An `Arc<ApiKey>` is a `TokenSource` too, so the program and its client can share one source:
+
+```rust,no_run
+# async fn run() -> sous_client::Result<()> {
+use std::sync::Arc;
+use sous_client::{ApiKey, Client};
+
+let key = Arc::new(ApiKey::new("https://tikti.example.com/v1/oauth2/token", "sk_live")?);
+let client = Client::builder()
+    .base_url("http://localhost:8080")
+    .tenant("acme")
+    .token_source(key.clone())
+    .build()?;
+let token = key.access_token().await?;
+println!("a token until {:?}", token.expires_at);
+# let _ = client;
+# Ok(())
+# }
+```
+
+A call answered 401 asks the source for a new token once and repeats the call once. A static token cannot be renewed, so its 401 is returned. A source that gives an empty token sends none: the call carries no `Authorization` header. An API key that is empty is refused when the source, or the client, is built. The health checks, `/v1/info` and `/v1/auth/provider` go without a token.
 
 ## Calls
 
@@ -113,9 +133,9 @@ A call is repeated only when repeating it cannot do the work twice:
 
 `signing_keys().rotate()` is never repeated, even with a key: the server ignores the key of a rotation, so a repeat would rotate twice.
 
-A call is repeated after a network failure that got no answer, and after 429 or 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count; an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark so is any answer outside the error envelope. The answer to a `HEAD` has no body to tell the two apart, so a `HEAD` through the gateway is repeated after a network failure only. Nothing is repeated after 500 or 504. The default is 3 attempts in all; `RetryPolicy::none()` turns retries off.
+A call is repeated after a network failure that got no answer, and after 429 or 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count; an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark an answer is the gateway's only with a status of 400 or more, a JSON content type and the error envelope with a `CS_` code. The same holds for the 401 that renews the token. The answer to a `HEAD` has no body to tell the two apart, so a `HEAD` through the gateway is repeated after a network failure only. Nothing is repeated after 500 or 504. The default is 3 attempts in all; `RetryPolicy::none()` turns retries off.
 
-A `Retry-After` is waited for whole. One that asks for more than the policy's maximum backoff, 30 s by default, is not: the call is not repeated, and its `Error::Api` comes back at once with its `retry_after`, for the caller to decide. Dropping the call, or a `tokio::time::timeout` around it, ends a wait at once.
+A `Retry-After` is a number of seconds or an HTTP date, and is waited for whole; one of 0, or of a time that has passed, counts as absent, and the call waits its backoff. One that asks for more than the policy's maximum backoff, 30 s by default, is not: the call is not repeated, and its `Error::Api` comes back at once with its `retry_after`, for the caller to decide. Dropping the call, or a `tokio::time::timeout` around it, ends a wait at once.
 
 ## Lists
 
@@ -146,7 +166,7 @@ let all: Vec<_> = client.functions().list(ListOptions::default()).try_collect().
 | `invocations()` | `sync`, `async_`, `wait`, `http` | `invokeFunction`, `getActivation` with `?wait=`, `invokeWeb*` |
 | `activations()` | `list`, `list_page`, `get`, `tree` | `listActivations`, `getActivation`, `getActivationTree` |
 | `logs()` | `list`, `list_page`, `follow` | `getActivationLogs` |
-| `schedules()` | `create`, `list`, `list_page`, `get`, `delete` | `createSchedule`, `listSchedules`, `getSchedule`, `deleteSchedule` |
+| `schedules()` | `create`, `list`, `list_page`, `get`, `update`, `delete` | `createSchedule`, `listSchedules`, `getSchedule`, `updateSchedule`, `deleteSchedule` |
 | `workers()` | `create`, `list`, `list_page`, `get`, `update`, `delete` | `createWorkerBinding`, `listWorkerBindings`, `getWorkerBinding`, `updateWorkerBinding`, `deleteWorkerBinding` |
 | `subscriptions()` | `create`, `list`, `list_page`, `get`, `update`, `delete`, `enable`, `disable` | `createSubscription`, `listSubscriptions`, `getSubscription`, `updateSubscription`, `deleteSubscription`, `enableSubscription`, `disableSubscription` |
 | `egress()` | `get`, `put` | `getEgressPolicy`, `putEgressPolicy` |
@@ -187,7 +207,7 @@ let answer = client
 
 ### Logs
 
-`logs().list_page` reads one page as JSON. `logs().list` and `logs().follow` read NDJSON and yield each `LogEntry` with its offset: `list` ends at the trailer that says `eof` or at a page that is not full; `follow` waits while the activation runs, each read held by the server until there is a line, so that the lines of a function whose log is live come as they are written, and ends at `eof` or once the activation is final and its log is read.
+`logs().list_page` reads one page as JSON. `logs().list` and `logs().follow` read NDJSON and yield each `LogEntry` with its offset, and skip a line of another kind, which a later server may add: `list` ends at the trailer that says `eof` or at a page without a line; `follow` waits while the activation runs, each read held by the server until there is a line, so that the lines of a function whose log is live come as they are written, and ends at `eof` or once the activation is final and its log is read.
 
 ```rust,no_run
 # async fn run(client: sous_client::Client, id: &str) -> sous_client::Result<()> {
@@ -207,9 +227,13 @@ while let Some(entry) = lines.try_next().await? {
 `functions().deploy(dir, options)` deploys a function directory as the CLI does:
 
 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
-2. It creates the function when it does not exist.
-3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory.
+2. It creates the function when it does not exist, and refuses one that exists on another runtime than the manifest's, with `Error::Manifest`, before it uploads anything.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory, nor be read through a symbolic link that leads out of it. A `path` is a clean relative one, such as `lib/zod.js`: `./lib/zod.js`, a `..` segment and an absolute path are refused with `Error::Manifest` before anything is sent, since the server takes no file under such a name.
 4. It publishes the draft and points the alias of the options at the new version with `setAlias`.
+
+The function is the one `DeployOptions::name` names, or else the `name` of the manifest, or else the one named as the directory, by the base name of its absolute path. A name of the options that is empty and one of the manifest that is blank count as none.
+
+The create and the publish each carry a random `Idempotency-Key`, so they are repeated as the other steps are. The keys last for one `deploy`: calling it again makes new ones.
 
 The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with what the server would fill in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency`, a `durability` or a `sampling` policy left at `None` takes the manifest's, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out. `Deployment::config` is what was sent.
 
@@ -253,6 +277,8 @@ Module `signing` holds what a signer of one's own needs: `canonical_config` (RFC
 ## Choices of this crate
 
 - `tokio` is a dependency with the `time` feature only, which `reqwest` already enables: the client sleeps between retries and while it follows a log. Nothing else of Tokio is used.
+- `httpdate` reads a `Retry-After` that is a date.
+- `getrandom` gives the random bytes of the Idempotency-Keys of a deploy: those of the operating system, which the TLS of `reqwest` already builds on. A system that gives none ends the deploy with `Error::Random` before it sends anything.
 - `Error::Api` also carries `violations`, the call sites of a publish refused with `CS_WORKFLOW_NON_DETERMINISTIC`. It is `#[non_exhaustive]`, so match it with `..`.
 - A path parameter that is empty, `.` or `..` is refused with `Error::InvalidArgument` before any request: URL parsers resolve such a segment, escaped or not, so it would reach another route. Every other name is escaped as one segment, `/`, `?`, `#` and `%` included.
 - The types of answers are `#[non_exhaustive]` and ignore unknown fields, so a newer server can add fields; an enumeration keeps a value it does not know in `Other`. An `ActivationStatus` it does not know counts as final.

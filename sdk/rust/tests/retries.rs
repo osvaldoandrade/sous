@@ -91,6 +91,77 @@ async fn retry_after_is_waited_for() {
     assert_eq!(count(&server).await, 2);
 }
 
+/// A `Retry-After` of 0 asks for no wait of its own: the call waits the
+/// backoff of its policy, as it does without the header.
+#[tokio::test]
+async fn a_retry_after_of_zero_is_as_none() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .insert_header("retry-after", "0")
+                .set_body_json(envelope("CS_STORAGE_UNAVAILABLE", "down")),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ok_status())
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    // A backoff between 150 and 300 ms.
+    let backoff = Duration::from_millis(300);
+    let client = builder(&server)
+        .retry(RetryPolicy::default().with_backoff(backoff, backoff))
+        .build()
+        .expect("client");
+    let started = Instant::now();
+    client.health().live().await.expect("second attempt");
+    assert!(
+        started.elapsed() >= Duration::from_millis(140),
+        "repeated after {:?}",
+        started.elapsed()
+    );
+    assert_eq!(count(&server).await, 2);
+}
+
+/// `Retry-After` may be an HTTP date, as a proxy in front of Sous sends it.
+#[tokio::test]
+async fn retry_after_may_be_a_date() {
+    let server = MockServer::start().await;
+    // Between two and three seconds from now, in whole seconds.
+    let at = httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(3));
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", at.as_str())
+                .set_body_json(envelope("CS_RATE_LIMITED", "slow down")),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ok_status())
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let client = builder(&server)
+        .retry(RetryPolicy::default())
+        .build()
+        .expect("client");
+    let started = Instant::now();
+    client.health().live().await.expect("second attempt");
+    assert!(
+        started.elapsed() >= Duration::from_millis(1900),
+        "repeated after {:?}, before {at}",
+        started.elapsed()
+    );
+    assert_eq!(count(&server).await, 2);
+}
+
 #[tokio::test]
 async fn a_retry_after_longer_than_the_maximum_backoff_is_returned_at_once() {
     let server = MockServer::start().await;

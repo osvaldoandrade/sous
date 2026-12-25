@@ -29,7 +29,7 @@ One client holds the following options. Each language spells them its own way: `
 | `Tenant` | the tenant of every call that names one | none: empty until `WithTenant` |
 | `Namespace` | the namespace of namespaced calls | `default` |
 | `TokenSource` | where the bearer token comes from | none: calls go without a token |
-| HTTP client | an injected HTTP client (`*http.Client`, `fetch`, `reqwest::Client`) | a client of the SDK's own, never a process-wide default |
+| HTTP client | an injected HTTP client (`*http.Client`, `fetch`, `reqwest::Client`) | in Go and Rust a client of the SDK's own, never a process-wide default; in TypeScript the global `fetch`, as it is when the client is made |
 | `Retry` | the retry policy below | 3 attempts |
 | `UserAgent` | prefixed to `sous-go/<v>`, `sous-ts/<v>` or `sous-rust/<v>` | the SDK's own |
 
@@ -41,7 +41,7 @@ A client may start without a tenant, such as a login that learns the tenant from
 
 Every call takes a context or a cancellation signal: `context.Context`, `AbortSignal`, or a future that can be dropped.
 
-Every path segment is escaped. A name holding `/`, `?`, `#` or `..` reaches the server as one segment. It never becomes another route.
+Every path segment is escaped. A name holding `/`, `?`, `#` or `..` reaches the server as one segment. It never becomes another route. A name that is empty, `.` or `..` is refused before anything is sent: a URL resolves the dots, escaped or not, to another route. The same holds for each segment of the path that `Invocations.HTTP` sends below a function.
 
 ## Tokens
 
@@ -49,13 +49,31 @@ A `TokenSource` gives the bearer token of a call. Each SDK ships two:
 - **Static**: a fixed token.
 - **API key**: a Tikti API key of the tenant, exchanged through `client_credentials` at the token URL. The token URL comes from `GET /v1/auth/provider` (`token_url`), or is passed explicitly. The token is cached and renewed shortly before it expires.
 
+The API-key source also gives its token together with when it expires, for a caller that stores the token or shows how long it lasts, as the CLI does for a profile:
+
+| | Go | TypeScript | Rust |
+|---|---|---|---|
+| the method of the source | `AccessToken(ctx)` of `APIKeySource` | `accessToken(request)` of `ApiKeyTokenSource` | `access_token()` of `ApiKey` |
+| the token | `Token` | `token` | `token` |
+| when it expires | `ExpiresAt` (`time.Time`) | `expiresAt` (`Date`) | `expires_at` (`SystemTime`) |
+
+The expiry is the `expires_in` of the exchange, counted from the exchange on the clock of the machine the SDK runs on, not on Tikti's: a time of the wall clock, to store, to show or to compare with the present. Go and TypeScript take another clock as an option of the source (`Now`, `now`). The method gives the token that the source gives a call, kept and renewed the same way, and callers that need a new token at once share one exchange whichever of the two they call.
+
+What holds for the API-key source in every SDK:
+- its requests carry the key, so they follow no redirect, whatever HTTP client the caller gave;
+- it reads 64 KiB of an answer of the token URL or of `GET /v1/auth/provider` at most, and takes a longer one for an error;
+- while an exchange fails, a token that has not expired is still given, and the next exchange waits, ten seconds at most, instead of following each call;
+- a key that is empty is refused when the source is made.
+
+A source may give an empty token, to send none: the call then carries no `Authorization` header.
+
 A call answered with 401 asks the source for a new token once, then retries the call once. Credentials files and profiles belong to the CLI, not to the SDKs.
 
 `Health.Live`, `Health.Ready`, `Info.Get` and `Auth.Provider` send no token, and do not ask the source for one: they answer while the identity provider is down.
 
 ## Errors
 
-Every answer outside 2xx becomes one typed error. Its fields come from the error envelope `{"error":{code,message,request_id,details}}`:
+Every answer outside 2xx becomes one typed error. Its fields come from the error envelope `{"error":{code,message,request_id,details,violations}}`:
 
 | Field | Go `*client.APIError` | TypeScript `SousApiError` | Rust `Error::Api` |
 |---|---|---|---|
@@ -65,6 +83,7 @@ Every answer outside 2xx becomes one typed error. Its fields come from the error
 | request id | `RequestID` | `requestId` | `request_id` |
 | `Retry-After` | `RetryAfter` (`time.Duration`) | `retryAfter` (ms) | `retry_after` (`Option<Duration>`) |
 | per-field details | `Details` | `details` | `details` |
+| the call sites that break the replay of a workflow, for `CS_WORKFLOW_NON_DETERMINISTIC` | `Violations` | `violations` | `violations` |
 
 An answer that is not an envelope, such as a proxy's HTML, still becomes this error, with code `CS_INTERNAL` and the start of the body as the message. Network failures stay the language's own error, wrapped.
 
@@ -83,11 +102,13 @@ The call options take a key: `client.IdempotencyKey(k)` in Go, `{ idempotencyKey
 
 A call is retried on:
 - a network failure before any answer;
-- 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter.
+- 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter. `Retry-After` is a number of seconds or an HTTP date; one of 0, or of a time that has passed, counts as absent. One that asks for more than the longest wait of the policy, 30 s by default, is not waited for: the call ends at once with that answer as its error, `Retry-After` included, and the caller decides.
 
 Through the gateway, only the gateway's own 429 and 503 count. Any other answer is the function's, whatever its status, and is returned as it is. The same rule decides which answers of the gateway are errors, and which 401 renews the token:
 - an answer with the header `X-CS-Answer-From: function` is the function's, also when its body is in the error envelope;
-- without the header, an answer in the error envelope is the gateway's own error, and any other is the function's. Gateways older than the header send it on no answer.
+- without the header, an answer is the gateway's own error only when its status is 400 or more, its content type is JSON (`application/json`, or a type that ends in `+json`) and its body is the error envelope with a code that starts with `CS_`. Any other is the function's. Gateways older than the header send it on no answer.
+
+An answer of the function is never an error of the call, never renews a token and is never a reason to send the request again. The answer to a `HEAD` has no body to tell the two apart: through the gateway it is the function's, so a `HEAD` is retried after a network failure alone.
 
 It is never retried on 500 or 504: 504 means the function itself ran out of time.
 
@@ -102,9 +123,9 @@ Every list route pages with `?limit=&cursor=` and answers `{items, next_cursor}`
 | every item, page after page | `List(ctx, opts) iter.Seq2[T, error]` | `list(opts): AsyncIterable<T>` | `list(opts) -> impl Stream<Item = Result<T>>` |
 | one page | `ListPage(ctx, opts) (api.List[T], error)` | `listPage(opts): Promise<List<T>>` | `list_page(opts) -> Result<List<T>>` |
 
-`ListPage` returns the answer of its operation. The log of an activation pages by line offsets instead, so its methods differ:
+`List` ends at a page without a `next_cursor`, and at one that names its own cursor as the next, so that a server that repeats itself is not read for ever. `ListPage` returns the answer of its operation. The log of an activation pages by line offsets instead, so its methods differ:
 - `Logs.ListPage` returns the operation's JSON answer, `ActivationLogs`: `chunks`, `next_cursor` and `truncated`;
-- `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. `List` ends at the end of the log, and `Follow` also waits while the activation runs, each read of the log held by the server until there is a line (`wait`), and reads the activation after a page without one. An activation without a record (`CS_NOT_FOUND`) ends `Follow` with that error, unless it read a line or started from a cursor: then it goes on. The error proves neither that the activation does not exist nor that its function ended, and going on does not prove that it runs. `Follow` sets no limit of its own: the caller ends it, with the context in Go, the signal in TypeScript, or by dropping the stream in Rust.
+- `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. A line of that form that is neither an entry nor the trailer is skipped: v1 only grows, and a later server may add lines of another kind. `List` ends at the end of what is stored of the log, the trailer that says `eof` or a page without a line, and `Follow` also waits while the activation runs, each read of the log held by the server until there is a line (`wait`), and reads the activation after a page without one. An activation without a record (`CS_NOT_FOUND`) ends `Follow` with that error, unless it read a line or started from a cursor: then it goes on. The error proves neither that the activation does not exist nor that its function ended, and going on does not prove that it runs. `Follow` sets no limit of its own: the caller ends it, with the context in Go, the signal in TypeScript, or by dropping the stream in Rust.
 
 ## Services and methods
 
@@ -146,6 +167,7 @@ Each SDK has a test that reads `api/openapi/openapi.json` and fails when an oper
 | `Schedules` | `Create` | `createSchedule` |
 | | `List`, `ListPage` | `listSchedules` |
 | | `Get` | `getSchedule` |
+| | `Update` | `updateSchedule` |
 | | `Delete` | `deleteSchedule` |
 | `Workers` | `Create` | `createWorkerBinding` |
 | | `List`, `ListPage` | `listWorkerBindings` |
@@ -174,15 +196,22 @@ The coverage tests list them as exclusions, by name.
 
 ## Deploy
 
-`Functions.Deploy` reads a function directory and publishes it:
+`Functions.Deploy` reads a function directory and publishes it. In TypeScript the directory is read by `deploy` of `@osvaldoandrade/sous/node`, and `functions.deploy` takes the files already read, so that it also runs where there are none to read. The steps are the same:
 1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
-2. It creates the function when it is missing.
-3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
-4. It publishes the draft and points the alias of the options at the new version.
+2. It creates the function when it is missing. A function that exists keeps the runtime it was created with: when that is another than the manifest's, the deploy ends there, before it uploads anything.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory, nor be read through a symbolic link that leads out of it; a link that stays inside is followed.
+4. It publishes the draft.
+5. It points the alias of the options, when they name one, at the new version: the Go SDK names the alias in the publish, and the TypeScript and Rust SDKs call `setAlias` after it.
+
+An import names its file by a clean relative path, which is how the server takes the files of a bundle: `lib/zod.js`, not `./lib/zod.js`, a path with a `..` segment or an absolute one. The server reads an import by its path as the manifest writes it, so a deploy refuses another path before it sends anything, in the same words in the three SDKs: `the import "zod" names "./lib/zod.js", which is not a clean relative path inside the function directory: the server refuses such a file name`. A blank path names no file.
+
+The function is the one the options name. Without a name there, it is the one that `manifest.json` names in its `name`, which the server does not read; and without one there, the one named as the directory, by the base name of its absolute path. An empty name in the options and a blank one in the manifest count as none, and a `name` of the manifest that is not a string is refused. `functions.deploy` of TypeScript is given files and no directory, so it ends at the manifest's name and fails, before it sends anything, when there is none.
+
+The creation and the publish are `POST`s, which the client repeats only with a key (see [Retries](#retries)). Deploy gives each an `Idempotency-Key` of its own, random and made anew by every deploy, so that the client repeats them after a 429, a 503 or a network failure as it repeats the other steps.
 
 The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with the server's defaults filled in.
 - A `timeout_ms`, `memory_mb` or `max_concurrency` left at 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency` of the manifest.
-- A `durability` or a `sampling` policy left out takes the manifest's; the `sampling` of the manifest, in camelCase, becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`. The signature covers the sampling, with every member, when there is a policy.
+- A `durability`, a `logs` setting or a `sampling` policy left out takes the manifest's; the `sampling` of the manifest, in camelCase, becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`. The signature covers the sampling, with every member, when there is a policy.
 - Capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
 ## Signing
@@ -198,6 +227,44 @@ Each SDK ships two helpers for the callback, spelled in each language's case:
 - `Ed25519Signer(kid, key)` returns a signing callback. The key is the 64-byte private key that `SigningKeys.Rotate` returns, or its 32-byte seed.
 
 Each SDK's tests pin the wiki's example: its canonical bytes, its digest, its payload and its header.
+
+## Where the SDKs differ
+
+The three follow this design. They differ in what follows, some of it for the language and some of it for now; a change here is a change to the design.
+
+Retries and errors:
+- Go repeats a call that may be repeated after any attempt that gave it no answer to keep, also one whose body broke off or was longer than it reads; TypeScript and Rust only when no answer came.
+- A wait that would end after the deadline of the caller's context is not started in Go, which returns the error at once; TypeScript and Rust wait until the caller ends the call.
+- A policy of 0 attempts is the default of 3 in Go, 1 attempt in Rust and a `RangeError` in TypeScript.
+- An `Idempotency-Key` given to `SigningKeys.Rotate` is dropped by Go and sent by Rust; in TypeScript the method takes none.
+- A `Retry-After` of more than a day is given as a day by Go, and whole by TypeScript and Rust.
+- A `Retry-After` that is neither digits nor an HTTP date is read as the parser of each SDK reads it: `+3` is three seconds in Go and Rust, and TypeScript takes any date its engine reads.
+- The message of an answer that is not an envelope is the first 256 bytes of its body in Go and the first 512 in TypeScript and Rust.
+- Go (`client.RequestID`) and Rust (`.request_id`) have a call option that sends `X-Request-Id`; TypeScript has none.
+- With an HTTP client the caller gave, a call follows redirects as that client does in Go and Rust; in TypeScript it follows none.
+
+Tokens:
+- The API-key source renews a token a fifth of its lifetime before it expires, a minute at most, in Go; a minute before, a fifth of the lifetime at most, in TypeScript; a minute before, half of the lifetime at most, in Rust.
+- While a token that is still valid is renewed, TypeScript gives callers the valid one; Go and Rust make them wait for the exchange.
+- The lifetime of a token counts from the start of its exchange in TypeScript, and from its answer in Go and Rust.
+- Each request of an exchange ends after 15 s in TypeScript and Rust; in Go the context of the call alone bounds it.
+- Go and TypeScript ask the source for the token before each attempt of a call, Rust once for the call. Rust's source has no clock option.
+- When the renewal after a 401 fails, Go returns the 401 and the error of the source together; TypeScript and Rust the error of the source alone.
+- Only Go names the SDK in the `User-Agent` of the requests of the source.
+- The source takes an HTTP client of the caller in Go and a `fetch` in TypeScript; in Rust it takes the builder of a client, since a `reqwest::Client` that is built cannot be held to no redirects.
+- TypeScript ships `readApiKeyFile` in `@osvaldoandrade/sous/node`, which reads a key from a file; Go and Rust read no file.
+- `WithTenant` with an empty tenant throws in TypeScript; in Go and Rust it gives a client without a tenant.
+
+Lists, logs and waits:
+- After the activation has ended, `Logs.Follow` reads the log again before it ends; how many times, and how far apart, differs in each SDK.
+- Rust always sends a `limit` with a page of a log, 100 lines when the caller names none; Go and TypeScript send one only when the caller does.
+- `Activations.Get` takes a wait in TypeScript and Rust; in Go only `Invocations.Wait` waits, and only Go fits the hold to the deadline of the caller.
+- `Invocations.HTTP` returns a `Response` that streams in TypeScript, which also refuses a body with `GET` or `HEAD`; Go and Rust read the answer whole.
+
+Deploy:
+- A function is missing, and is created, on the code `CS_NOT_FOUND` in Go and on the status 404 in TypeScript and Rust.
+- A symbolic link whose target is an absolute path is refused by Go also when it leads inside the directory; TypeScript and Rust follow it there.
+- A member of the manifest of another type than its own, other than `name`, is an error in Go and Rust; TypeScript reads it as absent.
 
 ## Versions
 

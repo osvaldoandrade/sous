@@ -1232,8 +1232,9 @@ the installation's codeQ credential lacks the scope `codeq:admin`, the
 response is `503 CS_CODEQ_UNAVAILABLE` with a message that names the scope.
 The first tick of a new schedule comes at the first slot of its rule, not at
 creation. A name that is taken returns `409 CS_ALREADY_EXISTS` and leaves the
-schedule that has it as it is: to change a schedule, delete it and create it
-again.
+schedule that has it as it is: the update (section 1.9.5) changes a schedule.
+The record is stored only while the name is free, so of schedules of one name
+created at the same time, one is stored and the others get the `409`.
 
 Response `201`: the persisted `ScheduleRecord` (the request shape plus
 `tenant`, `namespace`, `enabled`, and `created_at_ms`).
@@ -1274,6 +1275,61 @@ Required action: `cs:schedule:read`. Response `200`: the `ScheduleRecord`. A
 schedule that does not exist is `404 CS_NOT_FOUND`, and a name that breaks
 the rule of names `400 CS_VALIDATION_NAME_INVALID`.
 
+#### 1.9.5 Update schedule
+
+```
+PUT /v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}
+```
+
+Required action: `cs:schedule:update`.
+
+Request body (`UpdateScheduleRequest`), the body of a create without the
+name:
+
+```json
+{
+  "cron":           "0 4 * * *",
+  "tz":             "America/Sao_Paulo",
+  "jitter_ms":      5000,
+  "overlap_policy": "queue",
+  "ref":            { "function": "reconcile", "alias": "prod" },
+  "payload":        { "source": "schedule" }
+}
+```
+
+The body replaces the rule of the schedule (`every_seconds` or `cron`, `tz`,
+`jitter_ms` and `kind`), its `overlap_policy`, its `ref` and its `payload`,
+validated as on create (section 1.9.1). It replaces them all: a field left
+out takes its default, as on create, and is not kept from the schedule as it
+was. The name, `created_at_ms` and `enabled` stay. A body with a field the
+request does not have, `name` included, returns `400 CS_VALIDATION_FAILED`.
+
+A schedule that does not exist returns `404 CS_NOT_FOUND`: a `PUT` never
+creates one. The handler gives codeQ the new rule first, and a rule codeQ
+refuses returns `400 CS_VALIDATION_FAILED` with codeQ's reason and changes
+nothing. Then it stores the record, on the condition that the schedule is
+still the one it read:
+
+- A schedule that a `DELETE` removed meanwhile stays deleted. The `PUT`
+  returns `404 CS_NOT_FOUND`, and the rule it gave codeQ is removed again.
+- A schedule that another `PUT` changed meanwhile is read again, and the
+  update is made on it. Of two `PUT`s at once the last one stored wins, on
+  record and on codeQ.
+- When the storage fails while the record is written, the `PUT` fails and
+  leaves the rule it gave codeQ: the record may have been stored all the
+  same. If it was not, the reconciliation puts the rule of the record back
+  within a minute.
+
+The ticks come by the new rule, the first at its next slot after the change:
+the slot the old rule was waiting for is dropped. A `PUT` that leaves the
+rule as it is, changing only the function, the payload, the jitter or the
+overlap policy, does not move the next tick. A tick names the schedule and
+nothing else, so one that is already on the queue runs the function and the
+payload the schedule has when the tick is handled.
+
+Response `200`: the `ScheduleRecord` as it is now. The change is audited as
+`schedule.update`.
+
 ### 1.10 Cadence worker bindings
 
 A `WorkerBinding` registers a Cadence domain/tasklist pair with the
@@ -1293,7 +1349,7 @@ POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers
 
 Required action: `cs:cadence:worker:create`. A name that is taken returns
 `409 CS_ALREADY_EXISTS` and changes nothing; `PUT` (1.10.4) changes a
-binding.
+binding. Of bindings of one name created at the same time, one is stored.
 
 Request body (`CreateWorkerBindingRequest`):
 
@@ -1379,7 +1435,8 @@ The body is a `CreateWorkerBindingRequest`, validated as for a create; the
 name of the path is the binding's, and a name in the body is ignored. The
 settings of the body replace those of the binding: send `"enabled": false`
 to pause it. Response `200`: the updated `WorkerBinding`. A binding that does
-not exist returns `404 CS_NOT_FOUND`.
+not exist returns `404 CS_NOT_FOUND`, and so does one that a `DELETE` removes
+while it is updated: the binding stays deleted.
 
 #### 1.10.5 Delete worker binding
 
@@ -1499,7 +1556,9 @@ Validation:
 
 A name that a subscription of the namespace already has is
 `409 CS_ALREADY_EXISTS`, and nothing changes: the update (section 1.11.4)
-changes a subscription and keeps its state and time of creation.
+changes a subscription and keeps its state and time of creation. Of
+subscriptions of one name created at the same time, one is stored, and the
+topic each of the others asked for stays free.
 
 Response `201`: the subscription.
 
@@ -1563,6 +1622,13 @@ claimed as on create: one that another enabled subscription consumes returns
 `409 CS_ALREADY_EXISTS` and changes nothing, and the topic the
 subscription leaves is free for others at once.
 
+The record is written on the condition that the subscription is still the
+one the update read. A subscription that a `DELETE` removed meanwhile stays
+deleted: the update returns `404 CS_NOT_FOUND` and holds no topic. One that
+another change crossed is read again, and the update is made on it. Only
+when several changes of one subscription cross at the same time may a topic
+that they claimed stay taken, for a minute at most.
+
 The invoker restarts the consumer with the new settings at its next
 refresh. The consumer that stops answers the message in hand first, so a
 message sent just before the update may still reach the old function.
@@ -1589,7 +1655,9 @@ it was disabled, another subscription may take the topic. `:enable` claims
 the topic again, and returns `409 CS_ALREADY_EXISTS` and leaves the
 subscription disabled when another one holds it. A subscription that is
 already in the state asked for is answered as it is, with nothing written or
-audited. A subscription that does not exist returns `404 CS_NOT_FOUND`.
+audited. A subscription that does not exist returns `404 CS_NOT_FOUND`, and
+so does one that a `DELETE` removes while it is enabled or disabled: it stays
+deleted.
 
 Response `200`: the subscription as it is now.
 

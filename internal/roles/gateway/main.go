@@ -8,6 +8,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -42,6 +43,8 @@ type server struct {
 	logger  *observability.Logger
 	// reading is how the gateway reads what an invocation names.
 	reading invocation.Reading
+	// now is the clock the request rates are counted on: time.Now when nil.
+	now func() time.Time
 }
 
 // Run serves the HTTP gateway role until ctx ends.
@@ -56,6 +59,16 @@ func Run(ctx context.Context, deps roles.Deps) error {
 // calls is the invocation use case of the gateway.
 func (s *server) calls() *invocation.Calls {
 	return invocation.NewCalls(s.store, s.invoker, s.broker, uuid.NewString, invocation.WithReading(s.reading))
+}
+
+// rates is the limiter of the request rates the installation sets, counted
+// on the clock of the server.
+func (s *server) rates() *ratelimit.Invocations {
+	var opts []ratelimit.Option
+	if s.now != nil {
+		opts = append(opts, ratelimit.WithClock(s.now))
+	}
+	return ratelimit.ForInvocations(limits.FromConfig(&s.cfg), opts...)
 }
 
 // httpServer is the gateway's listener, with the configured timeouts.
@@ -87,7 +100,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Group(func(pr chi.Router) {
 		pr.Use(authz.AuthnMiddleware(authnProvider))
 		pr.Use(ownTenantMiddleware)
-		pr.Use(rateLimitMiddleware(ratelimit.ForInvocations(limits.FromConfig(&s.cfg))))
+		pr.Use(rateLimitMiddleware(s.rates()))
 		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}", s.invokeHTTP)
 		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}/*", s.invokeHTTP)
 	})

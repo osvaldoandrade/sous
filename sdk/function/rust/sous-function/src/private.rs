@@ -178,6 +178,30 @@ mod tests {
     }
 
     #[test]
+    fn the_cancellation_a_handler_lets_through_goes_to_cs_fail_last() {
+        let logs = crate::testing::install();
+        logs.state().activity = true;
+        logs.state().cancel_requested = true;
+        let out = dispatch(&request(Value::Null), |_: Value, _| {
+            crate::cadence::heartbeat_json(&json!({"done": 1}))?;
+            Ok::<_, CsError>(Response::text("not canceled"))
+        });
+        let Outcome::Fail(canceled) = out else {
+            panic!("the handler went on after the cancellation");
+        };
+        assert_eq!(canceled.code(), code::CS_CADENCE_CANCELED);
+        let panic =
+            std::panic::catch_unwind(|| end(&canceled)).expect_err("cs_fail_last does not return");
+        assert_eq!(
+            panic.downcast_ref::<String>().map(String::as_str),
+            Some(
+                r#"cs_fail_last: {"code":"CS_CADENCE_CANCELED","message":"the workflow requested the cancellation of this activity","retryable":false}"#
+            )
+        );
+        assert!(logs.lines().is_empty(), "the log has {:?}", logs.lines());
+    }
+
+    #[test]
     fn an_error_of_the_platform_that_is_not_the_last_failure_traps_after_the_log() {
         let logs = crate::testing::install();
         let older = crate::kv::get("forbidden:key").expect_err("the key is refused");

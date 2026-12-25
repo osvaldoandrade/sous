@@ -30,6 +30,7 @@ Each has its own `main.go` under `cmd/`.
 - **`cmd/cs-cli`** is the CLI (`cs`).
   It owns the developer-facing surface: `cs auth login`, `cs fn init`, `cs publish`, `cs invoke`, `cs logs`, `cs schedule create`, `cs doctor`, and the typed error model documented in [Error Codes](Reference-Error-Codes).
   The CLI is the same binary distributed via the npm wrapper.
+  `main.go` builds the CLI of `internal/cli` from what the operating system gives the process, and wires the runtimes of `cs fn test`. `stack.go` gives `cs fn test --stack` the services of an installation: it loads the configuration of a server and builds the CefasDB, codeQ and secrets adapters that file names, as `cmd/cs-server/plugins.go` does for the server.
 
 `make build` builds both, as `bin/cs-server` and `bin/cs`, and so does the build step in `.github/workflows/ci.yml`.
 
@@ -93,6 +94,9 @@ Tests live next to the package they test — for example, `internal/roles/contro
   It executes wasm bundles through wazero.
   The adapter validates the imported ABI against a stable allowlist (WASI is not registered) and threads the same KV and CodeQ providers that cs-js uses, so key-value and codeQ capabilities behave as in cs-js; it has no host calls for secrets or Cadence.
 
+- **`internal/hostservices`** serves the `cs.kv` and `cs.codeq` calls of functions from the storage and the queue of the platform: the adapters between `persistence.Provider` and `messaging.Provider` and the ports of the runtimes, which hold a function to the keys and the topics of its tenant and refuse the platform's own topics. It also turns the egress policy a tenant stored into what the runtimes hold `cs.http` to.
+  The invoker wires its runtimes with them, and so does `cs fn test --stack`, which runs a function on a developer's machine against a real installation: the package exists so that both do it with the same code, and the CLI does not link the invoker role for it (`internal/archtest` refuses a role among what `cmd/cs-cli` links).
+
 - **`internal/worker`** runs functions in processes of their own.
   The invoker's `Executor` uses its `Pool` when `cs_invoker_pool.isolation.mode` is `process`: it keeps spare processes ready, keeps processes that ran a function for the next invocation of the same version, and serves the `cs.kv` and `cs.codeq` calls of the function as the tenant of the invocation.
   `child_unix.go` is the side that runs in the function process, `runtimes_unix.go` the runtimes it builds once, for its first invocation, with the Assembler the program passed to `RunIfChild`, `guard_unix.go` its memory guard, and `limits_unix.go` its limit of processor time; the two sides talk in frames over two pipes (`protocol.go`).
@@ -135,6 +139,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
   The secrets resolver is invoked from the invoker before the runtime starts.
 
 - **`cmd/cs-server/plugins.go`** builds the adapter that each `plugins.*.driver` setting names; no package registers itself, and `internal/archtest` holds every import of a concrete adapter to the commands.
+  **`cmd/cs-cli/stack.go`** builds the storage, the queue and the secrets driver the same way, for `cs fn test --stack`.
   **`cmd/cs-server/runtimes.go`** does the same for the runtimes: it wires the cs-wasm and cs-python adapters for the invoker role and for the function processes.
 
 ### Cross-cutting concerns

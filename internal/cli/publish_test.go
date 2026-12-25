@@ -134,6 +134,36 @@ func TestDeploy(t *testing.T) {
 	}
 }
 
+// cs fn deploy names the function as its manifest does, before the name of
+// the directory, and as --name does before both.
+func TestDeployNamesTheFunctionAsItsManifestDoes(t *testing.T) {
+	fake := newFakeAPI(t)
+	h := newHarness(t)
+	h.login(fake)
+	// A copy of the function greeter, in a directory of another name.
+	dir := filepath.Join(t.TempDir(), "copy")
+	writeFile(t, filepath.Join(dir, "manifest.json"), strings.Replace(helloManifest, `{"schema"`, `{"name":"greeter","schema"`, 1))
+	writeFile(t, filepath.Join(dir, "function.js"), `export default async function() { return {statusCode: 200} }`)
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"fn", "deploy", dir}, "greeter"},
+		{[]string{"fn", "deploy", dir, "--name", "other"}, "other"},
+	} {
+		fake.on("GET", nsPath+"/functions/"+tt.want, 200, `{"function":{"name":"`+tt.want+`","runtime":"cs-js"}}`)
+		fake.on("PUT", nsPath+"/functions/"+tt.want+"/draft", 200, `{"draft_id":"d1","sha256":"`+sha+`"}`)
+		fake.on("POST", nsPath+"/functions/"+tt.want+"/versions", 201, `{"version":3}`)
+		var got deployed
+		if err := json.Unmarshal([]byte(h.ok(append(tt.args, "-o", "json")...)), &got); err != nil || got.Function != tt.want || got.Version != 3 {
+			t.Fatalf("cs %s printed %+v (%v), want the function %s", strings.Join(tt.args, " "), got, err, tt.want)
+		}
+	}
+	if sent := len(fake.requests("GET", nsPath+"/functions/copy")); sent != 0 {
+		t.Fatalf("cs fn deploy asked for the function of the name of the directory %d times", sent)
+	}
+}
+
 // A publish makes a version of a function that is there.
 func TestPublishOfAFunctionThatIsNotThere(t *testing.T) {
 	fake := newFakeAPI(t)

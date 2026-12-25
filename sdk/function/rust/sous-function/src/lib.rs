@@ -35,6 +35,7 @@
 //! | [`http`] | `cs_http_fetch2` |
 //! | [`env`](mod@env) | `cs_env_get`, `cs_env_list` |
 //! | [`invoke`] | `cs_invoke` |
+//! | [`cadence`] | `cs_cadence_heartbeat` |
 //! | [`fail`], [`last_error`] | `cs_fail`, `cs_last_error` |
 //!
 //! # Failures
@@ -42,10 +43,12 @@
 //! A handler that returns a [`CsError`] with a code of its own fails the
 //! invocation with that code and its word on retrying, as `cs_fail` does.
 //! A handler that returns the error of a host call, as `?` does, ends the
-//! invocation as an error it did not handle: the error goes to the log as
-//! `[error] CODE: message`, and the invocation fails as an Exception. The
-//! ABI has no import that fails with a code of the platform. A panic goes to
-//! the log too, and ends the invocation the same way.
+//! invocation as an error it did not handle, as `cs_fail_last` does: an
+//! Exception, or the type the error sets, such as ActivityCanceled for the
+//! cancellation a heartbeat of [`cadence`] reports. [`CsError`] says which
+//! errors of the platform go to the log as `[error] CODE: message` instead,
+//! before the module traps. A panic goes to the log too, and ends the
+//! invocation as an Exception.
 //!
 //! # On a workstation
 //!
@@ -74,7 +77,7 @@ pub use context::{
     Trigger,
 };
 pub use error::{CsError, INVALID_EVENT, code, fail, last_error};
-pub use host::{Invoked, codeq, env, invoke, log};
+pub use host::{Invoked, cadence, codeq, env, invoke, log};
 pub use response::{HttpResponse, Response};
 pub use sous_function_macros::handler;
 

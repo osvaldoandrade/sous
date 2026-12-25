@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
@@ -16,6 +18,9 @@ const (
 	// when it did.
 	attrBinding = "binding"
 	attrSince   = "since"
+	// attrClaim tells the claims of one subscription apart: every write of
+	// a claim gives it another value.
+	attrClaim = "claim"
 
 	// topicClaimGrace is how long a new claim of a topic holds whether or not
 	// its subscription is stored yet: the time between the claim and that
@@ -25,7 +30,8 @@ const (
 )
 
 // PutSubscriptionBinding claims the topic of the binding for it, stores the
-// binding, and then frees the topic the binding consumed before, if it moved.
+// binding whatever is stored under its name, and then frees the topic the
+// binding consumed before, if it moved.
 // codeQ gives each message of a topic to one consumer, so a topic of a tenant
 // has one subscription at most: while another holds the topic, the put fails
 // with persistence.ErrExists. The claim is one conditional write, so of
@@ -35,7 +41,7 @@ func (s *Store) PutSubscriptionBinding(ctx context.Context, rec domain.Subscript
 	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
 		return err
 	}
-	if err := s.claimTopic(ctx, rec); err != nil {
+	if _, err := s.claimTopic(ctx, rec); err != nil {
 		return err
 	}
 	if err := s.putJSON(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), rec, 0); err != nil {
@@ -47,47 +53,141 @@ func (s *Store) PutSubscriptionBinding(ctx context.Context, rec domain.Subscript
 	return nil
 }
 
+// CreateSubscriptionBinding claims the topic of the binding for it and stores
+// the binding as a new record. A name that is taken is persistence.ErrExists,
+// and so is a topic that another subscription holds: of bindings of one name
+// created at once, one is stored.
+func (s *Store) CreateSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
+	created, err := s.writeBinding(ctx, rec, s.db.absent())
+	if err != nil || created {
+		return err
+	}
+	return persistence.Exists("subscription binding already exists")
+}
+
+// ReplaceSubscriptionBinding claims the topic of next for the binding, stores
+// next in place of read, the binding as GetSubscriptionBinding returned it,
+// and then frees the topic of read, if the binding moved. A binding that is
+// no longer the one that was read, because it was deleted or written since,
+// is persistence.ErrNotFound and stays as it is: a delete is never undone.
+func (s *Store) ReplaceSubscriptionBinding(ctx context.Context, read, next domain.Subscription) error {
+	const what = "subscription binding"
+	stored, err := readAs(ctx, s, what, subscriptions.row(read.Tenant, read.Namespace, read.Name), read)
+	if err != nil {
+		return err
+	}
+	replaced, err := s.writeBinding(ctx, next, unchanged(stored))
+	switch {
+	case err != nil:
+		return err
+	case !replaced:
+		return persistence.NotFound(what)
+	case read.Topic != next.Topic:
+		return s.releaseTopic(ctx, read.Tenant, read.Topic, topicHolder(read))
+	}
+	return nil
+}
+
+// writeBinding claims the topic of rec for it and stores rec where cond holds
+// of the row stored under its name, and reports whether it stored it. When
+// cond does not hold, the topic was claimed for a write that did not happen,
+// and the claim is given up (giveUp). A write that fails leaves the claim, as
+// the write may have happened; a claim without its binding stops holding by
+// itself (topicHeld).
+func (s *Store) writeBinding(ctx context.Context, rec domain.Subscription, cond condition) (bool, error) {
+	claim, err := s.claimTopic(ctx, rec)
+	if err != nil {
+		return false, err
+	}
+	written, err := s.putJSONIf(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), rec, cond)
+	if err != nil || written {
+		return written, err
+	}
+	return false, s.giveUp(ctx, claim)
+}
+
 // topicHolder names a subscription in the claim of its topic. Names never
 // contain a slash.
 func topicHolder(rec domain.Subscription) string { return rec.Namespace + "/" + rec.Name }
 
-// claimTopic makes rec the holder of its topic. A claim of another
-// subscription that no longer holds is taken over.
-func (s *Store) claimTopic(ctx context.Context, rec domain.Subscription) error {
-	key := subscriptionTopics.row(rec.Tenant, rec.Topic)
-	mine := map[string]string{attrBinding: topicHolder(rec)}
+// topicClaim is a claim of a topic as one write made it.
+type topicClaim struct {
+	key    rowKey
+	holder string
+	// id is the value of attrClaim that the write gave the claim.
+	id string
+	// made says that the write made the subscription the holder of a topic
+	// that was free, or held by a claim that no longer held. It is false
+	// when the subscription held the topic already and the write renewed
+	// its claim.
+	made bool
+}
+
+// claimTopic makes rec the holder of its topic and returns the claim it
+// wrote. A claim of another subscription that no longer holds is taken over,
+// and a claim of rec that is there is renewed.
+func (s *Store) claimTopic(ctx context.Context, rec domain.Subscription) (topicClaim, error) {
+	c := topicClaim{key: subscriptionTopics.row(rec.Tenant, rec.Topic), holder: topicHolder(rec), id: uuid.NewString()}
 	for {
-		claim := row{key: key, attrs: map[string]string{attrBinding: mine[attrBinding], attrSince: millis(s.db.now())}}
-		claimed, err := s.db.put(ctx, claim, s.db.absentOr("binding = :binding", mine))
-		if err != nil || claimed {
-			return writeFailure("subscription topic", err)
+		claim := row{key: c.key, attrs: map[string]string{attrBinding: c.holder, attrSince: millis(s.db.now()), attrClaim: c.id}}
+		claimed, err := s.db.put(ctx, claim, s.db.absent())
+		switch {
+		case err != nil:
+			return topicClaim{}, writeFailure("subscription topic", err)
+		case claimed:
+			c.made = true
+			return c, nil
 		}
-		stored, found, err := s.db.get(ctx, key)
+		stored, found, err := s.db.get(ctx, c.key)
 		if err != nil {
-			return readFailure("subscription topic", err)
+			return topicClaim{}, readFailure("subscription topic", err)
 		}
 		if !found {
 			continue // freed in between
 		}
-		held, err := s.topicHeld(ctx, rec.Tenant, rec.Topic, stored)
-		if err != nil {
-			return err
-		}
-		if held {
-			return persistence.Exists(fmt.Sprintf("topic %s is already consumed by subscription %s", rec.Topic, stored.attrs[attrBinding]))
+		own := stored.attrs[attrBinding] == c.holder
+		if !own {
+			held, err := s.topicHeld(ctx, rec.Tenant, rec.Topic, stored)
+			if err != nil {
+				return topicClaim{}, err
+			}
+			if held {
+				return topicClaim{}, persistence.Exists(fmt.Sprintf("topic %s is already consumed by subscription %s", rec.Topic, stored.attrs[attrBinding]))
+			}
 		}
 		taken, err := s.db.put(ctx, claim, unchanged(stored))
-		if err != nil || taken {
-			return writeFailure("subscription topic", err)
+		switch {
+		case err != nil:
+			return topicClaim{}, writeFailure("subscription topic", err)
+		case taken:
+			c.made = !own
+			return c, nil
 		}
 		// The claim changed since it was read: look at it again.
 	}
 }
 
+// giveUp frees the topic of a claim that a write made for a record it then
+// did not store. It leaves a claim the write only renewed, which the
+// subscription had before, and a claim that another write of the
+// subscription wrote since: what is stored relies on those, or a write that
+// is still to store. Only a conditional write can tell that the claim is
+// still the one this write made.
+func (s *Store) giveUp(ctx context.Context, c topicClaim) error {
+	if !c.made {
+		return nil
+	}
+	freed := row{key: c.key, attrs: map[string]string{attrBinding: c.holder, attrClaim: c.id}, expires: s.db.now()}
+	_, err := s.db.put(ctx, freed, condition{expression: attrClaim + " = :claim", values: map[string]string{"claim": c.id}})
+	return writeFailure("subscription topic", err)
+}
+
 // topicHeld reports whether a claim of a topic still holds: it is recent, so
 // its subscription may not be stored yet, or its subscription consumes the
-// topic. A claim outlives its subscription only when a process stopped
-// between the two writes that remove or move one.
+// topic. A claim is left without its subscription when a write of the
+// subscription failed, when a write that was refused had only renewed it, or
+// when a process stopped between the two writes that remove or move a
+// subscription.
 func (s *Store) topicHeld(ctx context.Context, tenant, topic string, claim row) (bool, error) {
 	if claim.attrs[attrSince] > millis(s.db.now().Add(-topicClaimGrace)) {
 		return true, nil

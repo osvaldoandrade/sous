@@ -1,7 +1,8 @@
 //! A host for the tests of the crate, which answers the calls as cs-wasm
 //! does: through the stand-ins of the imports, with statuses, buffers from
 //! cs_alloc and the last failure. Keys under `ok:` are allowed; requests go
-//! to api.example.com; functions under billing/ may be called.
+//! to api.example.com; functions under billing/ may be called; and the
+//! invocation is a Cadence activity once a test says so.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -10,7 +11,9 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use crate::abi::host::{Failure, Host, install as install_host};
-use crate::abi::{CS_ERR_CAP_DENIED, CS_ERR_HOST_FAILURE, CS_ERR_INVALID_ARG, CS_KV_IF_ABSENT};
+use crate::abi::{
+    CS_ERR_CANCELED, CS_ERR_CAP_DENIED, CS_ERR_HOST_FAILURE, CS_ERR_INVALID_ARG, CS_KV_IF_ABSENT,
+};
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -19,6 +22,12 @@ pub(crate) struct State {
     pub(crate) published: Vec<(String, Vec<u8>)>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) requests: Vec<Value>,
+    /// Whether the invocation is a Cadence activity, whose heartbeats are
+    /// recorded, and whether its workflow asked to cancel it.
+    pub(crate) activity: bool,
+    pub(crate) cancel_requested: bool,
+    /// The details of the heartbeats recorded.
+    pub(crate) heartbeats: Vec<Vec<u8>>,
 }
 
 /// What the host of a test saw.
@@ -199,6 +208,36 @@ impl Host for Fake {
             _ => Err(failure(CS_ERR_CAP_DENIED, "CS_RUNTIME_CAPABILITY_DENIED", "invoke not allowed", false)),
         }
     }
+
+    fn cadence_heartbeat(&mut self, details: &[u8]) -> Result<(), Failure> {
+        let mut state = self.0.state();
+        if !details.is_empty() && json_of(details).is_none() {
+            return Err(failure(
+                CS_ERR_INVALID_ARG,
+                "CS_VALIDATION_FAILED",
+                "the details of the heartbeat are not JSON",
+                false,
+            ));
+        }
+        if !state.activity {
+            return Err(failure(
+                CS_ERR_CAP_DENIED,
+                "CS_RUNTIME_CAPABILITY_DENIED",
+                "cadence heartbeat only for cadence trigger",
+                false,
+            ));
+        }
+        state.heartbeats.push(details.to_vec());
+        if state.cancel_requested {
+            return Err(failure(
+                CS_ERR_CANCELED,
+                "CS_CADENCE_CANCELED",
+                "the workflow requested the cancellation of this activity",
+                false,
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -207,7 +246,7 @@ mod tests {
 
     use super::install;
     use crate::code;
-    use crate::{codeq, env, http, invoke, kv, last_error, log};
+    use crate::{cadence, codeq, env, http, invoke, kv, last_error, log};
 
     #[test]
     fn kv_stores_reads_and_removes() {
@@ -347,5 +386,78 @@ mod tests {
             invoke("other", &1, None).expect_err("refused").code(),
             code::CS_RUNTIME_CAPABILITY_DENIED
         );
+    }
+
+    #[test]
+    fn an_activity_records_heartbeats() {
+        let seen = install();
+        seen.state().activity = true;
+        cadence::heartbeat(b"").expect("a heartbeat without details");
+        cadence::heartbeat(br#""half way""#).expect("a heartbeat");
+        cadence::heartbeat_json(&json!({"done": 40, "total": 100})).expect("a heartbeat");
+        assert_eq!(
+            seen.state().heartbeats,
+            [
+                &b""[..],
+                &br#""half way""#[..],
+                &br#"{"done":40,"total":100}"#[..]
+            ]
+        );
+        let error = cadence::heartbeat(b"half way").expect_err("not JSON");
+        assert_eq!(
+            (error.code(), error.retryable()),
+            (code::CS_VALIDATION_FAILED, Some(false))
+        );
+        assert_eq!(seen.state().heartbeats.len(), 3);
+    }
+
+    #[test]
+    fn a_heartbeat_outside_an_activity_is_refused() {
+        let seen = install();
+        let error = cadence::heartbeat_json(&json!({"done": 1})).expect_err("refused");
+        assert_eq!(
+            (error.code(), error.retryable()),
+            (code::CS_RUNTIME_CAPABILITY_DENIED, Some(false))
+        );
+        assert!(seen.state().heartbeats.is_empty());
+    }
+
+    #[test]
+    fn a_heartbeat_tells_of_the_cancellation() {
+        let seen = install();
+        seen.state().activity = true;
+        cadence::heartbeat_json(&json!({"done": 1})).expect("a heartbeat");
+        seen.state().cancel_requested = true;
+        // Every heartbeat from then on says so.
+        for _ in 0..2 {
+            let error = cadence::heartbeat_json(&json!({"done": 2})).expect_err("canceled");
+            assert_eq!(
+                (error.code(), error.retryable()),
+                (code::CS_CADENCE_CANCELED, Some(false))
+            );
+            assert_eq!(last_error(), Some(error));
+        }
+        assert_eq!(seen.state().heartbeats.len(), 3);
+    }
+
+    #[test]
+    fn a_status_says_what_failed_where_the_host_says_no_more() {
+        install();
+        for (status, want) in [
+            (crate::abi::CS_ERR_INVALID_ARG, code::CS_VALIDATION_FAILED),
+            (
+                crate::abi::CS_ERR_CAP_DENIED,
+                code::CS_RUNTIME_CAPABILITY_DENIED,
+            ),
+            (crate::abi::CS_ERR_HOST_FAILURE, code::CS_INTERNAL),
+            (crate::abi::CS_ERR_CANCELED, code::CS_CADENCE_CANCELED),
+            (-99, code::CS_INTERNAL),
+        ] {
+            assert_eq!(
+                crate::error::from_status(status).code(),
+                want,
+                "status {status}"
+            );
+        }
     }
 }

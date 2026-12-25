@@ -71,6 +71,9 @@ pub(crate) trait Host {
     fn invoke(&mut self, _request: &[u8]) -> Result<Vec<u8>, Failure> {
         Err(unavailable())
     }
+    fn cadence_heartbeat(&mut self, _details: &[u8]) -> Result<(), Failure> {
+        Err(unavailable())
+    }
 }
 
 /// The failure of a call where no host runs the module.
@@ -261,6 +264,12 @@ pub(crate) unsafe fn cs_invoke(request: *const u8, request_len: u32, out: *mut C
             with_host(|h| h.invoke(bytes(request, request_len))).map(Some),
         )
     }
+}
+
+pub(crate) unsafe fn cs_cadence_heartbeat(details: *const u8, details_len: u32) -> i32 {
+    // SAFETY: as the import.
+    let answer = with_host(|h| unsafe { h.cadence_heartbeat(bytes(details, details_len)) });
+    status(answer, |()| CS_OK)
 }
 
 pub(crate) unsafe fn cs_last_error(out: *mut CsBuf) -> i32 {

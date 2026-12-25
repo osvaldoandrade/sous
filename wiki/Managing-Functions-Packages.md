@@ -72,7 +72,10 @@ not equal its declared path.
 The `cs` CLI uploads the two mandatory files and the files that the
 manifest's imports name by path: `cs publish` and `cs fn deploy` read
 `manifest.json`, the runtime's entry file and those files from the
-directory, none of them outside it, and nothing else. A bundle with
+directory, none of them outside it, and nothing else. An import names
+its file by the path the bundle holds it under, such as `lib/zod.js`:
+the CLI and the SDKs refuse `./lib/zod.js`, a path with a `..` segment
+and an absolute path before they send anything. A bundle with
 other files (vendored modules no import names) is uploaded with the
 REST API's draft endpoint, whose `files` map takes any number of files;
 see [REST API](Developers-REST-API).
@@ -208,8 +211,10 @@ Cold loads stay bounded. Reading, verifying and unpacking a bundle
 takes time in proportion to its size, and the cap limits that time.
 
 Function start stays bounded. Every runtime reads the whole bundle
-before the function runs (cs-python also writes it to disk first); a
-small cap keeps that cost, and the memory it takes, predictable.
+before the function first runs in a process, and keeps what it read for
+the runs that follow (cs-python also writes it to disk for every
+interpreter it starts); a small cap keeps that cost, and the memory it
+takes, predictable.
 
 When an upload exceeds the cap, the control plane answers
 `413 CS_BUNDLE_TOO_LARGE` ("bundle too large"). A publish whose bundle

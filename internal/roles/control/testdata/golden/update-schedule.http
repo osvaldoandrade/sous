@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"tenant":"t_abc123","namespace":"ns1","name":"nightly","every_seconds":30,"overlap_policy":"queue","ref":{"function":"fn2","version":4},"payload":{"n":2},"enabled":true,"created_at_ms":1700000000400,"kind":"interval","jitter_ms":250}

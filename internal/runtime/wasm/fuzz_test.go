@@ -23,8 +23,23 @@ import (
 func fuzzedImports() []string {
 	return []string{
 		exportKVGet2, exportHTTPFetch2, exportEnvGet, exportEnvList, exportLastError,
-		exportKVIncr, exportKVSetIf, exportFail, exportInvoke,
+		exportKVIncr, exportKVSetIf, exportFail, exportInvoke, exportCadenceHeartbeat,
 	}
+}
+
+// fuzzCadence is a Cadence frontend whose answer follows the details of the
+// heartbeat: it asks to cancel the activity for "cancel", fails for "fail",
+// and takes any other.
+type fuzzCadence struct{}
+
+func (fuzzCadence) RecordActivityTaskHeartbeat(_ context.Context, _, details []byte) (bool, error) {
+	switch string(details) {
+	case `"cancel"`:
+		return true, nil
+	case `"fail"`:
+		return false, errors.New("the frontend is down")
+	}
+	return false, nil
 }
 
 // refusingTransport fails every request without reaching the network.
@@ -53,6 +68,12 @@ func FuzzTheImportsTakeWhatAModulePasses(f *testing.F) {
 	f.Add(uint8(0), key, uint32(65534), uint32(5), uint32(65532), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
 	f.Add(uint8(6), key, uint32(0), uint32(5), uint32(70000), uint32(4000000000), uint32(1), uint32(65535), uint32(9), uint32(0), int64(0))
 	f.Add(uint8(8), []byte(`{"ref":"charge@prod","event":{"n":1}}`), uint32(0), uint32(37), uint32(64), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(uint8(9), []byte(`{"step":1}`), uint32(0), uint32(10), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(activityPick+9, []byte(`{"step":1}`), uint32(0), uint32(10), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(activityPick+9, []byte(`"cancel"`), uint32(0), uint32(8), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(activityPick+9, []byte(`"fail"`), uint32(0), uint32(6), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(activityPick+9, []byte(`half way`), uint32(0), uint32(8), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(activityPick+9, []byte{}, uint32(65534), uint32(5), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
 
 	ctx := context.Background()
 	runtime := wazero.NewRuntime(ctx)
@@ -73,10 +94,10 @@ func FuzzTheImportsTakeWhatAModulePasses(f *testing.F) {
 		before, _ := mem.Read(0, mem.Size())
 		before = bytes.Clone(before)
 
-		bridge := fuzzBridge(ctx)
+		bridge := fuzzBridge(ctx, pick >= activityPick)
 		bridge.SetAlloc(mod.ExportedFunction("cs_alloc"))
 		names := fuzzedImports()
-		name := names[int(pick)%len(names)]
+		name := names[int(pick%activityPick)%len(names)]
 		stack := []uint64{uint64(a), uint64(b), uint64(c), uint64(d), uint64(e), uint64(g), uint64(h), uint64(i)}
 		if name == exportKVIncr {
 			stack[2], stack[3], stack[4] = api.EncodeI64(by), uint64(c), uint64(d)
@@ -105,9 +126,16 @@ func FuzzTheImportsTakeWhatAModulePasses(f *testing.F) {
 	})
 }
 
+// activityPick is the pick from which the invocation of the fuzz target is a
+// Cadence activity, whose heartbeats reach Cadence; below it, it is a call of
+// the API, whose heartbeats are refused. The import is picked the same way
+// in both halves.
+const activityPick uint8 = 128
+
 // fuzzBridge is the bridge of an invocation that may read and write keys
-// under ctr:, has two secrets, and whose requests never leave the process.
-func fuzzBridge(ctx context.Context) *hostBridge {
+// under ctr:, has two secrets, and whose requests never leave the process;
+// a Cadence activity when asActivity says so.
+func fuzzBridge(ctx context.Context, asActivity bool) *hostBridge {
 	kv := rt.NewMemoryKV()
 	_ = kv.Set(ctx, "t_abc123", "ctr:a", "1", 0)
 	ctx = rt.WithEnv(ctx, map[string]string{"TOKEN": "s3cr3t", "EMPTY": ""})
@@ -115,8 +143,12 @@ func fuzzBridge(ctx context.Context) *hostBridge {
 	caps.HTTP.AllowHosts = []string{"example.com"}
 	caps.Invoke = &domain.ManifestInvokeCaps{Functions: []string{"charge"}}
 	invoker := &callsInvoker{result: domain.InvocationResult{ActivationID: "act-callee", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}}}
-	services := rt.Services{KV: kv, CodeQ: rt.NopCodeQ{}, HTTP: &http.Client{Transport: refusingTransport{}}, Invoker: invoker, MaxLogBytes: rt.DefaultMaxLogBytes}
-	return &hostBridge{host: rt.NewHost(ctx, services, caps, invocation(0))}
+	services := rt.Services{KV: kv, CodeQ: rt.NopCodeQ{}, Cadence: fuzzCadence{}, HTTP: &http.Client{Transport: refusingTransport{}}, Invoker: invoker, MaxLogBytes: rt.DefaultMaxLogBytes}
+	request := invocation(0)
+	if asActivity {
+		request = activity(0)
+	}
+	return &hostBridge{host: rt.NewHost(ctx, services, caps, request)}
 }
 
 // callImport calls the host function of the import name as the module would,
@@ -126,7 +158,7 @@ func callImport(ctx context.Context, b *hostBridge, name string, mod api.Module,
 	fn := map[string]func(context.Context, api.Module, []uint64){
 		exportKVGet2: b.kvGet2, exportHTTPFetch2: b.httpFetch2, exportEnvGet: b.envGet, exportEnvList: b.envList,
 		exportLastError: b.lastError, exportKVIncr: b.kvIncr, exportKVSetIf: b.kvSetIf, exportFail: b.fail,
-		exportInvoke: b.invoke,
+		exportInvoke: b.invoke, exportCadenceHeartbeat: b.cadenceHeartbeat,
 	}[name]
 	fn(ctx, mod, stack)
 	return api.DecodeI32(stack[0]), nil

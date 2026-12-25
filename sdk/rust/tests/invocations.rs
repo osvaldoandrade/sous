@@ -316,6 +316,106 @@ async fn an_answer_marked_as_the_functions_is_its_answer_even_in_the_envelope() 
     }
 }
 
+/// Without the mark, as from a gateway older than it, an answer is the
+/// gateway's own error only with a status of 400 or more, a JSON content type
+/// and an envelope whose code starts with `CS_`. Any other answer is the
+/// function's: it is no error, and no reason to renew a token or to send the
+/// request again.
+#[tokio::test]
+async fn an_unmarked_answer_is_the_gateways_own_only_in_its_envelope() {
+    let envelope = r#"{"error":{"code":"CS_AUTHN_EXPIRED_TOKEN","message":"expired"}}"#;
+    let cases: [(&str, u16, &str, &str, bool); 8] = [
+        (
+            "the envelope of the gateway",
+            401,
+            "application/json",
+            envelope,
+            true,
+        ),
+        (
+            "with a charset",
+            401,
+            "application/json; charset=utf-8",
+            envelope,
+            true,
+        ),
+        (
+            "a JSON type by its suffix, in any case",
+            401,
+            "Application/Problem+JSON",
+            envelope,
+            true,
+        ),
+        (
+            "the envelope as text",
+            401,
+            "text/plain; charset=utf-8",
+            envelope,
+            false,
+        ),
+        (
+            "the envelope without a content type",
+            401,
+            "",
+            envelope,
+            false,
+        ),
+        (
+            "a status below 400",
+            302,
+            "application/json",
+            envelope,
+            false,
+        ),
+        (
+            "a code that is not of Sous",
+            401,
+            "application/json",
+            r#"{"error":{"code":"MINE","message":"my own"}}"#,
+            false,
+        ),
+        (
+            "a body that is no envelope",
+            401,
+            "application/json",
+            r#"{"error":"log in to this app"}"#,
+            false,
+        ),
+    ];
+    for (name, status, content_type, body, gateways) in cases {
+        let gateway = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).set_body_raw(body, content_type))
+            .mount(&gateway)
+            .await;
+        let outcome = common::builder(&gateway)
+            .token_source(std::sync::Arc::new(Renewing))
+            .build()
+            .expect("client")
+            .invocations()
+            .http(Method::POST, "hello", "prod")
+            .body("{}")
+            .await;
+        let requests = gateway.received_requests().await.unwrap_or_default();
+        let tokens: Vec<&str> = requests
+            .iter()
+            .filter_map(|r| r.headers.get("authorization")?.to_str().ok())
+            .collect();
+        if gateways {
+            // The gateway's own 401 renews the token once, and the request
+            // is sent once more.
+            let err = outcome.expect_err(name);
+            assert_eq!(err.code(), Some(&ErrorCode::AuthnExpiredToken), "{name}");
+            assert_eq!(tokens, ["Bearer old", "Bearer new"], "{name}");
+            continue;
+        }
+        let answer = outcome.unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(answer.status, status, "{name}");
+        assert_eq!(answer.text(), body, "{name}");
+        assert_eq!(tokens, ["Bearer old"], "{name}");
+    }
+}
+
 #[tokio::test]
 async fn the_gateways_own_401_still_renews_the_token() {
     let gateway = MockServer::start().await;

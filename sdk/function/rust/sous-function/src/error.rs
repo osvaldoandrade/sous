@@ -20,7 +20,7 @@ use crate::abi;
 /// host contract says of the code. A handler that returns it, as `?` does,
 /// ends the invocation as an error it did not handle, through
 /// `cs_fail_last`, as a cs-js function does that lets the error through: the
-/// type it sets, such as EgressDenied, and, for a function
+/// type it sets, such as EgressDenied or ActivityCanceled, and, for a function
 /// [`invoke`](crate::invoke) called that failed on purpose, that function's
 /// code and word on retrying. Only the error of the last host call that
 /// failed can end it so; an older one, or one made with a code of the
@@ -217,6 +217,10 @@ pub(crate) fn from_status(status: i32) -> CsError {
         ),
         abi::CS_ERR_CAP_DENIED => (code::CS_RUNTIME_CAPABILITY_DENIED, "the call was refused"),
         abi::CS_ERR_HOST_FAILURE => (code::CS_INTERNAL, "the call failed"),
+        abi::CS_ERR_CANCELED => (
+            code::CS_CADENCE_CANCELED,
+            "the workflow asked to cancel the activity",
+        ),
         _ => (
             code::CS_INTERNAL,
             "the call failed with a status of no meaning",

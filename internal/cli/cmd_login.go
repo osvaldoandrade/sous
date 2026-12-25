@@ -84,7 +84,10 @@ func (c *cli) login(cmd *cobra.Command, o loginOptions) error {
 	}
 	var cred profile.Credential
 	if token = strings.TrimSpace(token); token != "" {
-		cred.Token = token
+		// A token given as it is comes from no exchange that says when it
+		// expires: its exp claim does, when it is a JWT with one, or else
+		// the whoami below.
+		cred.Token, cred.TokenExpiresAt = token, profile.TokenExpiry(token)
 		p.TokenURL = ""
 	} else {
 		if p.TokenURL, err = c.tokenURL(ctx, anonymous, p.APIURL, o.tiktiURL); err != nil {
@@ -93,11 +96,12 @@ func (c *cli) login(cmd *cobra.Command, o loginOptions) error {
 		if cred.APIKey, err = c.readAPIKey(o.credentialFile, p.TokenURL); err != nil {
 			return err
 		}
-		if cred.Token, _, err = c.exchange(ctx, p.TokenURL, cred.APIKey); err != nil {
+		var expiresAt time.Time
+		if cred.Token, expiresAt, err = c.exchange(ctx, p.TokenURL, cred.APIKey); err != nil {
 			return err
 		}
+		cred.TokenExpiresAt = expiresAt.Unix()
 	}
-	cred.TokenExpiresAt = profile.TokenExpiry(cred.Token)
 
 	withToken, err := c.newClient(p, "", client.StaticToken(cred.Token))
 	if err != nil {
@@ -116,6 +120,8 @@ func (c *cli) login(cmd *cobra.Command, o loginOptions) error {
 	}
 	p.Tenant = who.Tenant
 	if cred.TokenExpiresAt == 0 {
+		// A token given as it is that names no expiry expires when the
+		// control plane, which read it, says.
 		cred.TokenExpiresAt = who.ExpiresAt
 	}
 	// A keychain may ask the user to unlock it: the save is not bound by

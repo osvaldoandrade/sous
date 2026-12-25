@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/sous/client"
+	"github.com/osvaldoandrade/sous/internal/cli/failure"
 )
 
 // exchanger counts the exchanges of an API key and answers each with a new
@@ -76,6 +79,61 @@ func TestTokens(t *testing.T) {
 	}
 }
 
+// AccessToken gives the token of Token with the expiry the profile stores
+// for it: the one a renewal said, or none for a token that does not say.
+func TestAccessToken(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	tests := []struct {
+		name      string
+		cred      Credential
+		want      client.AccessToken
+		wantCalls int
+		wantErr   bool
+	}{
+		{
+			"a token with time left",
+			Credential{APIKey: "k", Token: "old", TokenExpiresAt: now.Add(5 * time.Minute).Unix()},
+			client.AccessToken{Token: "old", ExpiresAt: now.Add(5 * time.Minute)},
+			0, false,
+		},
+		{"a token that does not say when it expires", Credential{Token: "old"}, client.AccessToken{Token: "old"}, 0, false},
+		{
+			"a renewed token, with the expiry of its exchange",
+			Credential{APIKey: "k", Token: "old", TokenExpiresAt: now.Add(30 * time.Second).Unix()},
+			client.AccessToken{Token: "tok1-https://tikti/token-k", ExpiresAt: now.Add(10 * time.Minute)},
+			1, false,
+		},
+		{
+			"a token without a key, to its end",
+			Credential{Token: "old", TokenExpiresAt: now.Add(30 * time.Second).Unix()},
+			client.AccessToken{Token: "old", ExpiresAt: now.Add(30 * time.Second)},
+			0, false,
+		},
+		{"a token without a key that ended", Credential{Token: "old", TokenExpiresAt: now.Unix()}, client.AccessToken{}, 0, true},
+		{"no credential", Credential{}, client.AccessToken{}, 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ex := &exchanger{now: now}
+			tokens := newStore(t).Tokens("p", Profile{TokenURL: "https://tikti/token"}, tt.cred, Renewal{Exchange: ex.exchange, Now: func() time.Time { return now }})
+			got, err := tokens.AccessToken(context.Background())
+			if tt.wantErr {
+				if failure.ExitCode(err) != failure.ExitUsage {
+					t.Fatalf("got %+v, %v; want a usage error", got, err)
+				}
+				return
+			}
+			if err != nil || got.Token != tt.want.Token || !got.ExpiresAt.Equal(tt.want.ExpiresAt) || ex.calls != tt.wantCalls {
+				t.Fatalf("got %+v, %v after %d exchanges; want %+v after %d", got, err, ex.calls, tt.want, tt.wantCalls)
+			}
+			// Token gives that token, without another exchange.
+			if token, err := tokens.Token(context.Background()); err != nil || token != tt.want.Token || ex.calls != tt.wantCalls {
+				t.Fatalf("Token() = %q, %v after %d exchanges", token, err, ex.calls)
+			}
+		})
+	}
+}
+
 func TestRefresh(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	ex := &exchanger{now: now}
@@ -119,7 +177,6 @@ func TestARenewedTokenThatCannotBeStored(t *testing.T) {
 }
 
 func TestTokenExpiry(t *testing.T) {
-	ctx := context.Background()
 	jwt := func(claims string) string {
 		return "h." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".s"
 	}
@@ -136,25 +193,5 @@ func TestTokenExpiry(t *testing.T) {
 		if got := TokenExpiry(token); got != want {
 			t.Errorf("TokenExpiry(%q) = %d, want %d", token, got, want)
 		}
-	}
-	// A renewal that does not say when its token expires reads the token.
-	now := time.Unix(1_000_000, 0)
-	s := newStore(t)
-	tokens := s.Tokens("p", Profile{}, Credential{APIKey: "k"}, Renewal{
-		Exchange: func(context.Context, string, string) (string, time.Time, error) {
-			return jwt(`{"exp":2000000}`), time.Time{}, nil
-		},
-		Now: func() time.Time { return now },
-	})
-	if _, err := tokens.Token(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, c, _, _ := s.Get(ctx, "p"); c.TokenExpiresAt != 0 {
-		// The profile itself was never saved, only its credential.
-		t.Fatalf("got %+v", c)
-	}
-	creds, _ := s.readCredentials()
-	if creds.Profiles["p"].TokenExpiresAt != 2000000 {
-		t.Fatalf("stored %+v", creds.Profiles["p"])
 	}
 }

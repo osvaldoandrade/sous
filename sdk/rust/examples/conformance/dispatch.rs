@@ -16,8 +16,8 @@ use sous_client::services::{DeployOptions, WebResponse};
 use sous_client::types::{
     ActivationListOptions, AuditListOptions, CreateFunctionRequest, CreateScheduleRequest,
     CreateSubscriptionRequest, CreateWorkerBindingRequest, EgressPolicy, InvokeRef, ListOptions,
-    LogOptions, PublishVersionRequest, SetAliasRequest, UpdateSubscriptionRequest,
-    UploadDraftRequest, VersionConfig,
+    LogOptions, PublishVersionRequest, SetAliasRequest, UpdateScheduleRequest,
+    UpdateSubscriptionRequest, UploadDraftRequest, VersionConfig,
 };
 use sous_client::{Call, Client};
 
@@ -64,6 +64,7 @@ pub const METHODS: &[&str] = &[
     "schedules.list",
     "schedules.listPage",
     "schedules.get",
+    "schedules.update",
     "schedules.delete",
     "workers.create",
     "workers.list",
@@ -363,7 +364,8 @@ async fn call_inner(
                 None => VersionConfig::default(),
             };
             let options = DeployOptions {
-                name: Some(a.string("function")?.to_owned()),
+                // Without one, the SDK names the function.
+                name: a.optional_string("function")?.map(str::to_owned),
                 alias: a.optional_string("alias")?.map(str::to_owned),
                 config,
                 ..Default::default()
@@ -571,6 +573,16 @@ async fn call_inner(
             Outcome::of(client.schedules().list_page(&a.query()?.list()?).await)
         }
         "schedules.get" => Outcome::of(client.schedules().get(a.string("name")?).await),
+        "schedules.update" => {
+            let body: UpdateScheduleRequest = a.decode("body")?;
+            Outcome::of(
+                keyed(
+                    client.schedules().update(a.string("name")?, &body),
+                    a.key()?,
+                )
+                .await,
+            )
+        }
         "schedules.delete" => none(client.schedules().delete(a.string("name")?).await),
 
         "workers.create" => {

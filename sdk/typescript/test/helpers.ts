@@ -155,6 +155,22 @@ export function controlPlane(exists: boolean, runtime = "cs-js"): Handler {
   };
 }
 
+/** A control plane that has every function, of the runtime given, and answers each step of a deploy of it. */
+export function everyFunction(runtime = "cs-js"): Handler {
+  return (req, res) => {
+    const [name, step] = req.path.slice(fns.length + 1).split("/");
+    if (req.method === "GET" && name !== undefined && step === undefined) {
+      sendJson(res, 200, { function: functionRecord(decodeURIComponent(name), runtime), aliases: [], latest_version: null });
+    } else if (req.method === "PUT" && step === "draft") {
+      sendJson(res, 200, drafted);
+    } else if (req.method === "POST" && step === "versions") {
+      sendJson(res, 201, { version: 4, sha256: "9f", published_at_ms: 2 });
+    } else {
+      sendError(res, 404, "CS_NOT_FOUND", `no route ${req.method} ${req.path}`);
+    }
+  };
+}
+
 /** The capabilities the control plane gives a version whose manifest declares none. */
 export const noCapabilities = { kv: { prefixes: null, ops: null }, codeq: { publish_topics: null }, http: { allow_hosts: null, timeout_ms: 0 } };
 

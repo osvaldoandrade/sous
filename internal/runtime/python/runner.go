@@ -45,13 +45,13 @@ package python
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"os/exec"
 	goruntime "runtime"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
@@ -101,6 +101,9 @@ type Runner struct {
 	// invocation (giving the operator the option to swap the binary on
 	// the running pod without restarting cs-invoker-pool).
 	python3Path string
+	// lookPath finds the program of a name on the PATH: exec.LookPath, but
+	// in tests that count the searches.
+	lookPath func(name string) (string, error)
 	// isolate runs each interpreter in namespaces of its own, where the
 	// system has them (Wiring.IsolatePython).
 	isolate bool
@@ -108,9 +111,14 @@ type Runner struct {
 	// invocation of the same version (Wiring.KeepPython), in kept.
 	keep bool
 	kept keptSlot
+	// scratch is how many bytes the scratch directory of an interpreter may
+	// hold besides the files it starts with (Wiring.PythonScratchMB).
+	scratch int64
 	// meter measures the processor time of the interpreters: nil on systems
 	// where the runner goes by what they say (systemCPUMeter).
 	meter *cpuMeter
+	// bundles keeps open the bundles the runner was given.
+	bundles *rt.OpenBundles
 }
 
 // NewRunner returns a Runner wired with the same provider surface as
@@ -141,7 +149,10 @@ func New(w rt.Wiring) *Runner {
 		maxLogBytes:         w.MaxLogBytes,
 		isolate:             w.IsolatePython,
 		keep:                w.KeepPython,
+		scratch:             int64(w.PythonScratchMB) << 20,
 		meter:               systemCPUMeter(),
+		lookPath:            exec.LookPath,
+		bundles:             w.Bundles,
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -179,23 +190,17 @@ func (r *Runner) Name() string { return domain.RuntimeCSPython }
 // internal/runtime.
 func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) rt.ExecutionOutput {
 	start := time.Now()
-	files, err := bundle.ExtractTar(bundleBytes)
-	if err != nil {
-		return rt.Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
+	// The manifest and the files are read once for these bytes, at their
+	// first invocation, and so is their digest (see rt.OpenBundles).
+	opened := r.bundles.Open(bundleBytes)
+	read := rt.ReadBundle(opened, readBundle)
+	if read.failure != nil {
+		return read.failure.Outcome(start)
 	}
-	manifest, err := domain.ParseManifest(files["manifest.json"])
-	if err != nil {
-		return rt.Failed("ManifestError", err.Error(), cserrors.CSValidationManifest, start)
-	}
-	if len(files[entryFile]) == 0 {
-		return rt.Failed("BundleError", "bundle missing "+entryFile, cserrors.CSValidationManifest, start)
-	}
+	manifest, files := read.manifest, read.files
 	python3 := r.python3Path
 	if python3 == "" {
 		python3 = "python3"
-	}
-	if _, err := exec.LookPath(python3); err != nil {
-		return rt.Failed("RuntimeUnavailable", "python3 not on PATH: "+err.Error(), cserrors.CSRuntimeException, start)
 	}
 
 	timeout := invocationTimeout(request, manifest)
@@ -211,7 +216,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	allowance := int(math.Ceil(timeout.Seconds())) + 1
 	key := ""
 	if r.keep {
-		key = keyOf(request, bundleBytes, rt.EnvFromContext(ctx), memoryMB, python3)
+		key = keyOf(request, opened.Sum(), rt.EnvFromContext(ctx), memoryMB, python3)
 	}
 	p, err := r.interpreterFor(ctx, key, python3, files, memoryMB, allowance)
 	if err != nil {
@@ -234,7 +239,9 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	out := rt.ExecutionOutput{Status: "error"}
 	out.Logs, out.Truncated = host.Logs()
 	r.settle(runCtx, &out, host, p.run, ended)
-	if r.keep && fitForMore(p, ended) {
+	// An interpreter whose scratch directory passed its quota is not kept:
+	// it ends, and the directory goes with it.
+	if r.keep && fitForMore(p, ended) && p.where.withinQuota() {
 		r.kept.put(p)
 	} else {
 		p.stop()
@@ -255,8 +262,15 @@ func (r *Runner) interpreterFor(ctx context.Context, key, python3 string, files 
 			return p, nil
 		}
 	}
+	// Only an interpreter that has to be started is looked for: one that is
+	// kept runs already, and searching the PATH for it at every invocation
+	// took a fifth of what such an invocation takes.
+	if _, err := r.lookPath(python3); err != nil {
+		return nil, &startFailure{errType: "RuntimeUnavailable", err: fmt.Errorf("python3 not on PATH: %w", err)}
+	}
 	run := &interpreterRun{
 		memoryMB:   memoryMB,
+		fileBytes:  min(int64(memoryMB)<<20, r.scratch),
 		cpuSeconds: allowance,
 		allowance:  allowance,
 		// On Linux an interpreter in namespaces of its own is out of sight
@@ -270,7 +284,7 @@ func (r *Runner) interpreterFor(ctx context.Context, key, python3 string, files 
 	}
 	// Every interpreter gets a scratch directory of its own, removed when it
 	// ends, and runs where its place says.
-	where, err := openPlace(r.isolate)
+	where, err := openPlace(r.isolate, r.scratch)
 	if err != nil {
 		return nil, &startFailure{errType: "TempDirError", err: err}
 	}

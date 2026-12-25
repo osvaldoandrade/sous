@@ -86,10 +86,11 @@ policy. The platform can repeat a failed tick instead when the
 installation's retry policy allows it; see
 [Retries and dead letters](Managing-Functions-Retries).
 
-`cs fn test .` runs the handler on the developer's machine. There the
-trigger is `api`, `ctx.trigger.source` is empty, `cs.kv` starts empty and
-lasts only as long as the command, and the fetch really goes to the host, so
-it fails unless `api.example.com` answers.
+`cs fn test . --trigger schedule` runs the handler on the developer's
+machine. Offline it has no `cs.kv` and no network, so the handler fails at its
+first call to either. With `--stack <file> --tenant <tenant>` the keys are
+those of the tenant on a stack, which outlive the command, and the fetch
+really goes to the host, so it fails unless `api.example.com` answers.
 
 ## Manifest
 

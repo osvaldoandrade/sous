@@ -2,7 +2,7 @@
 
 Sous is one server binary, `cs-server`, that reads exactly one YAML file at start-up. The path is supplied with the `--config` flag (default `config.yaml`) and the file is parsed into `config.Config`, defined in `internal/config/config.go` with a type and a file for each section next to it. The YAML is the source of truth, apart from the few variables listed under [Environment variable overrides](#environment-variable-overrides), and operators distribute it through ConfigMaps, sealed secrets, or whatever pipeline they already use for declarative configuration.
 
-The schema is split into two halves. The `plugins.*` section selects the drivers that every role shares — authentication, persistence, messaging, secrets, audit, signing — and the per-role sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_cadence_poller`) tune the behaviour of one role of the server. The file is validated as a whole whatever roles a process has, so `cs_control.http.addr`, `cs_http_gateway.http.addr` and `cs_invoker_pool.http.addr` are required in every file, and the same YAML file is deployed to every process without per-pod templating. The legacy top-level `tikti:` block and the `cs_scheduler` section are still parsed so older files load, but nothing uses them.
+The schema is split into two halves. The `plugins.*` section selects the drivers that every role shares — authentication, persistence, messaging, secrets, audit, signing — and the per-role sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_cadence_poller`) tune the behaviour of one role of the server. The file is validated as a whole whatever roles a process has, so `cs_control.http.addr`, `cs_http_gateway.http.addr` and `cs_invoker_pool.http.addr` are required in every file, and the same YAML file is deployed to every process without per-pod templating. `cs_cadence_poller.http.addr` may be left out: a file without it gets `:8084`. The legacy top-level `tikti:` block and the `cs_scheduler` section are still parsed so older files load, but nothing uses them.
 
 ## Command line
 
@@ -17,7 +17,7 @@ cs-server --config <file> [--roles <list>]
 | `control` | The control-plane API | `cs_control.http.addr` |
 | `gateway` | The HTTP gateway | `cs_http_gateway.http.addr` |
 | `invoker` | Runs functions | `cs_invoker_pool.http.addr` |
-| `cadence` | Polls Cadence | `:8084` (fixed) |
+| `cadence` | Polls Cadence | `cs_cadence_poller.http.addr`, `:8084` when left out |
 
 The default is `control,gateway,invoker`: a whole installation in one process. `cadence` starts only when it is named. A name the server does not know is refused before anything starts. A process without the `invoker` role needs `cs_invoker_pool.url` and refuses to start without it. Each listener serves `/healthz`, `/readyz` and `/metrics`.
 
@@ -304,6 +304,7 @@ cs_invoker_pool:
     max_error_bytes: 65536
     max_log_bytes: 1048576
     invoke_depth: 8
+    python_scratch_mb: 64
   retry:
     max_attempts: 1
     base_ms: 500
@@ -335,6 +336,7 @@ cs_invoker_pool:
 - `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
 - `limits.invoke_depth` — how many calls of `cs.invoke` deep a chain of functions may go from its first function: a function that an HTTP request, a schedule or any other trigger started is at depth 0, the function it calls at depth 1, and so on. The call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and runs nothing, so that functions that call each other, A to B to A, end. Default `8`; a missing value or `0` means the default; a value below `0` or above `32` fails the load of the file. See [Calling another function](Reference-Host-Contract#calling-another-function).
 - `limits.max_log_bytes` — cumulative per-activation log byte cap. What exceeds it is dropped, and the log ends with the line `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}`. Default `1048576` (1 MiB), at most `3145728`.
+- `limits.python_scratch_mb` — how many megabytes the scratch directory of a cs-python interpreter may hold besides the files of its bundle. The scratch directory is the interpreter's working directory and its `/tmp`, and an interpreter that a function process keeps takes it, with what its function left there, to the next invocation of the same version. With `isolation.python: namespaces`, on Linux, the directory is a tmpfs of the interpreter's own, as large as the files of the bundle and this quota, with room for one file or directory for every 16 KiB of it (4,096 with the default): a write past either fails in the function with `OSError` (`ENOSPC`), and what functions write there is memory of the invoker's container, not of its disk, which the `memory_mb` of the function does not count (see [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function)). An interpreter that is not isolated, with `isolation.python: none` or on a system other than Linux, writes to a directory of the host, where nothing holds one invocation to the quota: the function process measures the directory after each answer and does not keep an interpreter that left more than the quota there, so that its directory goes with it. In both cases no file grows beyond the quota (`EFBIG`). The quota is the invoker's, the same for every function. Default `64`; a missing value or `0` means the default; a value below `0` or above `65536` fails the load of the file, so that a value given in bytes is not taken for megabytes.
 - `retry.max_attempts` — how often, at most, the work nobody waits for runs: API calls in `async` mode, ticks of schedules and messages of subscriptions. `1`, the default, disables retry; the most is `10`, and a value outside `0` to `10` fails the load of the file. Callers that wait (HTTP, synchronous API calls, Cadence activities) are never retried by Sous.
 - `retry.base_ms` — the wait after the first failed attempt, in milliseconds. It doubles with each further attempt. Default `500`.
 - `retry.max_ms` — cap on the wait. Default `30000`.
@@ -370,6 +372,8 @@ cs_cadence_poller:
     #   cert_file: /etc/cadence/client.pem
     #   key_file: /etc/cadence/client.key
     #   server_name: cadence-frontend
+  http:
+    addr: :8084
   refresh_seconds: 10
   heartbeat:
     max_per_second: 2
@@ -377,7 +381,7 @@ cs_cadence_poller:
     max_inflight_tasks_default: 256
 ```
 
-`cs_cadence_poller` says how the processes of an installation reach Cadence, and tunes the `cadence` role, the Cadence poller. The role starts only when `--roles` names it, and it listens on `:8084`, which is not configurable. Sous speaks the gRPC API of the Cadence frontend (`uber.cadence.api.v1`) directly; see [Cadence Activities](Event-Sources-Cadence-Activities#how-sous-reaches-cadence).
+`cs_cadence_poller` says how the processes of an installation reach Cadence, and tunes the `cadence` role, the Cadence poller. The role starts only when `--roles` names it. Sous speaks the gRPC API of the Cadence frontend (`uber.cadence.api.v1`) directly; see [Cadence Activities](Event-Sources-Cadence-Activities#how-sous-reaches-cadence).
 
 - `cadence.addr` — `host:port` of the gRPC API of the Cadence frontend. A host without a port uses `7833`. The variable `CS_CADENCE_ADDR` overrides it. Empty means the installation has no Cadence: the `cadence` role then refuses to start, and a heartbeat of a function fails with `CS_CADENCE_HEARTBEAT_FAILED`. The poller needs it to take and answer tasks, and the invoker to record the heartbeats of the activities it runs, so every process with either role needs it. The Helm chart leaves it empty and the poller out; an installation with Cadence sets it once in the chart's values, and every Deployment gets it.
 - `cadence.identity` — how the process names itself to Cadence in its answers and heartbeats. Default `sous@<hostname>`. Polls carry the `worker_id` of their binding instead.
@@ -385,6 +389,7 @@ cs_cadence_poller:
 - `cadence.tls.ca_file` — PEM file of the authorities the frontend's certificate must come from. Empty means those of the system.
 - `cadence.tls.cert_file`, `cadence.tls.key_file` — client certificate and key, for a frontend that asks for one. Both or neither; one without the other fails the load of the file.
 - `cadence.tls.server_name` — the name the frontend's certificate must have, when it is not the host of `addr`.
+- `http.addr` — listen address of the poller, where it serves `/healthz`, `/readyz` and `/metrics`. A file that leaves it out, or leaves it empty, gets `:8084`, the port the role had while its address could not be set, so an installation that sets nothing keeps it. A process without the `cadence` role does not listen there.
 - `refresh_seconds` — how often the poller re-reads the worker bindings and reconciles its long polls: it starts those of new or re-enabled bindings, restarts those of changed ones, and stops those of deleted or disabled ones. The example sets `10`; a missing value or one below `1` means one second.
 - `heartbeat.max_per_second` — how many heartbeats of one activity go to Cadence each second, at most. A heartbeat that comes sooner after the last one sent is not sent, and gets the answer the last one got. The example sets `2`; a missing value or one below `1` means `1`. See [Heartbeats](Event-Sources-Cadence-Activities#heartbeats).
 - `limits.max_inflight_tasks_default` — the `limits.max_inflight_tasks` that the control plane gives a binding created or changed without one: how many of its tasks, activities or decision tasks, one poller process has in flight at once. The example sets `256`; a missing value leaves such bindings at `0`, which the poller runs as `1`.

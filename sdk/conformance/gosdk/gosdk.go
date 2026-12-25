@@ -344,6 +344,9 @@ var methods = map[string]method{
 	"schedules.get": func(ctx context.Context, c *client.Client, a args) (any, error) {
 		return c.Schedules.Get(ctx, a.str("name"))
 	},
+	"schedules.update": request(func(ctx context.Context, c *client.Client, a args, req api.UpdateScheduleRequest) (any, error) {
+		return c.Schedules.Update(ctx, a.str("name"), req, a.opts()...)
+	}),
 	"schedules.delete": func(ctx context.Context, c *client.Client, a args) (any, error) {
 		return none(c.Schedules.Delete(ctx, a.str("name")))
 	},

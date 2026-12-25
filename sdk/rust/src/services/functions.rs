@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use super::paginate;
 use crate::client::{Call, Client};
 use crate::error::{Error, Result};
+use crate::retry::new_idempotency_key;
 use crate::signing::SignRequest;
 use crate::types::{
     Alias, CreateFunctionRequest, DraftUploaded, Durability, Function, FunctionDetail, List,
@@ -154,14 +155,24 @@ impl Functions {
     ///
     /// 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`
     ///    (also when none is named), `cs-python` and `cs-wasm`.
-    /// 2. It creates the function when it does not exist.
+    /// 2. It creates the function when it does not exist, and refuses one
+    ///    that exists on another runtime than the manifest's, with
+    ///    [`Error::Manifest`], before it uploads anything.
     /// 3. It uploads a draft of `manifest.json`, the entry file of the runtime
     ///    (`function.js`, `function.py` or `module.wasm`) and the files that
     ///    the manifest's imports name by `path`, none of which may be outside
-    ///    the directory.
+    ///    the directory, nor be read through a symbolic link that leads out
+    ///    of it: such a file ends the deploy with [`Error::Io`]. A `path` is
+    ///    a clean relative one, such as `lib/zod.js`, which is how the server
+    ///    takes the files of a bundle: another ends the deploy with
+    ///    [`Error::Manifest`] before it sends anything.
     /// 4. It publishes the draft, signed by the options'
     ///    [signer](DeployOptions::with_signer) when they have one, and points
     ///    the alias of the options at the new version.
+    ///
+    /// The function is the one the options name, or else the one the
+    /// manifest names in its `name`, or else the one named as the directory,
+    /// by the base name of its absolute path.
     ///
     /// The configuration of the version is the one of the options, with the
     /// limits of the manifest (`timeoutMs`, `memoryMb`, `maxConcurrency`) that
@@ -169,6 +180,12 @@ impl Functions {
     /// set with `setAlias` after the publish, rather than by the publish
     /// itself, so that it moves also when the publish answers with a version
     /// made before.
+    ///
+    /// The create and the publish each carry a random `Idempotency-Key`, so
+    /// that the [`RetryPolicy`](crate::RetryPolicy) repeats them as it does
+    /// the other steps. The keys last for one deploy: another makes new ones.
+    /// A system that gives no random bytes for them ends the deploy with
+    /// [`Error::Random`] before it sends anything.
     ///
     /// The files are read with `std::fs`, which blocks the task while it reads
     /// a manifest and an entry file; these are small, and the calls that
@@ -203,8 +220,29 @@ impl Functions {
             });
         }
         let config = full_config(options.config, &bundle);
+        // A POST is repeated only with a key. Both are made before the first
+        // request, so that a system that cannot make them stops the deploy
+        // before it sends anything.
+        let create_key = new_idempotency_key()?;
+        let publish_key = new_idempotency_key()?;
 
         let (function, created) = match self.get(name).await {
+            // The record of a function keeps the runtime it was created
+            // with, and the server does not hold a version to it: a manifest
+            // of another runtime would publish versions that the record does
+            // not describe.
+            Ok(detail)
+                if !detail.function.runtime.is_empty()
+                    && detail.function.runtime != bundle.runtime =>
+            {
+                return Err(Error::Manifest {
+                    path: bundle.manifest_path.clone(),
+                    reason: format!(
+                        "it names the runtime {}, and the function {name} runs on {}",
+                        bundle.runtime, detail.function.runtime
+                    ),
+                });
+            }
             Ok(detail) => (detail.function, false),
             Err(err) if err.is_not_found() => {
                 let request = CreateFunctionRequest {
@@ -213,7 +251,8 @@ impl Functions {
                     entry: Some(bundle.entry.clone()),
                     handler: Some("default".to_owned()),
                 };
-                (self.create(&request).await?, true)
+                let function = self.create(&request).idempotency_key(create_key).await?;
+                (function, true)
             }
             Err(err) => return Err(err),
         };
@@ -222,14 +261,18 @@ impl Functions {
             .upload_draft(name, UploadDraftRequest::from_files(bundle.files))
             .await?;
 
-        let mut publish = self.client.versions().publish(
-            name,
-            &PublishVersionRequest {
-                draft_id: draft.draft_id.clone(),
-                config: Some(config.clone()),
-                alias: None,
-            },
-        );
+        let mut publish = self
+            .client
+            .versions()
+            .publish(
+                name,
+                &PublishVersionRequest {
+                    draft_id: draft.draft_id.clone(),
+                    config: Some(config.clone()),
+                    alias: None,
+                },
+            )
+            .idempotency_key(publish_key);
         if let Some(sign) = &options.sign {
             let request = SignRequest::new(
                 &draft.sha256,
@@ -357,8 +400,8 @@ impl fmt::Debug for Signer {
 /// How [`Functions::deploy`] deploys a function.
 #[derive(Clone, Debug, Default)]
 pub struct DeployOptions {
-    /// The name of the function. By default, the `name` of the manifest, or
-    /// else the name of the directory.
+    /// The name of the function. When `None` or empty, the `name` of the
+    /// manifest, or else the base name of the directory.
     pub name: Option<String>,
     /// The alias to point at the new version. None when `None`.
     pub alias: Option<String>,
@@ -549,13 +592,16 @@ fn entry_file(runtime: &str) -> &'static str {
 impl Bundle {
     fn read(dir: &Path, name: Option<&str>) -> Result<Bundle> {
         let manifest_path = dir.join("manifest.json");
-        let raw = read_file(&manifest_path)?;
+        let raw = read_inside(dir, Path::new("manifest.json"))?;
         let manifest: Manifest = serde_json::from_slice(&raw).map_err(|e| Error::Manifest {
             path: manifest_path.clone(),
             reason: format!("not valid JSON: {e}"),
         })?;
 
+        // The options', or else the manifest's, or else the directory's. An
+        // empty name of the options and a blank one of the manifest are none.
         let name = name
+            .filter(|n| !n.is_empty())
             .map(str::to_owned)
             .or_else(|| manifest.name.clone().filter(|n| !n.trim().is_empty()))
             .or_else(|| directory_name(dir))
@@ -578,24 +624,26 @@ impl Bundle {
 
         let mut files = BTreeMap::new();
         files.insert("manifest.json".to_owned(), raw);
-        files.insert(entry.clone(), read_file(&dir.join(&entry))?);
+        files.insert(entry.clone(), read_inside(dir, Path::new(&entry))?);
         // Imports by path are files of the bundle, which the server freezes
-        // into it at publish time.
+        // into it at publish time. It reads each by its path as the manifest
+        // writes it, so the path must be a name it takes a file under. A
+        // blank path names none, as on the server.
         for (specifier, import) in manifest.imports.iter().flatten() {
-            let Some(path) = import.path.as_deref().filter(|p| !p.is_empty()) else {
+            let Some(path) = import.path.as_deref().filter(|p| !p.trim().is_empty()) else {
                 continue;
             };
-            let relative = bundle_path(path).ok_or_else(|| Error::Manifest {
-                path: manifest_path.clone(),
-                reason: format!("the import {specifier:?} names {path:?}, which is not a path inside the function"),
-            })?;
-            let key = relative
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(key) {
-                slot.insert(read_file(&dir.join(&relative))?);
+            if !is_clean_relative(path) {
+                return Err(Error::Manifest {
+                    path: manifest_path,
+                    reason: format!(
+                        "the import {specifier:?} names {path:?}, which is not a clean relative \
+                         path inside the function directory: the server refuses such a file name"
+                    ),
+                });
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(path.to_owned()) {
+                slot.insert(read_inside(dir, Path::new(path))?);
             }
         }
 
@@ -615,11 +663,27 @@ impl Bundle {
     }
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|source| Error::Io {
-        path: path.to_owned(),
-        source,
-    })
+/// Reads the file `file` of the function directory `dir`, where the system
+/// resolves it. A symbolic link, of the file or of a directory on the way to
+/// it, may lead out of the directory: such a file is refused, so that the
+/// function of a repository from somewhere else sends no file of this
+/// machine as its code.
+fn read_inside(dir: &Path, file: &Path) -> Result<Vec<u8>> {
+    let path = dir.join(file);
+    let read = || {
+        let resolved = std::fs::canonicalize(&path)?;
+        if !resolved.starts_with(std::fs::canonicalize(dir)?) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "it is {}, outside the function directory: a symbolic link leads out of it",
+                    resolved.display()
+                ),
+            ));
+        }
+        std::fs::read(resolved)
+    };
+    read().map_err(|source| Error::Io { path, source })
 }
 
 fn directory_name(dir: &Path) -> Option<String> {
@@ -641,18 +705,16 @@ fn directory_name(dir: &Path) -> Option<String> {
     parts.pop().filter(|n| !n.is_empty())
 }
 
-/// A relative path that stays inside the function directory, or `None`.
-fn bundle_path(path: &str) -> Option<PathBuf> {
-    let path = Path::new(path.strip_prefix("./").unwrap_or(path));
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => out.push(part),
-            Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    (!out.as_os_str().is_empty()).then_some(out)
+/// Whether the server takes a file of a bundle under the name: not empty, not
+/// absolute, without a backslash, and without a segment that is empty, `.` or
+/// `..`.
+fn is_clean_relative(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('/')
+        && !name.contains('\\')
+        && name
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
 #[cfg(test)]
@@ -660,15 +722,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_import_path_stays_inside() {
-        assert_eq!(bundle_path("lib/zod.js"), Some(PathBuf::from("lib/zod.js")));
-        assert_eq!(
-            bundle_path("./lib/zod.js"),
-            Some(PathBuf::from("lib/zod.js"))
-        );
-        assert_eq!(bundle_path("../secret"), None);
-        assert_eq!(bundle_path("/etc/passwd"), None);
-        assert_eq!(bundle_path("lib/../../x"), None);
+    fn an_import_path_is_a_name_the_server_takes() {
+        for name in [
+            "lib/zod.js",
+            "zod.js",
+            "a/b/c.d",
+            "lib/..zod.js",
+            ".hidden",
+            "...",
+            "a b/c",
+        ] {
+            assert!(is_clean_relative(name), "{name}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "./lib/zod.js",
+            "../secret",
+            "lib/../x",
+            "lib/./x",
+            "lib//x",
+            "/etc/passwd",
+            "lib/",
+            "lib\\x",
+            "lib/..",
+        ] {
+            assert!(!is_clean_relative(name), "{name}");
+        }
     }
 
     fn bundle(limits: ManifestLimits, capabilities: Option<Value>) -> Bundle {

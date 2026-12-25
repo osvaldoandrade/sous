@@ -114,7 +114,7 @@ var Methods = map[string]Method{
 	"functions.get":         {Args: []string{"function"}, Result: one("FunctionDetail")},
 	"functions.delete":      {Args: []string{"function"}, Result: resultNone},
 	"functions.uploadDraft": {Args: []string{"function", "body", key}, Body: api.UploadDraftRequest{}, Result: one("DraftUploaded")},
-	"functions.deploy":      {Args: []string{"fixture", "function", "alias?", "config?"}, Body: api.VersionConfig{}, Result: one("VersionPublished")},
+	"functions.deploy":      {Args: []string{"fixture", "function?", "alias?", "config?"}, Body: api.VersionConfig{}, Result: one("VersionPublished")},
 
 	"versions.publish":  {Args: []string{"function", "body", key}, Body: api.PublishVersionRequest{}, Result: one("VersionPublished")},
 	"versions.list":     {Args: []string{"function", "query?"}, Query: pages, Result: array("Version")},
@@ -149,6 +149,7 @@ var Methods = map[string]Method{
 	"schedules.list":     {Args: []string{"query?"}, Query: pages, Result: array("Schedule")},
 	"schedules.listPage": {Args: []string{"query?"}, Query: cursors, Result: page("Schedule")},
 	"schedules.get":      {Args: []string{"name"}, Result: one("Schedule")},
+	"schedules.update":   {Args: []string{"name", "body", key}, Body: api.UpdateScheduleRequest{}, Result: one("Schedule")},
 	"schedules.delete":   {Args: []string{"name"}, Result: resultNone},
 
 	"workers.create":   {Args: []string{"body", key}, Body: api.CreateWorkerBindingRequest{}, Result: one("WorkerBinding")},

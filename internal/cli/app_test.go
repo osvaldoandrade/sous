@@ -32,6 +32,9 @@ type harness struct {
 	// keychain is the keychain of the profiles that ask for one; nil for
 	// none.
 	keychain profile.Keychain
+	// stack opens the services of cs fn test --stack; nil for a cs built
+	// without them.
+	stack func(ctx context.Context, configFile, tenant string) (StackServices, error)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -62,6 +65,7 @@ func (h *harness) app(stdout, stderr *bytes.Buffer) App {
 			return "", os.ErrNotExist
 		},
 		Keychain: h.keychain,
+		Stack:    h.stack,
 	}
 }
 
@@ -127,6 +131,10 @@ func TestUsageErrors(t *testing.T) {
 		{[]string{"schedule", "create", "s", "--every", "30"}, `required flag(s) "function" not set`},
 		{[]string{"schedule", "create", "s", "--function", "f@prod", "--every", "30", "--cron", "* * * * *"}, "none of the others can be"},
 		{[]string{"schedule", "create", "s", "--function", "f@prod", "--every", "soon"}, `"soon" is not a number of seconds`},
+		{[]string{"schedule", "update"}, "<name> is missing: usage: cs schedule update <name>"},
+		{[]string{"schedule", "update", "s", "--cron", "* * * * *"}, `required flag(s) "function" not set`},
+		{[]string{"schedule", "update", "s", "--function", "f@prod"}, "at least one of the flags in the group [every cron] is required"},
+		{[]string{"schedule", "update", "s", "--function", "f@prod", "--every", "30", "--cron", "* * * * *"}, "none of the others can be"},
 		{[]string{"activation", "list", "--since", "yesterday"}, `"yesterday" is neither a duration`},
 		{[]string{"auth", "login", "--token", "t", "--credential-file", "f"}, "none of the others can be"},
 		{[]string{"fn", "init"}, "<dir> is missing"},

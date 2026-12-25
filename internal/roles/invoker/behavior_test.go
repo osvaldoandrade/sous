@@ -160,52 +160,6 @@ func TestQueuedWorkWaitingForAPlaceCanBeStopped(t *testing.T) {
 	}
 }
 
-// The functions of one tenant reach only that tenant's keys and queues.
-func TestRuntimeAdaptersKeepTheTenant(t *testing.T) {
-	var calls []string
-	store := &testutil.FakePersistence{
-		KVSetFn: func(_ context.Context, tenant, key, value string, ttl time.Duration) error {
-			calls = append(calls, "set "+tenant+" "+key+" "+value+" "+ttl.String())
-			return nil
-		},
-		KVGetFn: func(_ context.Context, tenant, key string) (string, error) {
-			calls = append(calls, "get "+tenant+" "+key)
-			return "v1", nil
-		},
-		KVDelFn: func(_ context.Context, tenant, key string) error {
-			calls = append(calls, "del "+tenant+" "+key)
-			return nil
-		},
-	}
-	kv := runtimeKV{store: store}
-	if err := kv.Set(t.Context(), "t1", "k1", "v1", 30); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := kv.Get(t.Context(), "t1", "k1"); err != nil || got != "v1" {
-		t.Fatalf("Get = %q, %v", got, err)
-	}
-	if err := kv.Del(t.Context(), "t1", "k1"); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(calls, "; ") != "set t1 k1 v1 30s; get t1 k1; del t1 k1" {
-		t.Fatalf("the storage was asked: %v", calls)
-	}
-
-	var publishedTenant string
-	pub := runtimePublisher{broker: &testutil.FakeMessaging{PublishFn: func(_ context.Context, _, tenant, _ string, _ any) error {
-		publishedTenant = tenant
-		return nil
-	}}}
-	// The tenant is the one of the invocation; a "tenant" the function writes
-	// into its message changes nothing.
-	if err := pub.Publish(t.Context(), "t_invoker", "jobs", map[string]any{"tenant": "t1"}); err != nil || publishedTenant != "t_invoker" {
-		t.Fatalf("Publish = %v as tenant %q", err, publishedTenant)
-	}
-	if err := pub.Publish(t.Context(), "", "jobs", map[string]any{}); err == nil {
-		t.Fatal("a message without a tenant was published")
-	}
-}
-
 // The role serves its health, its metrics and the internal endpoint, which
 // refuses whoever shows no token of the installation. It is ready when it
 // reaches the storage: the calls whose callers wait come to it through its

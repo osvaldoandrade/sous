@@ -1142,9 +1142,9 @@ paths:
       description: >-
         Requires the action cs:schedule:create. A name that is taken is
         refused with 409 CS_ALREADY_EXISTS, and the schedule that has it is
-        left as it is: to change a schedule, delete it and create it again.
-        The rule is given to codeQ, which produces the ticks, and then the
-        record is stored.
+        left as it is: PUT changes a schedule. Of schedules of one name
+        created at once, one is stored. The rule is given to codeQ, which
+        produces the ticks, and then the record is stored.
       security:
         - bearerAuth: []
       parameters:
@@ -1238,6 +1238,54 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+    put:
+      operationId: updateSchedule
+      tags: [Schedules]
+      summary: Change a schedule
+      description: >-
+        Requires the action cs:schedule:update. Replaces the rule of the
+        schedule (every_seconds or cron, tz, jitter_ms and kind), its
+        overlap_policy, its function and its payload, checked as on create; a
+        field left out takes its default. Its name, created_at_ms and enabled
+        stay. A schedule that does not exist is 404 CS_NOT_FOUND: a PUT never
+        creates one, and one that is deleted while it is changed stays
+        deleted. The new rule is given to codeQ first, and a rule codeQ
+        refuses is 400 CS_VALIDATION_FAILED and changes nothing; then the
+        record is stored. The ticks come by the new rule, the first at its
+        next slot after the change; a PUT that leaves the rule as it is does
+        not move the next tick. A tick that is already on the queue runs the
+        function and the payload the schedule has when the tick is handled.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateScheduleRequest'}
+      responses:
+        '200':
+          description: The schedule as it is now.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Schedule'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       operationId: deleteSchedule
       tags: [Schedules]
@@ -1277,10 +1325,10 @@ paths:
       summary: Create a Cadence worker binding
       description: >-
         Requires the action cs:cadence:worker:create. A name that is taken is
-        409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. The
-        binding keeps its kind (activity, the default, or workflow) and its
-        codecs; a codec the poller does not have is 400
-        CS_VALIDATION_UNSUPPORTED_CODEC.
+        409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. Of
+        bindings of one name created at once, one is stored. The binding keeps
+        its kind (activity, the default, or workflow) and its codecs; a codec
+        the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
       security:
         - bearerAuth: []
       parameters:
@@ -1381,7 +1429,8 @@ paths:
         Requires the action cs:cadence:worker:update. Replaces the settings of
         a binding that exists with those of the body, under the name of the
         path (a name in the body is ignored); enabled false pauses the
-        binding. A binding that does not exist is 404 CS_NOT_FOUND.
+        binding. A binding that does not exist is 404 CS_NOT_FOUND, and so is
+        one that is deleted while it is updated: it stays deleted.
       security:
         - bearerAuth: []
       requestBody:
@@ -1451,7 +1500,8 @@ paths:
         consumes is refused with 409 CS_ALREADY_EXISTS; of subscriptions
         to one topic created at once, one is stored. A name that a subscription
         of the namespace already has is 409 CS_ALREADY_EXISTS too, and nothing
-        changes: PUT changes a subscription.
+        changes: PUT changes a subscription. Of subscriptions of one name
+        created at once, one is stored.
       security:
         - bearerAuth: []
       parameters:
@@ -1552,7 +1602,8 @@ paths:
         Requires the action cs:subscription:update. Replaces the topic,
         filter, mode, function and max_concurrency of the subscription, checked
         as on create; its name, created_at_ms and enabled stay. A subscription
-        that does not exist is 404 CS_NOT_FOUND. A new topic is claimed as on
+        that does not exist is 404 CS_NOT_FOUND, and so is one that is deleted
+        while it is changed: it stays deleted. A new topic is claimed as on
         create: one that another enabled subscription consumes is 409
         CS_ALREADY_EXISTS, and the topic the subscription leaves is freed
         for others. The invoker's consumer takes the new settings at its next
@@ -3409,6 +3460,41 @@ components:
             '_' or '-', as a function name; spaces around it are dropped. Any
             other name is 400 CS_VALIDATION_NAME_INVALID.
           pattern: '^[a-z][a-z0-9_-]{2,63}$'
+        every_seconds:
+          type: integer
+          description: For an interval schedule, 1 to 86400. It cannot be set with cron.
+        overlap_policy:
+          type: string
+          description: What happens when a tick comes while the last run goes on. skip when empty.
+          enum: [skip, queue, parallel]
+        ref: {$ref: '#/components/schemas/ScheduleRef'}
+        payload:
+          description: The event the function receives, any JSON value.
+        kind:
+          type: string
+          description: cron when cron is set and interval otherwise, unless given.
+          enum: [interval, cron]
+        cron:
+          type: string
+          description: A 5-field cron rule, for kind cron.
+        tz:
+          type: string
+          description: The IANA time zone of the cron rule, UTC when empty.
+        jitter_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 3600000
+    UpdateScheduleRequest:
+      type: object
+      description: >-
+        What PUT .../schedules/{name} replaces. A field left out takes its
+        default, as on create: an interval schedule unless cron is given, the
+        overlap policy skip, no payload and no jitter.
+        api.UpdateScheduleRequest.
+      additionalProperties: false
+      required: [ref]
+      properties:
         every_seconds:
           type: integer
           description: For an interval schedule, 1 to 86400. It cannot be set with cron.

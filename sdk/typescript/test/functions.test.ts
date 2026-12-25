@@ -3,7 +3,20 @@ import { createHash, generateKeyPairSync, sign, verify, type KeyObject } from "n
 import { test } from "node:test";
 import { SousError, signatureHeader, signingPayload, type SignRequest, type VersionConfig } from "../src/index.js";
 import { ed25519Signer } from "../src/node/index.js";
-import { clientOf, controlPlane, drafted, draftFiles, fns, functionRecord, sendError, sendJson, serve, storedConfig, type Handler } from "./helpers.js";
+import {
+  clientOf,
+  controlPlane,
+  drafted,
+  draftFiles,
+  everyFunction,
+  fns,
+  functionRecord,
+  sendError,
+  sendJson,
+  serve,
+  storedConfig,
+  type Handler,
+} from "./helpers.js";
 
 test("uploadDraft sends the files as JSON, each in base64", async (t) => {
   const server = await serve(t, (_req, res) => sendJson(res, 200, drafted));
@@ -157,6 +170,43 @@ test("deploy needs a manifest, a name and a runtime it knows", async (t) => {
   assert.equal(server.requests.length, 0);
 });
 
+test("functions.deploy, which has no directory, names the function as its options do or else its manifest, and fails without a name", async (t) => {
+  const server = await serve(t, everyFunction());
+  const sous = clientOf(server);
+  const deployed = async (manifest: unknown, name?: string): Promise<string> => {
+    const result = await sous.functions.deploy({ files: { "manifest.json": JSON.stringify(manifest), "function.js": "x" } }, { name });
+    return result.function.name;
+  };
+  assert.equal(await deployed({ name: "from-manifest" }, "from-options"), "from-options");
+  assert.equal(await deployed({ name: "from-manifest" }), "from-manifest");
+  assert.equal(await deployed({ name: "from-manifest" }, ""), "from-manifest", "an empty name in the options is none");
+  const before = server.requests.length;
+  for (const manifest of [{}, { name: "" }, { name: "  " }, { name: null }]) {
+    await assert.rejects(deployed(manifest), (e: unknown) => e instanceof TypeError && /needs the name of the function/.test(e.message));
+  }
+  await assert.rejects(deployed({ name: 5 }), (e: unknown) => e instanceof SousError && /name of manifest\.json is not a string/.test(e.message));
+  assert.equal(server.requests.length, before);
+});
+
+test("deploy refuses a function that runs on another runtime than its manifest names, and uploads nothing", async (t) => {
+  const server = await serve(t, everyFunction("cs-python"));
+  const sous = clientOf(server);
+  const source = (manifest: unknown) => ({ files: { "manifest.json": JSON.stringify(manifest), "function.js": "x", "function.py": "x" } });
+  for (const manifest of [{ name: "hello" }, { name: "hello", runtime: "cs-js" }]) {
+    await assert.rejects(
+      sous.functions.deploy(source(manifest)),
+      (e: unknown) => e instanceof SousError && e.message === "function hello runs on cs-python, and its manifest names cs-js",
+    );
+  }
+  assert.deepEqual(
+    server.requests.map((r) => `${r.method} ${r.path}`),
+    [`GET ${fns}/hello`, `GET ${fns}/hello`],
+  );
+  // The runtime of the function is deployed.
+  await sous.functions.deploy(source({ name: "hello", runtime: "cs-python" }));
+  assert.equal(server.requests.at(-1)?.path, `${fns}/hello/versions`);
+});
+
 test("deploy signs the version with what the signature covers, and the configuration it publishes", async (t) => {
   const server = await serve(t, controlPlane(true));
   const seen: SignRequest[] = [];
@@ -192,8 +242,18 @@ test("deploy uploads the files that imports name by path, and needs them", async
   assert.equal(server.requests.length, 0);
   await sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x", "lib/zod.js": "z" } });
   assert.deepEqual(Object.keys(draftFiles(server.requests[1])).sort(), ["function.js", "lib/zod.js", "manifest.json"]);
-  const outside = JSON.stringify({ name: "hello", imports: { up: { path: "../shared/x.js" } } });
-  await assert.rejects(sous.functions.deploy({ files: { "manifest.json": outside, "function.js": "x" } }), /not a clean path/);
+  // An import must name a file as the control plane takes it: by a clean relative path.
+  const before = server.requests.length;
+  for (const path of ["./lib/zod.js", "../shared/x.js", "/etc/hosts", "lib//zod.js"]) {
+    const unclean = JSON.stringify({ name: "hello", imports: { up: { path } } });
+    const message = `the import "up" names ${JSON.stringify(path)}, which is not a clean relative path inside the function directory: the server refuses such a file name`;
+    await assert.rejects(
+      sous.functions.deploy({ files: { "manifest.json": unclean, "function.js": "x", [path]: "z" } }),
+      (e: unknown) => e instanceof SousError && e.message === message,
+      path,
+    );
+  }
+  assert.equal(server.requests.length, before);
 });
 
 test("deploy publishes the manifest's capabilities, in the control plane's shape, unless the config gives its own", async (t) => {

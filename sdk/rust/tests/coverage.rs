@@ -18,7 +18,8 @@ use sous_client::reqwest::Method;
 use sous_client::types::{
     ActivationListOptions, AppliedEgressPolicy, AuditListOptions, CreateFunctionRequest,
     CreateScheduleRequest, CreateSubscriptionRequest, CreateWorkerBindingRequest, FunctionRef,
-    ListOptions, LogOptions, PublishVersionRequest, UpdateSubscriptionRequest, UploadDraftRequest,
+    ListOptions, LogOptions, PublishVersionRequest, UpdateScheduleRequest,
+    UpdateSubscriptionRequest, UploadDraftRequest,
 };
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -213,6 +214,19 @@ async fn call(client: &Client, id: &str) -> bool {
             drop(Box::pin(client.schedules().list(list())).next().await);
         }
         "getSchedule" => drop(client.schedules().get("nightly").await),
+        "updateSchedule" => drop(
+            client
+                .schedules()
+                .update(
+                    "nightly",
+                    &UpdateScheduleRequest {
+                        every_seconds: Some(30),
+                        r#ref: FunctionRef::version("hello", 2),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        ),
         "deleteSchedule" => drop(client.schedules().delete("nightly").await),
         "createWorkerBinding" => drop(client.workers().create(&binding()).await),
         "listWorkerBindings" => {

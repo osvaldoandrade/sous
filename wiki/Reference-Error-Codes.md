@@ -64,7 +64,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_ALREADY_EXISTS` | 409 | Another record holds the place of the one to create: a function of the same name with another runtime, entry or handler, a function whose delete has not finished, or a topic that another enabled subscription consumes. | Pick another name, finish the delete by deleting again, or delete the other subscription. |
+| `CS_ALREADY_EXISTS` | 409 | Another record holds the place of the one to create: a function of the same name with another runtime, entry or handler, a function whose delete has not finished, a schedule, a subscription or a worker binding of the same name, or a topic that another enabled subscription consumes. | Pick another name, change the record that has it with `PUT`, finish the delete by deleting again, or delete the other subscription. |
 | `CS_IDEMPOTENCY_CONFLICT` | 409 | The `Idempotency-Key` of the request was used before with another request (another body or query, for the same caller, method and path), or a run of the same request still holds it, at any replica: that answer carries `Retry-After: 1`, and nothing ran for it. A publish of a draft that was published before with other code or configuration answers it too. | Send the original request, or pick a new key. For a request still in progress, repeat it after `Retry-After` to get its answer. |
 
 ## Rate and Concurrency Limits (HTTP 429)
@@ -98,7 +98,7 @@ These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB
 | `CS_STORAGE_UNAVAILABLE` | 503 | CefasDB is unreachable or refused the credential of the installation, or did not answer a read of an invocation within `server.invocation_reads` (two attempts of 300 ms by default). | Retry; `/readyz` and the service log name the cause. |
 | `CS_STORAGE_WRITE_FAILED` | 500 | CefasDB refused a write, for example because the record is too large. | The service log has the reason. Repeating the same request will not help. |
 | `CS_STORAGE_READ_FAILED` | 500 | A record could not be read or decoded. | The service log names the record. |
-| `CS_STORAGE_CAS_FAILED` | 500 | Two executions of one activation ended, and the other one was recorded. | None; the invocation is answered with the recorded result. |
+| `CS_STORAGE_CAS_FAILED` | 500 | Two executions of one activation ended, and the other one was recorded. Also a change of a schedule, a subscription or a worker binding that other requests wrote every time the change read it, eight times over: nothing of the change is stored. | None for an activation; the invocation is answered with the recorded result. Repeat a change. |
 
 ## codeQ (HTTP 409 / 5xx / 504)
 
@@ -150,8 +150,8 @@ The runtimes report further types for failures of their own, such as `Validation
 |------|------|-------------|----------|
 | `CS_CADENCE_POLL_FAILED` | 500 | Defined, but nothing returns it. A failed long-poll is logged (`cadence poll failed`) and repeated after 200 ms. | Inspect the Cadence address and the poller's log. |
 | `CS_CADENCE_RESPOND_FAILED` | 500 | Responding the task back to Cadence failed. The poller logs it and does not repeat the call. | Cadence times the activity out and retries it by its own policy; persistent failures indicate Cadence-side trouble. |
-| `CS_CADENCE_HEARTBEAT_FAILED` | 500 | `cs.cadence.heartbeat` could not record the heartbeat: Cadence refused it or could not be reached, the invoker has no Cadence frontend (`cs_cadence_poller.cadence.addr`), or the invocation is not a Cadence activity with a task token. The function sees it as a thrown error. | Check the Cadence address of the invoker processes; a function may catch the error and go on. |
-| `CS_CADENCE_CANCELED` | 500 | A heartbeat found that the workflow requested the cancellation of the activity (error type `ActivityCanceled`). A function that does not catch it ends, and the poller answers the activity as canceled. | Catch it to clean up before the function ends. |
+| `CS_CADENCE_HEARTBEAT_FAILED` | 500 | `cs.cadence.heartbeat` could not record the heartbeat: Cadence refused it or could not be reached, the invoker has no Cadence frontend (`cs_cadence_poller.cadence.addr`), or the invocation is not a Cadence activity with a task token. The function sees it as a thrown error; a cs-wasm module as the status `-3` of `cs_cadence_heartbeat`. | Check the Cadence address of the invoker processes; a function may catch the error and go on. |
+| `CS_CADENCE_CANCELED` | 500 | A heartbeat found that the workflow requested the cancellation of the activity (error type `ActivityCanceled`). A function that does not catch it ends, and the poller answers the activity as canceled. A cs-wasm module gets the status `-4` from `cs_cadence_heartbeat`, and ends the same way with `cs_fail_last`. | Catch it to clean up before the function ends. |
 | `CS_RETRY_EXHAUSTED` | 502 | Defined, but nothing returns it. Work that used up its attempts is answered on codeQ as failed, with the result of its last attempt, and a copy goes to the dead-letter topic; the envelope there carries the error of the last attempt in `last_error_code`. | See [Retries and dead letters](Managing-Functions-Retries). |
 
 ## Internal (HTTP 5xx / 413)

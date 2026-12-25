@@ -1,6 +1,6 @@
 # Developers: CLI
 
-`cs` is the command line of Sous. It is one static Go binary, built from [`cmd/cs-cli`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli), and a thin shell over the Go SDK, package [`client`](https://github.com/osvaldoandrade/sous/blob/main/client): each command is a call, or a few, of the SDK, which sends the requests of the [REST API](Developers-REST-API). Only `cs fn test` of a `cs-python` function needs something else, a `python3` on the `PATH`.
+`cs` is the command line of Sous. It is one static Go binary, built from [`cmd/cs-cli`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli), and a thin shell over the Go SDK, package [`client`](https://github.com/osvaldoandrade/sous/blob/main/client): each command is a call, or a few, of the SDK, which sends the requests of the [REST API](Developers-REST-API). Only `cs fn test` is more than that: it runs a function on this machine, with `--stack` on the storage and the queue of an installation, and a `cs-python` function needs a `python3` on the `PATH` for it.
 
 This page tells how to use `cs`. [Reference: CLI](Reference-CLI) lists every command and flag; it is generated from the commands, as `cs <command> --help` prints them, so it cannot disagree with them. The CLI itself lives in [`internal/cli`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli).
 
@@ -12,7 +12,7 @@ The commands follow the services of the SDK one to one:
 | --- | --- | --- |
 | `cs auth login`, `whoami`, `token`, `logout` | Log in with a Tikti API key, show the session and where its credential is kept, print a token, log out. | `Auth` |
 | `cs profile list`, `show`, `use`, `delete` | List the profiles, show one, choose the one in use, delete one. | none: local |
-| `cs fn init`, `cs fn test` | Write a new function from a template; run it on this machine. | none: local |
+| `cs fn init`, `cs fn test` | Write a new function from a template; run it on this machine, offline or on the services of a stack. | none: local |
 | `cs fn create`, `get`, `list`, `delete` | Manage the functions of the namespace. | `Functions` |
 | `cs fn deploy` | Create the function of a directory if needed, upload it and publish it. | `Functions.Deploy` |
 | `cs publish` | Upload the code of a function that exists and publish it as its next version, signed with `--sign-key`. | `Functions.Get`, `Functions.Deploy` |
@@ -135,9 +135,9 @@ The login takes four steps, and stores the profile only when all of them succeed
 3. It asks the control plane how it reads that token, with `GET /v1/auth/whoami`. The tenant comes from the token; `--tenant` only checks it.
 4. It stores the profile, with its credential in the store the profile uses: `credentials.json`, or the keychain of `--credential-store keychain`.
 
-A token of an API key lasts ten minutes. Before a call, `cs` replaces a token with less than a minute left, and stores the new one for the next command; a call that Sous answers with `401` gets a new token once and is sent again. The developer logs in once per key. The requests that carry the key follow no redirect, and `cs` warns when the key would travel over plain `http` to a host that is not this machine.
+A token of an API key lasts ten minutes. Before a call, `cs` replaces a token with less than a minute left, and stores the new one for the next command; a call that Sous answers with `401` gets a new token once and is sent again. `cs` learns when the token expires from its exchange, the `expires_in` of Tikti's answer, and stores that as `token_expires_at`, so it need not read the token. The developer logs in once per key. The requests that carry the key follow no redirect, and `cs` warns when the key would travel over plain `http` to a host that is not this machine.
 
-`--token`, or `CS_TOKEN`, logs in with an access token issued elsewhere, such as the one `make -s stack-token` prints. Such a profile is not renewed and ends when its token expires.
+`--token`, or `CS_TOKEN`, logs in with an access token issued elsewhere, such as the one `make -s stack-token` prints. Such a profile is not renewed and ends when its token expires: at the `exp` claim of a token that is a JWT with one, or else when the control plane says it does at the login.
 
 ```bash
 cs auth login --token "$(make -s stack-token)"
@@ -186,8 +186,29 @@ cs fn test reconcile --data '{"id":"o_1"}' --trigger schedule --env MODE=test -o
 - `--event <file>` (or `-` for standard input) and `--data <json>` give the event; without them it is `{}`.
 - `--trigger` sets `ctx.trigger.type`, `api` by default, with the keys of `ctx.trigger.source` the platform sets for that trigger.
 - `--env NAME=VALUE` gives the function its variables (`cs.env`).
+- `--stack <file>` gives the function the services of a stack, and `--tenant` says whom it runs as there.
 
-The run has none of the services of the platform. A call to `cs.kv`, `cs.codeq` or `cs.http` fails with an error that says it is not available and how to get it, after the checks of the manifest, so that a capability the manifest lacks still fails as it would on the platform. A function that calls them is tested on a stack, with `cs fn deploy` and `cs invoke`.
+Without `--stack` the run is offline: it has none of the services of the platform, and the function runs as the tenant `local`. A call to `cs.kv`, `cs.codeq` or `cs.http` fails with an error that says it is not available and how to get it, after the checks of the manifest, so that a capability the manifest lacks still fails as it would on the platform.
+
+### On the services of a stack: --stack
+
+```bash
+make stack-up && make stack-config          # the local stack, and the configuration of its server
+cs fn test reconcile --stack .stack/run/sous.yaml --tenant acme-dev --data '{"id":"o_1"}'
+```
+
+`--stack <file>` takes the configuration file of a Sous server, such as `.stack/run/sous.yaml`, which `make stack-config` writes for the [local stack](Operators-Deployment-Docker-Compose). The function still runs on this machine, in the process of `cs`, and its calls reach the services that file names:
+
+- `cs.kv` reads and writes the keys of the tenant in the storage, the ones the deployed functions of the tenant see, so a key a run stores is there for the next run and for a deployed function.
+- `cs.codeq.publish` publishes to the topics of the tenant on the queue, with the codeQ credential the installation keeps for the tenant. A subscription of the installation runs its function for the message. The platform's own topics are refused, as the invoker refuses them.
+- `cs.http.fetch` makes real requests, under the manifest's `allowHosts`, the [egress policy](Operators-Security#egress-allowlists) of the tenant and the block of private addresses: the same three checks, by the same code, as on the platform. A function cannot reach `localhost` here either.
+- `cs.invoke` does not work, on a stack as offline: `cs fn test` runs one function. A function that calls others is tested with `cs fn deploy` and `cs invoke`. `cs.cadence.heartbeat` fails as offline too, since the run is no activity of Cadence.
+
+The function runs as `--tenant`, which by default is `CS_TENANT` or the tenant of the profile in use, in the namespace of `--namespace`; without a tenant from any of them the command says to pass one. Its result, its error and its log are cut to the sizes the file sets (`cs_invoker_pool.limits`).
+
+Before the function runs, `cs` asks the storage and the queue whether they are there, as the readiness of a server does. A file that is not the configuration of a server ends the command with `1`, and services that do not answer end it with `2`; neither runs the function. Every run exchanges the installation's keys for tokens at Tikti, which limits the exchanges of a key a minute; [Local Test](Development-Tools-Local-Test#on-the-services-of-a-stack) says how many.
+
+The file holds the credentials of the installation, of its storage and of its queues, so `--stack` is for a stack of one's own, not for a tenant of somebody else's installation, who has an API key and tests with `cs fn deploy` and `cs invoke`. Its addresses must be reachable from this machine: those of `make stack-up` are, while the Compose stack does not publish its CefasDB and its codeQ to the host. What the run does to the keys and the topics of the tenant is real, and stays.
 
 ## Templates: cs fn init
 
@@ -211,11 +232,11 @@ The templates are in [`internal/cli/templates/files`](https://github.com/osvaldo
 | `http-handler` | python | HTTP gateway or `cs invoke` | none | none | none |
 | `http-handler` | wasm | HTTP gateway or `cs invoke` | none | none | none |
 
-`scheduled-job` and `codeq-consumer` use `cs.kv` and `cs.codeq`, so `cs fn test` runs them up to their first call to a service. A test in [`internal/cli/localrun`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/localrun) runs every template. To add one, write a directory under the runtime with a `manifest.json`, the entry file and a `README.md`, whose first line is the description `cs fn init --list` shows; `{{.Name}}` in its files becomes the name of the function.
+`scheduled-job` and `codeq-consumer` use `cs.kv` and `cs.codeq`, so `cs fn test` runs them up to their first call to a service offline, and whole with `--stack`. A test in [`internal/cli/localrun`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/localrun) runs every template. To add one, write a directory under the runtime with a `manifest.json`, the entry file and a `README.md`, whose first line is the description `cs fn init --list` shows; `{{.Name}}` in its files becomes the name of the function.
 
 ## Publishing and signing
 
-`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. `cs publish <function> [<dir>]` uploads and publishes a function that exists, and refuses a name that no function has, so that a typo makes no new function. Both are `Functions.Deploy` of the SDK. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
+`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. Its function is the one `--name` names, or else the `name` of the manifest, which `cs fn init` writes, or else the one named as the directory. `cs publish <function> [<dir>]` uploads and publishes a function that exists, and refuses a name that no function has, so that a typo makes no new function. Both are `Functions.Deploy` of the SDK. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
 
 - `--alias` to point an alias at the new version;
 - `--invoke-http-roles`, `--invoke-schedule-roles` and `--invoke-cadence-roles`: who may run the version, by trigger. Without roles nobody may;
@@ -239,11 +260,14 @@ cs fn rollback reconcile --alias prod
 ```bash
 cs schedule create reconcile-5m --function reconcile@prod --every 5m
 cs schedule create nightly --function report@prod --cron '0 3 * * *' --tz Europe/Lisbon
+cs schedule update nightly --function report@prod --cron '0 4 * * *' --tz Europe/Lisbon
 cs subscription create orders --topic orders.created --function fulfil@prod --mode unordered --max-concurrency 8
 cs subscription disable orders
 cs worker create payments --domain payments --tasklist payments-activities --worker-id sous-1 \
   --activity ChargeCard=charge@prod --activity RefundCard=refund@prod
 ```
+
+`cs schedule update`, like `cs subscription update` and `cs worker update`, replaces what it names with what its flags say: a flag left out takes its default, as on create.
 
 `cs worker create` takes `--activity <type>=<function>@<alias|version>` once per activity or workflow type, `--kind workflow` for a task list of workflows, and the pollers, limits and codecs of the binding.
 

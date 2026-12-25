@@ -22,12 +22,13 @@
         "1": "The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of cs_kv_set_if did not hold and nothing was written, or no call failed yet.",
         "-1": "An argument the host cannot take: memory out of bounds, a result the module has no room for, or CS_VALIDATION_FAILED.",
         "-2": "The call was refused: CS_RUNTIME_CAPABILITY_DENIED or CS_EGRESS_DENIED.",
-        "-3": "Anything else the call failed with, such as a failure of the storage or of codeQ."
+        "-3": "Anything else the call failed with, such as a failure of the storage or of codeQ.",
+        "-4": "The workflow asked to cancel the Cadence activity the invocation runs: CS_CADENCE_CANCELED, which cs_cadence_heartbeat alone answers. Nothing of the platform failed: the module is asked to stop."
       },
       "errorImports": {
         "cs_last_error": "cs_last_error(out) answers the last failure of a host call in this invocation as JSON {code, message, retryable}, or 1 when none failed. A failure that carries the failure a function chose, a function cs_invoke called that failed on purpose, has it as functionError, errors.functionError as cs_fail takes it, with that function's own word on retrying; retryable stays what errors.hostCalls says of the code, as in cs-js. A call that succeeds leaves it as it was, and cs_last_error itself does not change it. Its code is the code of errors.hostCalls the failure carries, as in cs-js.",
         "cs_fail": "cs_fail(ptr, len) fails the invocation with the failure the module chose, errors.functionError as JSON, and does not return. A failure it cannot take, such as a code of the platform or bytes that are not JSON, ends the invocation with CS_VALIDATION_FAILED instead; a failure of the platform is cs_fail_last's.",
-        "cs_fail_last": "cs_fail_last() fails the invocation with the last failure of a host call in it, the one cs_last_error answers, as cs-js fails when a function lets the error of a host call through: the type and the code the error resolves to (EgressDenied for CS_EGRESS_DENIED, an Exception otherwise), the message CODE: what happened, and, for a function cs_invoke called that failed on purpose, that function's code and word on retrying. It does not return. Before any call failed it ends the invocation with CS_VALIDATION_FAILED."
+        "cs_fail_last": "cs_fail_last() fails the invocation with the last failure of a host call in it, the one cs_last_error answers, as cs-js fails when a function lets the error of a host call through: the type and the code the error resolves to (EgressDenied for CS_EGRESS_DENIED, ActivityCanceled for the CS_CADENCE_CANCELED of a heartbeat, an Exception otherwise), the message CODE: what happened, and, for a function cs_invoke called that failed on purpose, that function's code and word on retrying. It does not return. Before any call failed it ends the invocation with CS_VALIDATION_FAILED."
       },
       "versioning": "Imports are added to cs-wasm@1 and never changed, so that a module keeps working with the imports it was built against: cs_kv_get and cs_http_fetch keep their packed answer beside cs_kv_get2 and cs_http_fetch2, the same calls with a status."
     }
@@ -460,11 +461,11 @@
       "capability": { "trigger": "cadence" },
       "args": [{ "name": "details", "optional": true, "description": "Any JSON value." }],
       "result": "Nothing.",
-      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_CADENCE_HEARTBEAT_FAILED", "CS_CADENCE_CANCELED"],
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_CADENCE_HEARTBEAT_FAILED", "CS_CADENCE_CANCELED"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.heartbeat"] },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.heartbeat"] },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_heartbeat"], "description": "cs_cadence_heartbeat(details_ptr, details_len) takes the details as JSON, no bytes for none, and returns 0 once the heartbeat is recorded. Once the workflow asked to cancel the activity it returns -4, and cs_last_error answers CS_CADENCE_CANCELED: a module that then ends with cs_fail_last ends as ActivityCanceled, as a cs-js function does that does not catch the error, and one that answers completes the activity. It returns -2 outside a Cadence activity, -1 for details that are out of the memory of the module or are not JSON (CS_VALIDATION_FAILED), and -3 when Cadence could not be told (CS_CADENCE_HEARTBEAT_FAILED)." }
       }
     },
     "invoke": {

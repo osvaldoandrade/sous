@@ -224,7 +224,7 @@ runner turns what its SDK returns into that JSON. A result of `none` is
 | `functions.get` | `function` | | `api.FunctionDetail` |
 | `functions.delete` | `function` | | none |
 | `functions.uploadDraft` | `function`, `body`, `idempotency_key?` | | `api.DraftUploaded` |
-| `functions.deploy` | `fixture`, `function`, `alias?`, `config?` | | `api.VersionPublished` |
+| `functions.deploy` | `fixture`, `function?`, `alias?`, `config?` | | `api.VersionPublished` |
 | `versions.publish` | `function`, `body`, `idempotency_key?` | | `api.VersionPublished` |
 | `versions.list` | `function`, `query?` | `limit` | array of `api.Version` |
 | `versions.listPage` | `function`, `query?` | `limit`, `cursor` | `api.List[api.Version]` |
@@ -250,6 +250,7 @@ runner turns what its SDK returns into that JSON. A result of `none` is
 | `schedules.list` | `query?` | `limit` | array of `api.Schedule` |
 | `schedules.listPage` | `query?` | `limit`, `cursor` | `api.List[api.Schedule]` |
 | `schedules.get` | `name` | | `api.Schedule` |
+| `schedules.update` | `name`, `body`, `idempotency_key?` | | `api.Schedule` |
 | `schedules.delete` | `name` | | none |
 | `workers.create` | `body`, `idempotency_key?` | | `api.WorkerBinding` |
 | `workers.list` | `query?` | `limit` | array of `api.WorkerBinding` |
@@ -321,7 +322,9 @@ What some methods do besides their operation:
   client's namespace, as [`sdk/README.md`](../README.md#deploy) says: it
   creates the function when it is missing, uploads the draft, publishes it
   with `config`, and points `alias` at the new version. It returns what the
-  publish answered, `api.VersionPublished`.
+  publish answered, `api.VersionPublished`. Without `function`, the runner
+  gives the SDK's deploy no name, and the SDK names the function: by the
+  `name` of the fixture's manifest, or else by the name of its directory.
 - `versions.sbom` returns the SBOM of the version, the JSON document the
   operation answers.
 - A method that returns every item reads page after page until a page has no
@@ -497,10 +500,12 @@ functions:
 | `live-logger` | Its log is live. Logs `before the gate`, waits until the gate `event.gate` is open, logs `after the gate` and answers `done`. With `event.open` it opens the gate and answers `opened`. |
 | `answer-v1`, `answer-v2` | Answer `v1` and `v2`: two versions of one function for an alias to move between. |
 | `echo` | Answers a request through the gateway with its method, path, query and `x-greeting` header in the headers `x-echo-*`, and its body as the body: 201 for a `POST`, 404 for a path that ends in `/missing`, 200 otherwise. |
+| `named` | Answers `named-by-manifest`, the name its manifest gives the function, which is not the name of its directory. |
 
 A fixture is the directory that `functions.deploy` reads, and the files of
 `$fixture_files`. The scenarios name it under its own name; the function it
-becomes is named by the step.
+becomes is named by the step, or by the SDK when the step names none. Only
+the manifest of `named` has a `name`.
 
 ## The checks of the suite
 

@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::future::BoxFuture;
 use futures::lock::Mutex;
@@ -39,7 +39,8 @@ use crate::types::LoginInfo;
 /// }
 /// ```
 pub trait TokenSource: Send + Sync {
-    /// The token for a call.
+    /// The token for a call, or an empty one to send none: the call then
+    /// carries no `Authorization` header.
     fn token(&self) -> BoxFuture<'_, Result<String>>;
 
     /// A new token, after a call made with `rejected` was answered 401; `None`
@@ -114,6 +115,12 @@ pub enum ApiKeyError {
     /// Tikti answered without a token or its lifetime.
     #[error("Tikti answered a token request without a token")]
     NoToken,
+    /// Tikti answered with more than the source reads of such an answer.
+    #[error("Tikti answered a token request with more than {limit} bytes")]
+    TooLarge {
+        /// The most bytes the source reads.
+        limit: usize,
+    },
     /// Tikti could not be reached.
     #[error("could not reach Tikti: {0}")]
     Http(#[source] reqwest::Error),
@@ -146,6 +153,68 @@ struct Cached {
     value: String,
     refresh_at: Instant,
     expires_at: Instant,
+    /// `expires_at` on the clock of the system, as an [`AccessToken`] gives
+    /// it.
+    system_expires_at: SystemTime,
+}
+
+impl Cached {
+    fn access_token(&self) -> AccessToken {
+        AccessToken {
+            token: self.value.clone(),
+            expires_at: self.system_expires_at,
+        }
+    }
+}
+
+/// The longest lifetime of a token, as in the Go SDK. With it, the times a
+/// token is renewed and expires at are times a clock can hold, whatever its
+/// `expires_in` says.
+const MAX_LIFETIME: Duration = Duration::from_secs(366 * 86_400);
+
+/// Spaces the attempts to renew a token that is still valid, as the Go and
+/// TypeScript SDKs do.
+const RENEWAL_PAUSE: Duration = Duration::from_secs(10);
+
+/// Bounds each request of an exchange, which every call that waits for a
+/// token shares, as the TypeScript SDK does.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The most bytes the source reads of an answer of the token URL or of
+/// `GET /v1/auth/provider`, as in the Go SDK: such an answer is small.
+const MAX_ANSWER_BYTES: usize = 64 << 10;
+
+/// The body of an answer, or `None` when it holds more than
+/// [`MAX_ANSWER_BYTES`].
+async fn read_bounded(mut answer: reqwest::Response) -> reqwest::Result<Option<Vec<u8>>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = answer.chunk().await? {
+        if body.len() + chunk.len() > MAX_ANSWER_BYTES {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
+
+/// An access token, and when it expires: what [`ApiKey::access_token`] gives.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AccessToken {
+    /// The bearer token.
+    pub token: String,
+    /// When the token expires: the `expires_in` of its exchange, counted from
+    /// the answer on the clock of the system.
+    pub expires_at: SystemTime,
+}
+
+impl fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccessToken")
+            .field("token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// A Tikti API key of the tenant, exchanged for access tokens through
@@ -153,16 +222,29 @@ struct Cached {
 ///
 /// The token is cached and renewed shortly before it expires: when less than
 /// a minute, or half its lifetime, is left. Calls that ask at the same time
-/// share one exchange. A token refused with 401 is replaced at once.
+/// share one exchange. A token refused with 401 is replaced at once. A
+/// renewal that fails leaves the token in use until it expires, and is tried
+/// again after ten seconds, or half of what the token has left. Each request
+/// of an exchange may take 15 seconds, and 64 KiB of its answer are read at
+/// most.
+/// [`access_token`](ApiKey::access_token) gives the token with when it
+/// expires.
 ///
 /// The token URL is given, or read from `GET /v1/auth/provider` of the control
-/// plane on first use. Requests to it do not follow redirects, since they
-/// carry the key.
+/// plane on first use. The source makes its requests with an HTTP client it
+/// holds to no redirects, since they carry the key: one of the crate's own, or
+/// the one of [`with_http_client_builder`](ApiKey::with_http_client_builder).
+/// It never uses a client that the caller built, which it cannot hold to
+/// that.
 pub struct ApiKey {
     key: String,
     endpoint: Endpoint,
+    /// The client of the requests, which follows no redirects: none until the
+    /// source is given one or makes one of the crate's own.
     http: Option<reqwest::Client>,
     renew_before: Duration,
+    /// [`EXCHANGE_TIMEOUT`], which tests shorten.
+    exchange_timeout: Duration,
     state: Mutex<State>,
 }
 
@@ -178,38 +260,68 @@ impl fmt::Debug for ApiKey {
 
 impl ApiKey {
     /// The key `api_key`, exchanged at `token_url`, such as
-    /// `https://tikti.example.com/v1/oauth2/token`.
+    /// `https://tikti.example.com/v1/oauth2/token`. A key that is empty, or
+    /// only white space, is refused with [`Error::InvalidArgument`].
     pub fn new(token_url: &str, api_key: impl Into<String>) -> Result<Self> {
-        Ok(ApiKey::with_endpoint(
+        ApiKey::with_endpoint(
             Endpoint::TokenUrl(http_url("token_url", token_url)?),
             api_key,
-        ))
+        )
     }
 
     /// The key `api_key`, exchanged where the control plane at
-    /// `control_plane_url` says (`token_url` of `GET /v1/auth/provider`).
+    /// `control_plane_url` says (`token_url` of `GET /v1/auth/provider`). A
+    /// key that is empty, or only white space, is refused with
+    /// [`Error::InvalidArgument`].
     pub fn from_provider(control_plane_url: &str, api_key: impl Into<String>) -> Result<Self> {
-        Ok(ApiKey::with_endpoint(
+        ApiKey::with_endpoint(
             Endpoint::Provider(http_url("control_plane_url", control_plane_url)?),
             api_key,
-        ))
+        )
     }
 
-    fn with_endpoint(endpoint: Endpoint, api_key: impl Into<String>) -> Self {
-        ApiKey {
-            key: api_key.into().trim().to_owned(),
+    fn with_endpoint(endpoint: Endpoint, api_key: impl Into<String>) -> Result<Self> {
+        let key = api_key.into().trim().to_owned();
+        if key.is_empty() {
+            return Err(Error::InvalidArgument("the API key is empty".into()));
+        }
+        Ok(ApiKey {
+            key,
             endpoint,
             http: None,
             renew_before: Duration::from_secs(60),
+            exchange_timeout: EXCHANGE_TIMEOUT,
             state: Mutex::new(State::default()),
-        }
+        })
     }
 
-    /// Exchanges the key with this HTTP client instead of one of the crate's
-    /// own. A client that follows redirects may send the key elsewhere.
-    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
+    /// Makes the requests of the source with the client of `builder` instead
+    /// of one of the crate's own, so that its proxies, its certificates and
+    /// its timeouts apply to them. The source turns redirects off in it,
+    /// whatever the builder says: a request that carries the key follows
+    /// none.
+    ///
+    /// It takes a builder and not a client, since a client that is built
+    /// cannot be held to that.
+    ///
+    /// ```no_run
+    /// # fn run(ca: sous_client::reqwest::Certificate) -> sous_client::Result<()> {
+    /// use sous_client::ApiKey;
+    /// use sous_client::reqwest::Client;
+    ///
+    /// let key = ApiKey::new("https://tikti.internal/v1/oauth2/token", "sk_live")?
+    ///     .with_http_client_builder(Client::builder().add_root_certificate(ca))?;
+    /// # let _ = key;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_http_client_builder(mut self, builder: reqwest::ClientBuilder) -> Result<Self> {
+        let http = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(Error::Http)?;
         self.http = Some(http);
-        self
+        Ok(self)
     }
 
     /// How long before its expiry a token is renewed: 60 s by default, and
@@ -219,11 +331,51 @@ impl ApiKey {
         self
     }
 
-    pub(crate) fn http_client_or(mut self, http: &reqwest::Client) -> Self {
+    /// Makes the requests of the source with `http`, the client of the
+    /// crate's own that a [`Client`](crate::Client) sends its calls with,
+    /// unless the source has one already.
+    pub(crate) fn sharing_own_client(mut self, http: &reqwest::Client) -> Self {
         if self.http.is_none() {
             self.http = Some(http.clone());
         }
         self
+    }
+
+    /// The token that [`token`](TokenSource::token) gives, with when it
+    /// expires, for a caller that stores the token or shows how long it
+    /// lasts.
+    ///
+    /// ```no_run
+    /// # async fn run() -> sous_client::Result<()> {
+    /// use sous_client::ApiKey;
+    ///
+    /// let key = ApiKey::new("https://tikti.example.com/v1/oauth2/token", "sk_live")?;
+    /// let token = key.access_token().await?;
+    /// println!("a token until {:?}", token.expires_at);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn access_token(&self) -> Result<AccessToken> {
+        let mut state = self.state.lock().await;
+        let now = Instant::now();
+        if let Some(cached) = &state.token {
+            if now < cached.refresh_at {
+                return Ok(cached.access_token());
+            }
+        }
+        match self.exchange(&mut state).await {
+            Ok(token) => Ok(token),
+            // A token that has not expired keeps serving while Tikti is
+            // out of reach, and the next exchange waits a while instead of
+            // following each call.
+            Err(err) => match &mut state.token {
+                Some(cached) if now < cached.expires_at => {
+                    cached.refresh_at = now + RENEWAL_PAUSE.min((cached.expires_at - now) / 2);
+                    Ok(cached.access_token())
+                }
+                _ => Err(err),
+            },
+        }
     }
 
     fn http(&self) -> Result<reqwest::Client> {
@@ -245,17 +397,25 @@ impl ApiKey {
                 let answer = http
                     .get(provider)
                     .header(ACCEPT, "application/json")
+                    .timeout(self.exchange_timeout)
                     .send()
                     .await
                     .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?;
-                if !answer.status().is_success() {
-                    let err = Error::from_response(answer).await;
+                let status = answer.status();
+                let headers = answer.headers().clone();
+                let raw = read_bounded(answer)
+                    .await
+                    .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?
+                    .ok_or_else(|| {
+                        token_error(ApiKeyError::Provider(Box::new(Error::Protocol {
+                            operation: "getLoginInfo",
+                            reason: format!("the answer holds more than {MAX_ANSWER_BYTES} bytes"),
+                        })))
+                    })?;
+                if !status.is_success() {
+                    let err = Error::from_answer(status.as_u16(), &headers, &raw);
                     return Err(token_error(ApiKeyError::Provider(Box::new(err))));
                 }
-                let raw = answer
-                    .bytes()
-                    .await
-                    .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?;
                 let info: LoginInfo = serde_json::from_slice(&raw).map_err(|source| {
                     token_error(ApiKeyError::Provider(Box::new(Error::Decode {
                         operation: "getLoginInfo",
@@ -271,7 +431,7 @@ impl ApiKey {
     }
 
     /// Exchanges the key for a new token and caches it.
-    async fn exchange(&self, state: &mut State) -> Result<String> {
+    async fn exchange(&self, state: &mut State) -> Result<AccessToken> {
         let http = self.http()?;
         let token_url = self.token_url(state, &http).await?;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -283,14 +443,19 @@ impl ApiKey {
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(ACCEPT, "application/json")
             .body(form)
+            .timeout(self.exchange_timeout)
             .send()
             .await
             .map_err(|e| token_error(ApiKeyError::Http(e)))?;
         let status = answer.status().as_u16();
-        let raw = answer
-            .bytes()
+        let raw = read_bounded(answer)
             .await
-            .map_err(|e| token_error(ApiKeyError::Http(e)))?;
+            .map_err(|e| token_error(ApiKeyError::Http(e)))?
+            .ok_or_else(|| {
+                token_error(ApiKeyError::TooLarge {
+                    limit: MAX_ANSWER_BYTES,
+                })
+            })?;
 
         #[derive(Default, Deserialize)]
         struct Answer {
@@ -316,38 +481,24 @@ impl ApiKey {
         if body.access_token.is_empty() || lifetime == 0 {
             return Err(token_error(ApiKeyError::NoToken));
         }
-        let lifetime = Duration::from_secs(lifetime);
+        let lifetime = Duration::from_secs(lifetime).min(MAX_LIFETIME);
         let now = Instant::now();
         let margin = self.renew_before.min(lifetime / 2);
-        state.token = Some(Cached {
-            value: body.access_token.clone(),
+        let cached = Cached {
+            value: body.access_token,
             refresh_at: now + (lifetime - margin),
             expires_at: now + lifetime,
-        });
-        Ok(body.access_token)
+            system_expires_at: SystemTime::now() + lifetime,
+        };
+        let token = cached.access_token();
+        state.token = Some(cached);
+        Ok(token)
     }
 }
 
 impl TokenSource for ApiKey {
     fn token(&self) -> BoxFuture<'_, Result<String>> {
-        Box::pin(async move {
-            let mut state = self.state.lock().await;
-            let now = Instant::now();
-            if let Some(cached) = &state.token {
-                if now < cached.refresh_at {
-                    return Ok(cached.value.clone());
-                }
-            }
-            match self.exchange(&mut state).await {
-                Ok(token) => Ok(token),
-                // A token that has not expired keeps serving while Tikti is
-                // out of reach.
-                Err(err) => match &state.token {
-                    Some(cached) if now < cached.expires_at => Ok(cached.value.clone()),
-                    _ => Err(err),
-                },
-            }
-        })
+        Box::pin(async move { Ok(self.access_token().await?.token) })
     }
 
     fn renew<'a>(&'a self, rejected: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
@@ -360,7 +511,8 @@ impl TokenSource for ApiKey {
                 }
             }
             state.token = None;
-            self.exchange(&mut state).await.map(Some)
+            let renewed = self.exchange(&mut state).await?;
+            Ok(Some(renewed.token))
         })
     }
 }
@@ -380,4 +532,132 @@ pub(crate) fn http_url(name: &str, raw: &str) -> Result<Url> {
         )));
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    /// A token URL that gives `tok-1` for an hour, once, and then answers
+    /// every exchange with `then`.
+    async fn one_token_then(then: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "tok-1", "token_type": "Bearer", "expires_in": 3600
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(then)
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// Makes the token of `source` due for renewal, with `left` of its
+    /// lifetime to go.
+    async fn due_for_renewal(source: &ApiKey, left: Duration) {
+        let mut state = source.state.lock().await;
+        let cached = state.token.as_mut().expect("a token");
+        cached.refresh_at = Instant::now();
+        cached.expires_at = Instant::now() + left;
+    }
+
+    async fn exchanges(server: &MockServer) -> usize {
+        server.received_requests().await.unwrap_or_default().len()
+    }
+
+    /// The error of a token source that an [`ApiKey`] gave.
+    fn api_key_error(err: &Error) -> &ApiKeyError {
+        match err {
+            Error::Token(inner) => inner.downcast_ref().expect("an ApiKeyError"),
+            other => panic!("not a token error: {other:?}"),
+        }
+    }
+
+    /// A token URL, or a control plane, that does not answer must not hold
+    /// every call that waits for a token: each request of an exchange has a
+    /// bound of its own.
+    #[tokio::test]
+    async fn a_request_of_an_exchange_ends_at_its_bound() {
+        let slow = ResponseTemplate::new(200)
+            .set_delay(Duration::from_secs(30))
+            .set_body_json(json!({"access_token": "tok", "expires_in": 60}));
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(slow)
+            .mount(&server)
+            .await;
+        let bound = Duration::from_millis(200);
+
+        let mut source = ApiKey::new(&format!("{}/token", server.uri()), "sk").expect("source");
+        assert_eq!(source.exchange_timeout, Duration::from_secs(15));
+        source.exchange_timeout = bound;
+        let started = Instant::now();
+        let err = source.access_token().await.expect_err("no answer");
+        assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+        match api_key_error(&err) {
+            ApiKeyError::Http(cause) => assert!(cause.is_timeout(), "{cause}"),
+            other => panic!("not a timeout: {other:?}"),
+        }
+
+        let mut source = ApiKey::from_provider(&server.uri(), "sk").expect("source");
+        source.exchange_timeout = bound;
+        let started = Instant::now();
+        let err = source.access_token().await.expect_err("no answer");
+        assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+        match api_key_error(&err) {
+            ApiKeyError::Provider(cause) => {
+                assert!(
+                    matches!(&**cause, Error::Http(cause) if cause.is_timeout()),
+                    "{cause}"
+                );
+            }
+            other => panic!("not a timeout: {other:?}"),
+        }
+    }
+
+    /// Calls go on with the token they have, and the next exchange waits a
+    /// while instead of following each of them.
+    #[tokio::test]
+    async fn a_renewal_that_failed_is_not_tried_again_at_once() {
+        let server = one_token_then(ResponseTemplate::new(503)).await;
+        let source = ApiKey::new(&format!("{}/token", server.uri()), "sk").expect("source");
+        let first = source.access_token().await.expect("first");
+        due_for_renewal(&source, Duration::from_secs(60)).await;
+
+        assert_eq!(source.access_token().await.expect("kept"), first);
+        assert_eq!(exchanges(&server).await, 2, "the renewal was tried");
+        for _ in 0..3 {
+            assert_eq!(source.access_token().await.expect("kept again"), first);
+        }
+        assert_eq!(exchanges(&server).await, 2, "and not again at once");
+
+        // The pause is ten seconds, or half of what the token has left.
+        let pause = |source: &ApiKey| {
+            let state = source.state.try_lock().expect("no call under way");
+            let cached = state.token.as_ref().expect("a token");
+            cached.refresh_at.saturating_duration_since(Instant::now())
+        };
+        let long = pause(&source);
+        assert!(
+            long > Duration::from_secs(9) && long <= RENEWAL_PAUSE,
+            "{long:?}"
+        );
+        due_for_renewal(&source, Duration::from_secs(4)).await;
+        assert_eq!(source.access_token().await.expect("kept"), first);
+        let short = pause(&source);
+        assert!(
+            short > Duration::from_secs(1) && short <= Duration::from_secs(2),
+            "{short:?}"
+        );
+    }
 }

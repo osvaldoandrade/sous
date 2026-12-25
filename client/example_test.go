@@ -63,6 +63,20 @@ func ExampleNewAPIKeySource() {
 	fmt.Println("logged in as", who.Sub, "of", c.Tenant())
 }
 
+// The token of an API key with when it expires, for a program that stores
+// the token or hands it to another tool.
+func ExampleAPIKeySource_AccessToken() {
+	tokens, err := client.NewAPIKeySource(os.Getenv("SOUS_API_KEY"), client.APIKeyOptions{BaseURL: "http://localhost:8080"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	token, err := tokens.AccessToken(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("a token until", token.ExpiresAt.Format(time.RFC3339))
+}
+
 // Every function of the namespace, page after page.
 func ExampleFunctionsService_List() {
 	c, err := client.New(client.Options{BaseURL: "http://localhost:8080", Tenant: "acme", TokenSource: client.StaticToken(os.Getenv("SOUS_TOKEN"))})

@@ -127,7 +127,8 @@ type WebRequest struct {
 	// Method is the HTTP method; GET when empty.
 	Method string
 	// Path is the rest of the path, below the function, which it receives in
-	// rawPath. Its segments are escaped one by one, so its slashes stay.
+	// rawPath. Its segments are escaped one by one, so its slashes stay. A
+	// segment "." or ".." is refused: it would leave the function.
 	Path string
 	// Query is the query string the function receives.
 	Query url.Values
@@ -158,7 +159,9 @@ type WebResponse struct {
 //
 // The gateway marks the answers of functions (api.HeaderAnswerFrom), so a
 // function may answer in the error envelope of Sous. Without the mark, as from
-// a gateway older than it, an answer in the error envelope is the gateway's.
+// a gateway older than it, an answer is the gateway's only with a status of
+// 400 or more, a JSON content type and an error envelope whose code starts
+// with CS_. An answer of the function never renews a token.
 //
 // A request with an Idempotency-Key runs the function once, so the client
 // may repeat it, whatever its method. Without a key only a GET or a HEAD is
@@ -177,7 +180,11 @@ func (s *InvocationsService) HTTP(ctx context.Context, req WebRequest, opts ...C
 		return nil, err
 	}
 	if req.Path != "" {
-		path += "/" + subpath(req.Path)
+		below, err := subpath(req.Path)
+		if err != nil {
+			return nil, err
+		}
+		path += "/" + below
 	}
 	method := req.Method
 	if method == "" {

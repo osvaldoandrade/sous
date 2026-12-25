@@ -48,7 +48,9 @@ type Store interface {
 }
 
 // BundleCache keeps bundles that were read and checked, by digest. A digest
-// names its content, so an entry never goes stale.
+// names its content, so an entry never goes stale. Get returns the bytes Put
+// was given, the same ones every time, and nobody changes the bytes of a
+// bundle: whoever runs the function knows a bundle again by them.
 type BundleCache interface {
 	Get(sha256 string) ([]byte, bool)
 	Put(sha256 string, raw []byte)
@@ -133,6 +135,8 @@ func (t Target) names(req domain.InvocationRequest) bool {
 // Code is the bundle of a target, checked against its digest and, when the
 // version is signed, against its signature.
 type Code struct {
+	// Bundle are the bytes of the bundle, which are never changed: those a
+	// cache keeps are given to every invocation of the version.
 	Bundle []byte
 	// Cold says that the bundle had to be read.
 	Cold bool

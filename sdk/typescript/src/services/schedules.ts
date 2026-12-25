@@ -1,4 +1,4 @@
-import type { CreateScheduleRequest, List, Schedule } from "../models.js";
+import type { CreateScheduleRequest, List, Schedule, UpdateScheduleRequest } from "../models.js";
 import type { PageOptions, RequestOptions, WriteOptions } from "../options.js";
 import { eachItem, pageQuery } from "../pages.js";
 import { path } from "../paths.js";
@@ -37,6 +37,21 @@ export class SchedulesService extends Service {
     return this.transport.json({
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/schedules/${name}`,
+      signal: options.signal,
+    });
+  }
+
+  /**
+   * Replaces the rule, the overlap policy, the function and the payload of a
+   * schedule; a field left out takes its default, as on create
+   * (updateSchedule).
+   */
+  async update(name: string, request: UpdateScheduleRequest, options: WriteOptions = {}): Promise<Schedule> {
+    return this.transport.json({
+      method: "PUT",
+      path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/schedules/${name}`,
+      json: request,
+      idempotencyKey: options.idempotencyKey,
       signal: options.signal,
     });
   }

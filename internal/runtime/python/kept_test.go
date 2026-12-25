@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os/exec"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -77,6 +78,37 @@ func runs(t *testing.T, out rt.ExecutionOutput) int {
 	}
 	body(t, out, &got)
 	return got.Runs
+}
+
+// The runner looks for python3 when it has to start an interpreter, and not
+// for an invocation that the interpreter it kept serves: that one runs
+// already, and the search of the PATH would be a fifth of what such an
+// invocation takes.
+func TestAKeptInterpreterIsNotLookedForAgain(t *testing.T) {
+	skipIfNoPython3(t)
+	r := keptRunner(t, newDoubles(t), 0)
+	searches := 0
+	r.lookPath = func(name string) (string, error) {
+		searches++
+		return exec.LookPath(name)
+	}
+	bundle := buildPyBundle(t, defaultManifest(), counting)
+	for n := 1; n <= 3; n++ {
+		if got := runs(t, r.Execute(t.Context(), bundle, invocationOf(n, "", 10*time.Second))); got != n {
+			t.Fatalf("invocation %d counted %d: the interpreter was not kept", n, got)
+		}
+	}
+	if searches != 1 {
+		t.Fatalf("three invocations of one kept interpreter searched the PATH %d times, want once, to start it", searches)
+	}
+	// An interpreter that has to be started is looked for, and one that is
+	// not found fails the invocation as before.
+	r.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	other := buildPyBundle(t, defaultManifest(), counting+"# another version\n")
+	out := r.Execute(t.Context(), other, invocationOf(4, "", 10*time.Second))
+	if out.Status != "error" || out.Error == nil || out.Error.Type != "RuntimeUnavailable" || !strings.Contains(out.Error.Message, "python3 not on PATH") {
+		t.Fatalf("without python3 on the PATH: %s %+v", out.Status, out.Error)
+	}
 }
 
 // A kept interpreter serves the next invocations of its version: the module
@@ -334,30 +366,36 @@ def handler(event, ctx):
 	manifest.Limits.MemoryMB = 512
 	manifest.Limits.TimeoutMS = 30000
 	bundle := buildPyBundle(t, manifest, src)
+	// As many threads as the machine has processors: a machine busy with
+	// other work gives the function its share by its threads.
+	threads := goruntime.NumCPU()
 	for name, event := range map[string]map[string]any{
 		// Ended by the system.
-		"a function that does not stop": {"threads": 4},
-		// 4.4 s of the 4 s a deadline of 3 s allows, then an answer.
-		"a function that stops past its share": {"threads": 4, "until": 4.4},
+		"a function that does not stop": {"threads": threads},
+		// 11.4 s of the 11 s a deadline of 10 s allows, then an answer.
+		"a function that stops past its share": {"threads": threads, "until": 11.4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := keptRunner(t, newDoubles(t), 0)
-			// A deadline of 3 s allows 4 s of processor time.
-			if got := runs(t, r.Execute(t.Context(), bundle, invocationOf(1, "", 3*time.Second))); got != 1 {
+			// A deadline of 10 s allows 11 s of processor time, which four
+			// threads use in about three on a machine that does nothing
+			// else. A shorter deadline leaves a loaded machine no room: 4 s
+			// of processor time within 3 s are more than it gives.
+			if got := runs(t, r.Execute(t.Context(), bundle, invocationOf(1, "", 10*time.Second))); got != 1 {
 				t.Fatalf("the first invocation counted %d", got)
 			}
-			req := invocationOf(2, "", 3*time.Second)
+			req := invocationOf(2, "", 10*time.Second)
 			req.Event = event
 			started := time.Now()
 			out := r.Execute(t.Context(), bundle, req)
 			elapsed := time.Since(started)
-			if out.Status != "error" || out.Error == nil || out.Error.Type != rt.ErrorTypeCPULimit || !strings.Contains(out.Error.Message, "4 seconds of processor time") {
+			if out.Status != "error" || out.Error == nil || out.Error.Type != rt.ErrorTypeCPULimit || !strings.Contains(out.Error.Message, "11 seconds of processor time") {
 				t.Fatalf("after %v: %s %+v", elapsed, out.Status, out.Error)
 			}
-			if elapsed > 2800*time.Millisecond {
-				t.Fatalf("ended after %v; the deadline was 3 s", elapsed)
+			if elapsed > 9800*time.Millisecond {
+				t.Fatalf("ended after %v; the deadline was 10 s", elapsed)
 			}
-			if got := runs(t, r.Execute(t.Context(), bundle, invocationOf(3, "", 3*time.Second))); got != 1 {
+			if got := runs(t, r.Execute(t.Context(), bundle, invocationOf(3, "", 10*time.Second))); got != 1 {
 				t.Fatalf("after an invocation past its processor time the next one counted %d", got)
 			}
 		})

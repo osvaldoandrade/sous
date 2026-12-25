@@ -37,6 +37,14 @@ func (caller) Introspect(_ context.Context, token string) (authz.Principal, erro
 // tenant acme behind the alias prod.
 func directGateway(t *testing.T, inv invoke.Invoker, change ...func(*config.Config)) (*httptest.Server, *int) {
 	t.Helper()
+	return directGatewayAt(t, inv, nil, change...)
+}
+
+// directGatewayAt is directGateway with the request rates counted on the
+// clock now, for the tests that say how many requests a rate lets through:
+// on the clock of the machine a slow run refills what it should find empty.
+func directGatewayAt(t *testing.T, inv invoke.Invoker, now func() time.Time, change ...func(*config.Config)) (*httptest.Server, *int) {
+	t.Helper()
 	cfg := cefastest.Start(t).Config()
 	for _, c := range change {
 		c(&cfg)
@@ -54,7 +62,7 @@ func directGateway(t *testing.T, inv invoke.Invoker, change ...func(*config.Conf
 		published++
 		return nil
 	}}
-	s := &server{cfg: cfg, store: store, broker: broker, invoker: inv, idemStore: store.Idempotency()}
+	s := &server{cfg: cfg, store: store, broker: broker, invoker: inv, idemStore: store.Idempotency(), now: now}
 	server := httptest.NewServer(s.router(caller{}))
 	t.Cleanup(server.Close)
 	return server, &published

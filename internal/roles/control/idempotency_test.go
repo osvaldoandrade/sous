@@ -122,3 +122,33 @@ func TestAKeyedInvocationRunsAsTheActivationOfItsKey(t *testing.T) {
 		t.Fatalf("another key ran as the same activation: %d %v", other.Code, second)
 	}
 }
+
+// A PUT of a schedule with an Idempotency-Key takes effect once, as the other
+// PUTs of the control plane do: repeated, it gets the stored answer and does
+// not change the schedule again, and another body with the key is a
+// conflict.
+func TestAnUpdateOfAScheduleHonoursAnIdempotencyKey(t *testing.T) {
+	a := newAdminRouter(t)
+	if rec := a.do(http.MethodPost, nsPath+"schedules", `{"name":"nightly","every_seconds":60,"ref":{"function":"fn1"}}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	faster := `{"every_seconds":30,"ref":{"function":"fn1"}}`
+	first := a.doKeyed("update-keyed-1", http.MethodPut, nsPath+"schedules/nightly", faster)
+	if first.Code != http.StatusOK || first.Header().Get(idempotent.ReplayHeader) != "" {
+		t.Fatalf("the update: %d %v %s", first.Code, first.Header(), first.Body)
+	}
+	if rec := a.do(http.MethodPut, nsPath+"schedules/nightly", `{"every_seconds":90,"ref":{"function":"fn1"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("an update without the key: %d %s", rec.Code, rec.Body)
+	}
+	again := a.doKeyed("update-keyed-1", http.MethodPut, nsPath+"schedules/nightly", faster)
+	if again.Code != http.StatusOK || again.Header().Get(idempotent.ReplayHeader) != "1" || again.Body.String() != first.Body.String() {
+		t.Fatalf("the update again with its key: %d %v %s", again.Code, again.Header(), again.Body)
+	}
+	other := a.doKeyed("update-keyed-1", http.MethodPut, nsPath+"schedules/nightly", `{"every_seconds":45,"ref":{"function":"fn1"}}`)
+	if other.Code != http.StatusConflict || parseErrorCode(t, other.Body.Bytes()) != cserrors.CSIdempotencyConflict {
+		t.Fatalf("another body with the key: %d %s", other.Code, other.Body)
+	}
+	if got := a.want(http.StatusOK, http.MethodGet, nsPath+"schedules/nightly", ""); got["every_seconds"] != 90.0 {
+		t.Fatalf("the schedule after the replay and the conflict: %v, want every 90 s", got)
+	}
+}

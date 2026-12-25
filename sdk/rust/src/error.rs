@@ -1,6 +1,6 @@
 //! The error of every call.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use reqwest::header::HeaderMap;
@@ -119,6 +119,11 @@ pub enum Error {
         /// Why.
         reason: String,
     },
+
+    /// The system gave no random bytes for the `Idempotency-Key`s a deploy
+    /// makes. Nothing was sent.
+    #[error("could not make an Idempotency-Key: {0}")]
+    Random(#[source] std::io::Error),
 }
 
 fn api_display(status: u16, code: &ErrorCode, message: &str, request_id: Option<&str>) -> String {
@@ -262,23 +267,50 @@ fn message_of(status: u16, body: &[u8]) -> String {
     text.to_owned()
 }
 
-/// Whether an answer of the gateway outside 2xx is the gateway's own error and
-/// not the function's answer. The gateway marks the answers of functions with
-/// `X-CS-Answer-From: function`; without the mark, as from a gateway older than
-/// it, an answer in the error envelope is the gateway's.
-pub(crate) fn is_gateway_error(headers: &HeaderMap, body: &[u8]) -> bool {
-    !is_marked_as_function(headers) && is_envelope(body)
+/// Whether an answer of the gateway is the gateway's own error and not the
+/// function's answer. The gateway marks the answers of functions with
+/// `X-CS-Answer-From: function`. An answer without the mark, as every answer
+/// of a gateway older than it, is the gateway's only with a status of 400 or
+/// more, a JSON content type and the error envelope with a code that starts
+/// with `CS_`: a function may answer anything else, and its answer is never
+/// an error, a reason to renew a token or a reason to send the request again.
+pub(crate) fn is_gateway_error(status: u16, headers: &HeaderMap, body: &[u8]) -> bool {
+    may_be_gateway_error(status, headers) && is_envelope(body)
+}
+
+/// What the status and the headers of an answer of the gateway say of
+/// [`is_gateway_error`], before its body is read.
+pub(crate) fn may_be_gateway_error(status: u16, headers: &HeaderMap) -> bool {
+    status >= 400 && !is_marked_as_function(headers) && is_json(headers)
 }
 
 /// Whether the gateway marked an answer as the function's.
-pub(crate) fn is_marked_as_function(headers: &HeaderMap) -> bool {
+fn is_marked_as_function(headers: &HeaderMap) -> bool {
     headers
         .get("x-cs-answer-from")
         .is_some_and(|v| v.as_bytes() == b"function")
 }
 
+/// Whether the `Content-Type` of an answer names JSON: `application/json`, or
+/// a type that ends in `+json`, whatever its case and its parameters.
+fn is_json(headers: &HeaderMap) -> bool {
+    let Some(value) = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media_type = value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json" || media_type.ends_with("+json")
+}
+
 /// Whether a body is an error envelope of the API: an object `error` with a
-/// `code`.
+/// `code` that starts with `CS_`.
 fn is_envelope(body: &[u8]) -> bool {
     #[derive(Deserialize)]
     struct Envelope {
@@ -288,13 +320,33 @@ fn is_envelope(body: &[u8]) -> bool {
     struct Code {
         code: String,
     }
-    serde_json::from_slice::<Envelope>(body).is_ok_and(|e| !e.error.code.is_empty())
+    serde_json::from_slice::<Envelope>(body).is_ok_and(|e| e.error.code.starts_with("CS_"))
 }
 
-/// The `Retry-After` of an answer, in whole seconds as the API sends it.
+/// The wait the `Retry-After` of an answer asks for: a number of seconds, as
+/// the API sends it, or an HTTP date, as a proxy in front of it may. `None`
+/// without the header, for one that is neither, and for a wait of 0 or a date
+/// that has passed, which ask for no wait of their own: a call then waits the
+/// backoff of its policy.
 pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    value.trim().parse::<u64>().ok().map(Duration::from_secs)
+    retry_after_at(headers, SystemTime::now())
+}
+
+/// [`retry_after`] at the time `now`.
+fn retry_after_at(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let wait = match value.parse::<u64>() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(_) => httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(now)
+            .ok()?,
+    };
+    (!wait.is_zero()).then_some(wait)
 }
 
 #[cfg(test)]
@@ -365,6 +417,36 @@ mod tests {
             Error::Api { message, .. } => assert!(message.len() <= MESSAGE_PREFIX_BYTES),
             other => panic!("not an API error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn retry_after_is_seconds_or_a_date_and_zero_is_none() {
+        // Mon, 21 Dec 2026 10:00:00 GMT.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        for (header, want) in [
+            ("3", Some(Duration::from_secs(3))),
+            (" 30 ", Some(Duration::from_secs(30))),
+            (
+                "Mon, 21 Dec 2026 10:00:02 GMT",
+                Some(Duration::from_secs(2)),
+            ),
+            // The forms of a date that HTTP once had.
+            (
+                "Monday, 21-Dec-26 10:01:00 GMT",
+                Some(Duration::from_secs(60)),
+            ),
+            ("Mon Dec 21 10:00:05 2026", Some(Duration::from_secs(5))),
+            ("0", None),
+            ("Mon, 21 Dec 2026 10:00:00 GMT", None),
+            ("Mon, 21 Dec 2026 09:59:00 GMT", None),
+            ("soon", None),
+            ("-1", None),
+            ("1.5", None),
+        ] {
+            let got = retry_after_at(&headers(&[("retry-after", header)]), now);
+            assert_eq!(got, want, "Retry-After: {header}");
+        }
+        assert_eq!(retry_after_at(&HeaderMap::new(), now), None);
     }
 
     #[test]

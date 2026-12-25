@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/app/invocation/livelog"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -135,14 +136,15 @@ func New(deps roles.Deps) (*Executor, error) {
 		liveLogs:           livelog.Options{MaxBytes: cfg.CSInvokerPool.Limits.MaxLogBytes, Metrics: deps.Metrics},
 	}
 	e.exposeCounts()
-	functionKV := runtimeKV{store: deps.Store}
-	functionPublisher := newRuntimePublisher(deps.Broker, cfg)
+	functionKV := hostservices.NewKV(deps.Store)
+	functionPublisher := hostservices.NewPublisher(deps.Broker, cfg)
 	caps := cfg.CSInvokerPool.Limits
 	wiring := runtime.Wiring{
 		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
-		IsolatePython: isolatesPython(cfg.CSInvokerPool),
-		Code:          runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
+		IsolatePython: isolatesPython(cfg.CSInvokerPool), PythonScratchMB: caps.PythonScratchMB,
+		Code:    runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
+		Bundles: openBundles(cfg.CSInvokerPool),
 	}
 	runtimes := deps.Runtimes.Build(wiring)
 	e.runner = runtime.New(wiring, runtimes)
@@ -155,6 +157,18 @@ func New(deps roles.Deps) (*Executor, error) {
 		e.workers = workers
 	}
 	return e, nil
+}
+
+// openBundles returns where the runtimes keep what they read from the bundles
+// of the functions that run inside the invoker. The bundle cache gives every
+// invocation of a version the same bytes, which the runtimes so read once;
+// with the cache off every invocation comes with bytes of its own, read from
+// the store, and keeping those open would hold them for nothing.
+func openBundles(pool config.InvokerPool) *runtime.OpenBundles {
+	if pool.Cache.BundlesMax <= 0 || pool.Cache.BytesMax <= 0 {
+		return runtime.NewOpenBundles(0, 0)
+	}
+	return runtime.NewOpenBundles(runtime.DefaultOpenBundles, runtime.DefaultOpenBundleBytes)
 }
 
 // newWorkers starts the pool of processes that functions run in, which serve
@@ -170,6 +184,7 @@ func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 		Spare: spare, SpareMin: spareMin, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence, Invoker: wiring.Invoker,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython:         wiring.IsolatePython,
+		PythonScratchMB:       wiring.PythonScratchMB,
 		CodeCacheBytes:        e.cfg.CSInvokerPool.Cache.CodeBytesMax,
 		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
 		Started: e.metrics.FunctionProcess,

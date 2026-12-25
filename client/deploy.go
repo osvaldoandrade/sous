@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/osvaldoandrade/sous/api"
 )
@@ -32,8 +35,9 @@ func entryFile(runtime string) (string, bool) {
 
 // DeployOptions configure Functions.Deploy.
 type DeployOptions struct {
-	// Name is the name of the function; the base name of the directory when
-	// empty.
+	// Name is the name of the function. When it is empty, the function is
+	// the one the manifest names in its name, and the base name of the
+	// directory when the manifest names none.
 	Name string
 	// Alias, when set, is pointed at the new version by the publish.
 	Alias string
@@ -89,9 +93,11 @@ type DeployResult struct {
 	Alias string
 }
 
-// manifest is what Deploy reads of manifest.json: the fields that the server
-// fills a configuration in with, and those that name files.
+// manifest is what Deploy reads of manifest.json: the name of the function,
+// which the server does not read, the fields that the server fills a
+// configuration in with, and those that name files.
 type manifest struct {
+	Name       string `json:"name"`
 	Runtime    string `json:"runtime"`
 	Durability string `json:"durability"`
 	Logs       string `json:"logs"`
@@ -126,6 +132,42 @@ type manifest struct {
 		TailOnSlowMs  int     `json:"tailOnSlowMs"`
 		Probability   float64 `json:"probability"`
 	} `json:"sampling"`
+}
+
+// importPaths returns the files that the imports of the manifest name by
+// path, in the order of their specifiers. A blank path names none, as on the
+// server. A path must be one the server takes a file of a bundle under, since
+// the server reads the import by its path as the manifest writes it:
+// lib/zod.js, not ./lib/zod.js or ../shared/zod.js.
+func (m manifest) importPaths() ([]string, error) {
+	var paths []string
+	for _, spec := range slices.Sorted(maps.Keys(m.Imports)) {
+		p := m.Imports[spec].Path
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if !cleanRelative(p) {
+			return nil, fmt.Errorf("%w: the import %q names %q, which is not a clean relative path inside the function directory: the server refuses such a file name",
+				ErrInvalidArgument, spec, p)
+		}
+		paths = append(paths, p)
+	}
+	return paths, nil
+}
+
+// cleanRelative reports whether name is a path the server takes a file of a
+// bundle under: not empty, not absolute, without a backslash, and without a
+// segment that is empty, "." or "..".
+func cleanRelative(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, `\`) {
+		return false
+	}
+	for segment := range strings.SplitSeq(name, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // configFor returns cfg with the manifest's defaults filled in, as the server
@@ -172,29 +214,53 @@ func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 	return cfg
 }
 
+// functionName is the name of the function a deploy of dir publishes: the one
+// of the options, or else the one the manifest names, or else the base name
+// of the directory.
+func functionName(opts DeployOptions, m manifest, dir string) (string, error) {
+	if opts.Name != "" {
+		return opts.Name, nil
+	}
+	if strings.TrimSpace(m.Name) != "" {
+		return m.Name, nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	name := filepath.Base(abs)
+	if name == string(filepath.Separator) {
+		return "", fmt.Errorf("%w: the directory %s has no name to give the function: name it in the options or in manifest.json", ErrInvalidArgument, dir)
+	}
+	return name, nil
+}
+
 // Deploy publishes the function in dir: it reads manifest.json, creates the
 // function when it does not exist, uploads a draft of its files, and
 // publishes it as a new version, which the publish points Alias at.
 //
+// The function is the one opts names, or else the one the manifest names in
+// its name, or else the one of the base name of dir.
+//
 // The files are manifest.json, the entry file of the runtime the manifest
 // names (function.js for cs-js, function.py for cs-python, module.wasm for
 // cs-wasm), and the files that its imports name by path. None may be outside
-// dir. The publish sends the configuration the version is stored with: the
-// one of opts with the manifest's limits and capabilities filled in, every
-// field explicit, which is what Sign is given to sign. The creation and the
-// publish carry Idempotency-Keys of their own, so that the client can repeat
-// them.
+// dir, nor be read through a symbolic link that leads out of it. An import
+// names its file by a clean relative path, such as lib/zod.js, which is how
+// the server takes the files of a bundle: Deploy refuses another, with
+// ErrInvalidArgument, before it sends anything.
+//
+// The publish sends the configuration the version is stored with: the one of
+// opts with the manifest's limits and capabilities filled in, every field
+// explicit, which is what Sign is given to sign. The creation and the publish
+// carry Idempotency-Keys of their own, so that the client can repeat them.
 func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOptions) (DeployResult, error) {
 	var result DeployResult
-	name := opts.Name
-	if name == "" {
-		abs, err := filepath.Abs(dir)
-		if err != nil {
-			return result, fmt.Errorf("sous: deploy %s: %w", dir, err)
-		}
-		name = filepath.Base(abs)
-	}
 	m, files, err := readFunctionDir(dir)
+	if err != nil {
+		return result, fmt.Errorf("sous: deploy %s: %w", dir, err)
+	}
+	name, err := functionName(opts, m, dir)
 	if err != nil {
 		return result, fmt.Errorf("sous: deploy %s: %w", dir, err)
 	}
@@ -252,7 +318,8 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 	return result, nil
 }
 
-// readFunctionDir reads manifest.json in dir and the files of the bundle.
+// readFunctionDir reads manifest.json in dir and the files of the bundle,
+// through an os.Root of dir: no name and no symbolic link leads out of it.
 func readFunctionDir(dir string) (manifest, map[string][]byte, error) {
 	var m manifest
 	root, err := os.OpenRoot(dir)
@@ -278,14 +345,12 @@ func readFunctionDir(dir string) (manifest, map[string][]byte, error) {
 	if !ok {
 		return m, nil, fmt.Errorf("%w: the manifest names the runtime %q, which is not cs-js, cs-python or cs-wasm", ErrInvalidArgument, m.Runtime)
 	}
-	files := map[string][]byte{"manifest.json": raw}
-	paths := []string{entry}
-	for _, imp := range m.Imports {
-		if imp.Path != "" {
-			paths = append(paths, imp.Path)
-		}
+	imported, err := m.importPaths()
+	if err != nil {
+		return m, nil, err
 	}
-	for _, p := range paths {
+	files := map[string][]byte{"manifest.json": raw}
+	for _, p := range append([]string{entry}, imported...) {
 		if _, done := files[p]; done {
 			continue
 		}

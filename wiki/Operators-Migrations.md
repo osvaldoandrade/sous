@@ -12,9 +12,49 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## A deploy takes the name of the manifest before the name of the directory
+
+`cs fn deploy <dir>` and `Functions.Deploy` of the Go SDK named a function after its directory, unless `--name` or `DeployOptions.Name` named it. They now read the `name` of `manifest.json` first: the function is the one that `--name` or the options name, or else the one the manifest names, or else the one named as the directory. The three SDKs follow this one rule (see [Deploy](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md#deploy)). The Rust SDK already did; `deploy` of `@osvaldoandrade/sous/node`, which failed for a manifest without a `name`, now takes the name of the directory too.
+
+`cs fn init` writes the name of the directory into the manifest, so the two agree until a directory is copied or renamed. What changes is the deploy of a directory whose manifest names another function:
+
+- **A copy, or a directory that was renamed, deploys under the name in its manifest.** `cs fn deploy hello2`, where `hello2/manifest.json` still says `"name": "hello"`, used to create the function `hello2`, and now publishes a new version of `hello`. Before the upgrade, compare the `name` of each manifest with the name of its directory. Where they differ, set the `name` of the manifest to the function meant, or deploy with `--name`. The command prints the function it deployed.
+- **A manifest without a `name`, or with a blank one, deploys as before**, under the name of the directory. A `name` that is not a string is refused before anything is sent.
+- **`cs publish <function> [<dir>]` does not change**: it is given the function.
+- **`cs fn init .` names the function after the working directory.** It used to write `"name": "."`, which a deploy did not read. A deploy now refuses that manifest, as it refuses every name that is `.` or `..`: give it the name of its function.
+
+Nothing changes on the server, which does not read the `name` of a manifest.
+
+## Changing a schedule takes a new action
+
+A schedule is now changed in place: `PUT /v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` replaces its rule, its overlap policy, its function and its payload ([REST API](Developers-REST-API#195-update-schedule)), and `cs schedule update` and `Schedules.Update` of the SDKs call it. Deleting a schedule and creating it again still works, and is the way to rename one.
+
+The route takes an action of its own, `cs:schedule:update`, which no principal holds until the installation grants it: Tikti does not add a new action to a client, a role or a key by itself. An installation grants it as it grants the others ([Tikti IAM](Enabled-Services-Tikti-IAM#authorization)):
+
+1. Add `cs:schedule:update` to the default scopes of the `sous` client of each tenant. The scopes of an API key cannot exceed them.
+2. Add it to the roles and the API keys of whoever should change schedules: as a rule, those that hold `cs:schedule:create`. A principal with `role:admin` needs nothing.
+
+A token carries the scopes it was issued with, so a session has the action from its next token on. Until then a `PUT` of a schedule is answered `403 CS_AUTHZ_DENIED`, and the other routes of schedules work as before. The schedules that exist need nothing: their records and their rules on codeQ stay as they are. A local stack takes its actions when it is created, so `make stack-reset` and `make stack-up` give its user and its keys the new one.
+
+The same release settles requests that cross each other on one name by what the storage holds, where the later write used to win. Of creates of one schedule, subscription or worker binding at the same time, one is answered `201` and the others `409 CS_ALREADY_EXISTS`. A `PUT` of any of the three, and an `:enable` or a `:disable` of a subscription, that crosses the `DELETE` of its target is answered `404 CS_NOT_FOUND`, and the target stays deleted.
+
 ## The Helm chart has no Cadence by default
 
 The chart used to start two `cs-cadence-poller` replicas pointed at `cadence-frontend:7833`, so an installation without Cadence ran pollers that could not connect until it set `replicas.cadencePoller` to 0. Now the defaults are `replicas.cadencePoller: 0` and an empty `config.cs_cadence_poller.cadence.addr`. An installation with Cadence that relied on the old defaults sets both in its values before it upgrades, for example `replicas.cadencePoller: 2` and `cadence.addr: cadence-frontend:7833`; without the address, the poller Deployment is left out and the invokers fail heartbeats with `CS_CADENCE_HEARTBEAT_FAILED` (see [Kubernetes](Operators-Deployment-Kubernetes#cs-cadence-poller)).
+
+## The scratch directory of cs-python has a quota
+
+A cs-python function writes to a scratch directory, which is its working directory and its `/tmp`. Nothing held it to a size: it was a directory on the disk of the invoker, which a function could fill at once, or a little with every invocation of an interpreter that a function process kept. A new setting of the invoker bounds it: `cs_invoker_pool.limits.python_scratch_mb`, how many megabytes the scratch directory of one interpreter may hold besides the files of its bundle. The default is `64`. A missing value or `0` means the default, a value below `0` or above `65536` fails the load of the file, and a file without the setting loads as before. Nothing stored changes. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limit.
+
+What changes for an installation:
+
+1. **With `isolation.python: namespaces` on Linux, the default, the scratch directory moves from disk to memory.** It is now a tmpfs of each interpreter, which holds a copy of the files of the bundle and what the function writes, up to the quota. Add it to the memory of every process with the `invoker` role: for each cs-python function that runs, and each one a kept process keeps, up to `python_scratch_mb` plus the files of its bundle, at most `(workers.max_inflight + isolation.keep) * (python_scratch_mb + largest bundle)`. That memory is not part of the function's `memory_mb`; the bound and how to lower it are in [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function). The temporary directory of the invoker now holds only the files of the bundles, so a volume or an ephemeral-storage limit that was sized for what functions wrote can shrink.
+2. **The pod needs nothing new.** The tmpfs is mounted in the namespaces the invoker creates already, with the system call that mounts the root of the interpreter, so a pod where cs-python runs isolated today runs it so after the upgrade; `/readyz` and `cs_python_isolation_available` say so as before. Only an AppArmor profile of your own that names each mount of the sandbox, instead of allowing `mount`, needs one rule more: a tmpfs on the `/work` of the interpreter's root, `nosuid`, `nodev` and `noexec`.
+3. **Check the functions that write much.** A function that writes more than the quota to its working directory or `/tmp` now fails at the write, with `OSError` (`ENOSPC`), and so does one that kept more than that from one invocation to the next. Raise `python_scratch_mb` for the invoker, since a version cannot ask for more, or have the function remove what it is done with.
+4. **Without namespaces** — `isolation.python: none`, and every system other than Linux, such as macOS — the scratch directory stays on disk, and one invocation may still write what the disk takes. A function process now measures the directory after each answer, and replaces an interpreter that left more than the quota there: its directory is removed, and the next invocation starts an interpreter again, with an empty `/tmp` and a fresh import. For a function with many files in its bundle the measure takes milliseconds, after each answer.
+5. **No file a cs-python function writes grows beyond the quota**, or beyond the version's `memory_mb` when that is less; it was `memory_mb` alone. The write fails with `OSError` (`EFBIG`), also under `cs fn test`, whose quota is the default.
+
+There is no setting that brings the unbounded directory back. A large `python_scratch_mb` comes closest, with its memory. The previous release ignores the setting, and nothing stored depends on it.
 
 ## cs-python functions are handlers
 
@@ -191,7 +231,7 @@ One release closes several ways a function could reach outside its own tenant. T
 
 The exit statuses keep their meaning, with one change: an answer of the API with a `4xx` status now exits `1`, as a request the API refused, and `2` is kept for what may work if repeated: a `5xx`, a `429` and no answer.
 
-The session of `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory, the first time the new `cs` runs, and the old file is removed. `cs fn test` no longer gives a function an in-memory `cs.kv` and a `cs.codeq` that sends nothing: a call to either, or to `cs.http`, fails and says so.
+The session of `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory, the first time the new `cs` runs, and the old file is removed. `cs fn test` no longer gives a function an in-memory `cs.kv` and a `cs.codeq` that sends nothing: a call to either, or to `cs.http`, fails and says so, unless `--stack` gives the run the real services of a stack.
 
 ## The CLI logs in with a Tikti API key
 

@@ -85,8 +85,14 @@ func (c *cli) initFunction(dir, runtimeFlag, templateName string) error {
 		return failure.Usage("unknown template "+quote(templateName)+" for "+runtimeFlag,
 			"use one of "+strings.Join(templates.Names(rt), ", ")+"; cs fn init --list shows them all")
 	}
+	// The base name of the directory as a deploy takes it, so that the
+	// function of "." is named after the working directory.
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return failure.Wrap(err, "could not tell the name of the directory "+dir, "")
+	}
 	files, err := templates.Render(rt, templateName, templates.Variables{
-		Name:       filepath.Base(filepath.Clean(dir)),
+		Name:       filepath.Base(abs),
 		SDKVersion: templates.SDKVersion(c.app.Version.Version),
 	})
 	if err != nil {

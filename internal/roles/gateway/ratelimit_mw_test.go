@@ -35,6 +35,13 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
+// Advance moves the clock on by d.
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 func TestInvokeTargetOf(t *testing.T) {
 	cases := []struct {
 		path string
@@ -122,9 +129,14 @@ func TestRateLimitMiddlewareBypassesNonInvokePaths(t *testing.T) {
 // CS_RATE_LIMITED and a Retry-After, while the other functions of its tenant
 // go on: its refused requests do not use up the rate of the tenant.
 func TestAFunctionOverItsRateIsRefusedAlone(t *testing.T) {
-	server, _ := directGateway(t, invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
+	// The rates are counted on a clock that stands still: on the clock of
+	// the machine, a run slow enough refills the function's rate after half
+	// a second and the tenant's after a tenth, and finds a request let
+	// through that should be refused.
+	clk := newFakeClock(time.Unix(1_700_000_000, 0))
+	server, _ := directGatewayAt(t, invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		return domain.InvocationResult{ActivationID: req.ActivationID, Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}}, nil
-	}), func(cfg *config.Config) {
+	}), clk.Now, func(cfg *config.Config) {
 		cfg.CSHTTPGateway.RateLimits.TenantRPS = 10
 		cfg.CSHTTPGateway.RateLimits.FunctionRPS = 2
 	})
@@ -166,5 +178,14 @@ func TestAFunctionOverItsRateIsRefusedAlone(t *testing.T) {
 	}
 	if status, _, code, message := call("last"); status != http.StatusTooManyRequests || code != cserrors.CSRateLimited || message != "tenant rate limit exceeded" {
 		t.Fatalf("the call over the rate of the tenant: %d %s %q", status, code, message)
+	}
+	// Half a second on, the function has one request of its rate again, and
+	// the tenant five of its own.
+	clk.Advance(500 * time.Millisecond)
+	if status, _, code, _ := call("pay"); status != http.StatusOK {
+		t.Fatalf("a call of pay half a second later: %d %s", status, code)
+	}
+	if status, _, code, message := call("pay"); status != http.StatusTooManyRequests || message != "function rate limit exceeded" {
+		t.Fatalf("the next call of pay: %d %s %q", status, code, message)
 	}
 }

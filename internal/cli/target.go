@@ -106,6 +106,8 @@ func (c *cli) target() (target, error) {
 	if key := strings.TrimSpace(c.env(EnvCredential)); key != "" {
 		t.Credential, t.CredentialFrom = profile.Credential{APIKey: key}, EnvCredential
 	} else if token := strings.TrimSpace(c.env(EnvToken)); token != "" {
+		// A token given as it is comes from no exchange that says when it
+		// expires: only its exp claim does, when it is a JWT with one.
 		t.Credential, t.CredentialFrom = profile.Credential{Token: token, TokenExpiresAt: profile.TokenExpiry(token)}, EnvToken
 	}
 	return t, nil

@@ -92,6 +92,63 @@ func TestFakePersistence_FunctionDelegationForAllMethods(t *testing.T) {
 	}
 }
 
+// The fake keeps no records, so a create finds every name free and a replace
+// finds the record it was given: without functions of their own, both store
+// as the put of their record does.
+func TestFakePersistence_CreateAndReplaceStoreAsThePut(t *testing.T) {
+	ctx := context.Background()
+	want := errors.New("boom")
+	var put []string
+	f := &FakePersistence{
+		PutScheduleFn: func(_ context.Context, rec domain.Schedule) error {
+			put = append(put, "schedule "+rec.Name)
+			return want
+		},
+		PutWorkerBindingFn: func(_ context.Context, rec domain.WorkerBinding) error {
+			put = append(put, "worker "+rec.Name)
+			return want
+		},
+		PutSubscriptionBindingFn: func(_ context.Context, rec domain.Subscription) error {
+			put = append(put, "subscription "+rec.Name)
+			return want
+		},
+	}
+	for _, call := range []struct {
+		name string
+		do   func() error
+	}{
+		{"CreateSchedule", func() error { return f.CreateSchedule(ctx, domain.Schedule{Name: "new"}) }},
+		{"ReplaceSchedule", func() error {
+			return f.ReplaceSchedule(ctx, domain.Schedule{Name: "read"}, domain.Schedule{Name: "next"})
+		}},
+		{"CreateWorkerBinding", func() error { return f.CreateWorkerBinding(ctx, domain.WorkerBinding{Name: "new"}) }},
+		{"ReplaceWorkerBinding", func() error {
+			return f.ReplaceWorkerBinding(ctx, domain.WorkerBinding{Name: "read"}, domain.WorkerBinding{Name: "next"})
+		}},
+		{"CreateSubscriptionBinding", func() error { return f.CreateSubscriptionBinding(ctx, domain.Subscription{Name: "new"}) }},
+		{"ReplaceSubscriptionBinding", func() error {
+			return f.ReplaceSubscriptionBinding(ctx, domain.Subscription{Name: "read"}, domain.Subscription{Name: "next"})
+		}},
+	} {
+		if err := call.do(); !errors.Is(err, want) {
+			t.Errorf("%s = %v, want what the put returns", call.name, err)
+		}
+	}
+	if got, want := strings.Join(put, ", "), "schedule new, schedule next, worker new, worker next, subscription new, subscription next"; got != want {
+		t.Fatalf("put %s, want %s", got, want)
+	}
+
+	// A function of its own answers instead of the put.
+	f.CreateScheduleFn = func(context.Context, domain.Schedule) error { return persistence.ErrExists }
+	f.ReplaceScheduleFn = func(context.Context, domain.Schedule, domain.Schedule) error { return persistence.ErrNotFound }
+	if err := f.CreateSchedule(ctx, domain.Schedule{}); !errors.Is(err, persistence.ErrExists) {
+		t.Fatalf("CreateSchedule with a function = %v", err)
+	}
+	if err := f.ReplaceSchedule(ctx, domain.Schedule{}, domain.Schedule{}); !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("ReplaceSchedule with a function = %v", err)
+	}
+}
+
 // The functions behind the activation records and the schedule runs get the
 // arguments in the order of the interface, and what they return reaches the
 // caller.

@@ -6,8 +6,8 @@ HTTP handler in Rust for WebAssembly. Build `module.wasm` next to this file, the
 [`sous-function`](https://crates.io/crates/sous-function): `#[handler]`
 makes `handle` the export the runtime calls, and the crate exports
 `cs_alloc` and `cs_free` and calls the host safely (`log`, `kv`, `codeq`,
-`http`, `env`, `invoke`). Build it for `wasm32-unknown-unknown`; WASI is
-not available:
+`http`, `env`, `invoke`, `cadence`). Build it for `wasm32-unknown-unknown`;
+WASI is not available:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -38,5 +38,6 @@ AssemblyScript, C or Zig. The module exports `memory`, `cs_alloc(size)`,
 the whole ABI in C: the host functions (`cs_log_write`, `cs_kv_get2`,
 `cs_kv_set`, `cs_kv_del`, `cs_kv_incr`, `cs_kv_set_if`, `cs_codeq_publish`,
 `cs_http_fetch2`, `cs_env_get`, `cs_env_list`, `cs_invoke`,
-`cs_last_error`, `cs_fail`), their statuses and the exports. See
+`cs_cadence_heartbeat`, `cs_last_error`, `cs_fail`), their statuses and the
+exports. See
 https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-WebAssembly.

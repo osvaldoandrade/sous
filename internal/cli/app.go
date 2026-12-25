@@ -24,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cli/output"
 	"github.com/osvaldoandrade/sous/internal/cli/profile"
 	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 	"github.com/osvaldoandrade/sous/internal/version"
 )
 
@@ -62,6 +63,14 @@ type App struct {
 	// Runtimes builds the runtimes that cs fn test runs functions on
 	// besides cs-js. Only the program wires runtimes (internal/archtest).
 	Runtimes runtime.Assembler
+	// Stack opens, for cs fn test --stack, the services of the Sous
+	// installation whose server the file configFile configures, as a
+	// function of tenant reaches them. It fails with a *StackConfigError
+	// when the file cannot be used, and with any other error when the
+	// services do not answer. Nil when this build of cs has no such
+	// services, and --stack says so. Only the program puts concrete
+	// adapters together (internal/archtest).
+	Stack func(ctx context.Context, configFile, tenant string) (StackServices, error)
 	// ReadSecret asks for a secret on the terminal without showing it. ok is
 	// false when standard input is not a terminal.
 	ReadSecret func(prompt string) (secret []byte, ok bool, err error)
@@ -72,6 +81,34 @@ type App struct {
 	// profile cannot be used.
 	Keychain profile.Keychain
 }
+
+// StackServices are the services of a Sous installation as cs fn test
+// --stack gives them to the function it runs, a function of one tenant.
+type StackServices struct {
+	// Wiring is where the keys of the function live, where its messages go
+	// and the sizes its outcome is cut to: those of the installation.
+	Wiring runtime.Wiring
+	// Egress is what the installation checks the hosts of the requests of
+	// the tenant's functions against, its egress policy; nil when the tenant
+	// has none.
+	Egress *egress.Matcher
+	// Close closes what was opened for the run. Nil closes nothing.
+	Close func() error
+}
+
+// StackConfigError is the failure of an App.Stack whose configuration file
+// cannot be used: it cannot be read, or it is not the configuration of a
+// Sous server.
+type StackConfigError struct {
+	// Err says what is wrong with the file.
+	Err error
+}
+
+// Error is what is wrong with the file.
+func (e *StackConfigError) Error() string { return e.Err.Error() }
+
+// Unwrap returns what is wrong with the file.
+func (e *StackConfigError) Unwrap() error { return e.Err }
 
 // Run runs cs with args, the arguments after the name of the program, and
 // returns its exit status.

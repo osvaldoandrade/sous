@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -16,13 +17,31 @@ import (
 type store struct {
 	bindings map[string]domain.WorkerBinding
 	err      error
+	// afterRead, when set, runs once after the next read of a binding by its
+	// name: what another request does between the read of a create or an
+	// update and its write.
+	afterRead func()
 }
 
-func (s *store) PutWorkerBinding(_ context.Context, rec domain.WorkerBinding) error {
+func (s *store) CreateWorkerBinding(_ context.Context, rec domain.WorkerBinding) error {
 	if s.err != nil {
 		return s.err
 	}
+	if _, taken := s.bindings[rec.Name]; taken {
+		return domain.Exists("the name has a worker binding")
+	}
 	s.bindings[rec.Name] = rec
+	return nil
+}
+
+func (s *store) ReplaceWorkerBinding(_ context.Context, read, next domain.WorkerBinding) error {
+	if s.err != nil {
+		return s.err
+	}
+	if stored, ok := s.bindings[read.Name]; !ok || !reflect.DeepEqual(stored, read) {
+		return domain.NotFound("worker binding")
+	}
+	s.bindings[next.Name] = next
 	return nil
 }
 
@@ -31,6 +50,10 @@ func (s *store) GetWorkerBinding(_ context.Context, _, _, name string) (domain.W
 		return domain.WorkerBinding{}, s.err
 	}
 	rec, ok := s.bindings[name]
+	if cross := s.afterRead; cross != nil {
+		s.afterRead = nil
+		cross()
+	}
 	if !ok {
 		return domain.WorkerBinding{}, domain.NotFound("worker binding")
 	}
@@ -234,4 +257,69 @@ func TestCreateWorkerRefusesANameThatIsTaken(t *testing.T) {
 	if rec := st.bindings["payments"]; rec.Tasklist != "activities" || len(tr.changes) != 1 {
 		t.Fatalf("the refused create changed %+v, audited %d", rec, len(tr.changes))
 	}
+}
+
+// A create that finds the name free and, before it stores its binding, is
+// crossed by another create of the name is refused like any taken name, and
+// the binding that was stored stays.
+func TestCreateWorkerThatLosesTheNameIsRefused(t *testing.T) {
+	st, tr := &store{bindings: map[string]domain.WorkerBinding{}}, &trail{}
+	svc := New(st, tr, Options{})
+	st.afterRead = func() { st.bindings["payments"] = domain.WorkerBinding{Name: "payments", Tasklist: "elsewhere"} }
+	_, err := svc.CreateWorker(t.Context(), "acme", "default", payments)
+	var csErr *cserrors.CSError
+	if !errors.Is(err, domain.ErrExists) || !errors.As(err, &csErr) || csErr.Code != cserrors.CSAlreadyExists {
+		t.Fatalf("the create that lost the name = %v, want domain.ErrExists as CS_ALREADY_EXISTS", err)
+	}
+	if rec := st.bindings["payments"]; rec.Tasklist != "elsewhere" || len(tr.changes) != 0 {
+		t.Fatalf("stored %+v, audited %+v", rec, tr.changes)
+	}
+}
+
+// An update that finds the binding and, before it writes, is crossed by its
+// delete does not write the binding back. One that another update crosses
+// is stored over what that update left.
+func TestUpdateWorkerIsCrossedByOtherRequests(t *testing.T) {
+	req := payments
+	req.Tasklist = "other"
+	t.Run("a delete", func(t *testing.T) {
+		st, tr := &store{bindings: map[string]domain.WorkerBinding{"payments": {Name: "payments"}}}, &trail{}
+		svc := New(st, tr, Options{})
+		st.afterRead = func() { delete(st.bindings, "payments") }
+		if _, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", req); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("the update crossed by a delete = %v, want domain.ErrNotFound", err)
+		}
+		if rec, written := st.bindings["payments"]; written || len(tr.changes) != 0 {
+			t.Fatalf("stored %+v, audited %+v", rec, tr.changes)
+		}
+	})
+	t.Run("another update", func(t *testing.T) {
+		st, tr := &store{bindings: map[string]domain.WorkerBinding{"payments": {Name: "payments"}}}, &trail{}
+		svc := New(st, tr, Options{})
+		st.afterRead = func() { st.bindings["payments"] = domain.WorkerBinding{Name: "payments", Tasklist: "elsewhere"} }
+		rec, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", req)
+		if err != nil || rec.Tasklist != "other" || st.bindings["payments"].Tasklist != "other" || len(tr.changes) != 1 {
+			t.Fatalf("updated %+v, %v; stored %+v, audited %+v", rec, err, st.bindings["payments"], tr.changes)
+		}
+	})
+	t.Run("a binding that keeps changing", func(t *testing.T) {
+		st, tr := &store{bindings: map[string]domain.WorkerBinding{"payments": {Name: "payments"}}}, &trail{}
+		svc := New(st, tr, Options{})
+		var cross func()
+		cross = func() {
+			changed := st.bindings["payments"]
+			changed.Pollers.Activity++
+			st.bindings["payments"] = changed
+			st.afterRead = cross
+		}
+		st.afterRead = cross
+		_, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", req)
+		var csErr *cserrors.CSError
+		if !errors.As(err, &csErr) || csErr.Code != cserrors.CSStorageCASFailed {
+			t.Fatalf("the update = %v, want %s", err, cserrors.CSStorageCASFailed)
+		}
+		if rec := st.bindings["payments"]; rec.Tasklist != "" || len(tr.changes) != 0 {
+			t.Fatalf("stored %+v, audited %+v", rec, tr.changes)
+		}
+	})
 }

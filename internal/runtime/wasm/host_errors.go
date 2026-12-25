@@ -59,13 +59,16 @@ func retryable(code cserrors.Code) bool { return rt.HostCallRetryable(code) }
 
 // statusOfCode is the status of a host call that failed with code: a
 // refusal of the manifest or of the egress policy, an argument the host
-// could not take, or a failure of the platform behind the call.
+// could not take, the cancellation of the activity that a heartbeat
+// reports, or a failure of the platform behind the call.
 func statusOfCode(code cserrors.Code) int32 {
 	switch code {
 	case cserrors.CSRuntimeCapDenied, cserrors.CSEgressDenied:
 		return StatusErrCapDenied
 	case cserrors.CSValidationFailed:
 		return StatusErrInvalidArg
+	case cserrors.CSCadenceCanceled:
+		return StatusErrCanceled
 	default:
 		return StatusErrHostFailure
 	}

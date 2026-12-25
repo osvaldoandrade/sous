@@ -40,6 +40,49 @@ test("list does not wait for an activation that runs: an empty page ends it", as
   assert.equal(server.requests.length, 1);
 });
 
+test("list reads on after a page that is not full, and ends at a cursor that does not move", async (t) => {
+  // Two lines, one line, then a page that names its own cursor as the next.
+  const server = await serve(t, (req, res) => {
+    switch (req.query.get("cursor")) {
+      case null:
+        return ndjson(res, { offset: 0, line: "a" }, { offset: 1, line: "b" }, { eof: false, next_cursor: "2", truncated: false });
+      case "2":
+        return ndjson(res, { offset: 2, line: "c" }, { eof: false, next_cursor: "3", truncated: false });
+      default:
+        return ndjson(res, { offset: 3, line: "again" }, { eof: false, next_cursor: "3", truncated: false });
+    }
+  });
+  const lines: string[] = [];
+  for await (const entry of clientOf(server).logs.list("a1")) {
+    lines.push(entry.line);
+    if (lines.length > 8) {
+      break;
+    }
+  }
+  assert.deepEqual(lines, ["a", "b", "c", "again"]);
+  assert.equal(server.requests.length, 3);
+});
+
+test("a line of a kind the SDK does not know is skipped: v1 only grows", async (t) => {
+  const server = await serve(t, (_req, res) =>
+    ndjson(
+      res,
+      { offset: 0, line: "a" },
+      { heartbeat: true },
+      { notice: "of a newer server", at: 3 },
+      { offset: 1, line: "b", stream: "stderr" },
+      { eof: true, next_cursor: "2", truncated: false },
+    ),
+  );
+  const sous = clientOf(server);
+  const want = [
+    { offset: 0, line: "a" },
+    { offset: 1, line: "b", stream: "stderr" },
+  ];
+  assert.deepEqual(await collect(sous.logs.list("a1")), want);
+  assert.deepEqual(await collect(sous.logs.follow("a1")), want);
+});
+
 test("follow streams a complete log as NDJSON and ends at its trailer", async (t) => {
   const server = await serve(t, (_req, res) =>
     ndjson(

@@ -1,6 +1,6 @@
 # Development Tools: Local Test
 
-The local test command is the canonical inner loop for SOUS function authors. When a developer types `cs fn test`, the CLI loads the function from a directory and executes it through the same runtime adapter that the platform uses in production: goja for `cs-js`, a `python3 -I -S` subprocess for `cs-python`, and wazero for `cs-wasm`. No cluster is contacted, no draft is uploaded, and no activation is recorded. The author edits the handler, runs `cs fn test`, reads the result, and iterates — every cycle goes through the same bundle path, the same manifest validation, and the same host API surface the published version will hit.
+The local test command is the canonical inner loop for SOUS function authors. When a developer types `cs fn test`, the CLI loads the function from a directory and executes it through the same runtime adapter that the platform uses in production: goja for `cs-js`, a `python3 -I -S` subprocess for `cs-python`, and wazero for `cs-wasm`. No draft is uploaded and no activation is recorded, and unless the author asks for the services of a stack with `--stack`, nothing is contacted. The author edits the handler, runs `cs fn test`, reads the result, and iterates — every cycle goes through the same bundle path, the same manifest validation, and the same host API surface the published version will hit.
 
 The command lives in [`internal/cli/cmd_fn_localtest.go`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/cmd_fn_localtest.go), and the runner it uses in [`internal/cli/localrun`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/localrun). It reads the function with [`internal/cli/fundir`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/fundir): `manifest.json`, the entry file of the manifest's runtime (`function.js`, `function.py` or `module.wasm`), and the files the manifest's imports name by path. It builds the canonical bundle with `bundle.BuildCanonical`, the same bundling step as a publish, and runs it.
 
@@ -14,9 +14,38 @@ The decision to keep the runner in-process for cs-js and cs-wasm is deliberate. 
 
 ## Without the platform
 
-What the runtime gives a function besides its code comes from the services of the platform: `cs.kv` from CefasDB, `cs.codeq` from codeQ, `cs.http` from the network, under the egress policy of the tenant, and `cs.invoke` from the invoker, which runs the other functions of the tenant. `cs fn test` has none of them, and does not pretend to: a call to `cs.kv`, `cs.codeq`, `cs.http` or `cs.invoke` throws an error that names the call and says that it is not available without the platform. The checks of the manifest come first, as on the platform, so a call that the manifest does not allow still fails with `CS_RUNTIME_CAPABILITY_DENIED`, which is what the author needs to know first.
+What the runtime gives a function besides its code comes from the services of the platform: `cs.kv` from CefasDB, `cs.codeq` from codeQ, `cs.http` from the network, under the egress policy of the tenant, and `cs.invoke` from the invoker, which runs the other functions of the tenant. Offline, `cs fn test` has none of them, and does not pretend to: a call to `cs.kv`, `cs.codeq` or `cs.http` throws an error that names the call, says that it is not available without the services of the platform, and names `--stack`, which gives the run those services. A call to `cs.invoke` says that `cs fn test` runs one function, and to deploy it. The checks of the manifest come first, as on the platform, so a call that the manifest does not allow still fails with `CS_RUNTIME_CAPABILITY_DENIED`, which is what the author needs to know first.
 
-A handler whose path calls a service therefore fails locally at that call. Two ways keep such a handler testable: keep the logic that matters in functions that take values, and call the services at the edges; or run it on a dev stack with `cs fn deploy` and `cs invoke`.
+A handler whose path calls a service therefore fails offline at that call. Three ways keep such a handler testable: keep the logic that matters in functions that take values, and call the services at the edges; give the run the services of a stack with `--stack`; or run it deployed, on a dev stack, with `cs fn deploy` and `cs invoke`.
+
+## On the services of a stack
+
+```bash
+make stack-up && make stack-config
+cs fn test . --event fixtures/happy.json --stack .stack/run/sous.yaml --tenant acme-dev
+```
+
+`--stack <file>` names the configuration file of a Sous server: for the [local stack](Operators-Deployment-Docker-Compose), the file that `make stack-config` writes. The function still runs on this machine, in the process of `cs`, on the same runner. What changes is what the runner is wired with: instead of services that fail every call, the storage and the queue that file names, behind the adapters the invoker gives its own runner ([`internal/hostservices`](https://github.com/osvaldoandrade/sous/blob/main/internal/hostservices)). The program builds them in [`cmd/cs-cli/stack.go`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli/stack.go), as `cs-server` builds its own, and closes them when the run ends.
+
+| Call | Offline | With `--stack` |
+| --- | --- | --- |
+| `cs.kv` | fails: not available | the keys of the tenant in the storage of the stack, the ones its deployed functions see |
+| `cs.codeq.publish` | fails: not available | a message on the tenant's topic, sent with the codeQ credential the installation keeps for the tenant; the platform's own topics are refused |
+| `cs.http.fetch` | fails: not available | a real request, under the manifest's `allowHosts`, the egress policy of the tenant and the block of private addresses |
+| `cs.invoke` | fails: one function runs | fails: one function runs |
+| `cs.cadence.heartbeat` | fails: the run is no activity | fails: the run is no activity |
+
+The function runs as the tenant of `--tenant`, which defaults to `CS_TENANT` and then to the tenant of the profile in use, in the namespace of `--namespace`, which defaults as for every command. Without a tenant from any of them the command says to pass `--tenant`, and runs nothing. The checks of the manifest hold as offline, and the sizes of the result, of the error and of the log are those of the file (`cs_invoker_pool.limits`), as is how large a file of a cs-python function may grow in its scratch directory (`python_scratch_mb`).
+
+Three things are worth knowing before the first run:
+
+- **What the run does is real.** A key it sets stays in the storage of the stack, and a message it publishes is handled by whatever subscribes to the topic there. That is the point: a second run, and the deployed functions of the tenant, see what the first one did.
+- **The file is the installation's.** It holds the credentials of the storage and of the queues, with which `cs` reaches them as the server does, and can run a function as any tenant. `--stack` is for a stack of one's own. A tenant of somebody else's installation has an API key, and tests with `cs fn deploy` and `cs invoke`.
+- **The services must be reachable from this machine.** Those of `make stack-up` are. The Compose stack does not publish its CefasDB and its codeQ to the host.
+
+Before the function runs, `cs` asks the storage and the queue whether they are there, as the readiness of a server does, and reads the egress policy of the tenant. A function is refused a private address as on the platform, so it cannot reach `localhost`, the gateway of the local stack included.
+
+Every run exchanges the installation's keys for access tokens at Tikti, one for the storage and one for the queue, and the tenant's key when the function publishes: `cs` keeps no token of an installation between runs. Tikti limits the exchanges of a key, to 60 a minute by default and to 600 in the local stack, so a loop of more runs a minute than that is refused tokens: the command then ends with `2`, or its function fails at the publish.
 
 ## Project layout
 
@@ -74,7 +103,7 @@ cs fn test ./services/reconcile --data '{"order_id":"ord_01HZ"}'
 
 The CLI parses the event as JSON before the runner is invoked, so a malformed fixture is an error of the CLI, not a type panic inside the handler. A cs-js handler receives the event as its first argument; a cs-python handler receives it as its first argument too; a cs-wasm module finds it under `"event"` in the request document the host writes into its memory. The `--event` path is resolved against the current working directory, not the directory of the function.
 
-The request is that of an activation of tenant `local`, namespace `local`, function `local`, with the principal `cli` and the role `role:app`. `--trigger` sets `ctx.trigger.type` — `api` by default, or `http`, `schedule`, `subscription`, `cadence` or `invoke` — with the keys of `ctx.trigger.source` that the platform sets for that trigger, such as `schedule_name` and `tick_id` for a schedule, or `parent_activation_id`, `root_activation_id` and `depth` 1 for a function that another called with `cs.invoke`. `--env NAME=VALUE`, repeated, gives the function its variables, which a cs-js function reads with `cs.env.get`.
+The request is that of an activation of tenant `local`, namespace `local`, function `local`, with the principal `cli` and the role `role:app`; with `--stack`, the tenant and the namespace are those of the command. `--trigger` sets `ctx.trigger.type` — `api` by default, or `http`, `schedule`, `subscription`, `cadence` or `invoke` — with the keys of `ctx.trigger.source` that the platform sets for that trigger, such as `schedule_name` and `tick_id` for a schedule, or `parent_activation_id`, `root_activation_id` and `depth` 1 for a function that another called with `cs.invoke`. `--env NAME=VALUE`, repeated, gives the function its variables, which a cs-js function reads with `cs.env.get`.
 
 ## Writing fixtures
 
@@ -116,7 +145,7 @@ The second pattern is to write a Go test that calls the runner, as the parity ha
 
 ## Secrets
 
-The CLI resolves no secrets. A cs-js function reads its secrets with `cs.env.get(name)`, as it reads its variables, so `--env NAME=value` stands in for a secret in a local run: `cs fn test . --env STRIPE_KEY=sk_test_local_only`. Never pass a real production secret on a command line, which other users of the machine may see.
+The CLI resolves no secrets, with `--stack` or without: the secrets of a function are those of a version, which a local run does not have. A cs-js function reads its secrets with `cs.env.get(name)`, as it reads its variables, so `--env NAME=value` stands in for a secret in a local run: `cs fn test . --env STRIPE_KEY=sk_test_local_only`. Never pass a real production secret on a command line, which other users of the machine may see.
 
 ## Exit codes for CI integration
 
@@ -126,7 +155,7 @@ The CLI returns the exit codes that [CLI](Developers-CLI#exit-codes) documents:
 - `1` — the CLI could not run it: bad arguments, a missing file, a malformed fixture.
 - `3` — the function ran and failed: status `error` or `timeout`.
 
-`2`, for a server that fails or cannot be reached, does not happen: `cs fn test` contacts no server. A typical CI block runs the handler against every fixture:
+`2`, for a service that fails or cannot be reached, happens only with `--stack`, when the storage or the queue of the stack does not answer: without it `cs fn test` contacts nothing. A typical CI block runs the handler against every fixture:
 
 ```bash
 set -e
@@ -140,6 +169,8 @@ done
 ## Failure modes and how to read them
 
 A *harness failure* is the CLI's own problem: a missing `manifest.json` or entry file, a manifest that is not JSON or names an unknown runtime, a fixture that does not parse as JSON, or an argument the CLI does not understand. It exits `1` and writes the error to standard error (`error: no function.js in ./reconcile`, followed by a `next step:` line).
+
+A *stack failure* happens with `--stack` alone, before the function runs. A file that is not the configuration of a Sous server is the CLI's own problem and exits `1`, with what is wrong with it as the cause. Services that do not answer exit `2`, and the cause names the one that did not: the storage or the queue, at the address the file gives.
 
 A *runtime failure* is the function's problem: a manifest that is JSON but fails validation, a syntax error, an unhandled exception, a call to a service the run does not have, or a capability the manifest lacks. It exits `3`; the outcome on standard output has `status: error` and the `error` of the run, and standard error says which activation failed and why.
 
@@ -155,7 +186,7 @@ The CLI runs a cs-js or cs-wasm handler inside its own process. In the cluster t
 
 ## When local test is not enough
 
-The CLI does not exercise the HTTP gateway, schedules and subscriptions, or the Cadence poller. A handler that passes `cs fn test` is correct under the runtime invariant — same bundle, same manifest, same host API — but the deployment path still has to validate authorization roles (`invoke_http_roles`, `invoke_schedule_roles`, `invoke_cadence_roles`), quota envelopes, and trigger-specific mapping. Authors who need to exercise the full path use `cs fn deploy` followed by `cs invoke` against a dev cluster.
+The CLI does not exercise the HTTP gateway, schedules and subscriptions, or the Cadence poller, with `--stack` or without: a run on a stack reaches the storage and the queue, not the Sous server, and leaves no activation behind. A handler that passes `cs fn test` is correct under the runtime invariant — same bundle, same manifest, same host API — but the deployment path still has to validate authorization roles (`invoke_http_roles`, `invoke_schedule_roles`, `invoke_cadence_roles`), quota envelopes, and trigger-specific mapping. Authors who need to exercise the full path use `cs fn deploy` followed by `cs invoke` against a dev cluster.
 
 For cross-runtime correctness — the assertion that a `cs-js` handler and its `cs-python` equivalent agree on every observable byte — graduate the fixture to the [Parity Harness](Development-Tools-Parity-Harness).
 

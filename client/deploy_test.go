@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -243,6 +244,74 @@ func TestDeployUsesAFunctionThatExists(t *testing.T) {
 	}
 }
 
+// A deploy names the function as its options do, or else as the manifest
+// does, or else by the base name of the directory.
+func TestDeployNamesTheFunction(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		option   string
+		manifest string
+		// inside is added to the path of the directory as it is.
+		inside string
+		want   string
+	}{
+		{name: "the options' before the manifest's", option: "from-options", manifest: `{"name":"from-manifest"}`, want: "from-options"},
+		{name: "the manifest's before the directory's", manifest: `{"name":"from-manifest"}`, want: "from-manifest"},
+		{name: "the directory's without one in the manifest", manifest: `{}`, want: "from-directory"},
+		{name: "the directory's when the manifest's is blank", manifest: `{"name":"  "}`, want: "from-directory"},
+		{name: "the directory's when the manifest's is null", manifest: `{"name":null}`, want: "from-directory"},
+		{name: "the directory's by its absolute path", manifest: `{}`, inside: "/lib/..", want: "from-directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}}
+			h := newHarness(t, p.answer)
+			dir := functionDir(t, "from-directory", map[string]string{"manifest.json": tc.manifest, "function.js": "x", "lib/notes.txt": "x"})
+			result, err := h.c.Functions.Deploy(context.Background(), dir+tc.inside, DeployOptions{Name: tc.option})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Function.Name != tc.want || !result.Created {
+				t.Errorf("deployed %+v, want the new function %s", result.Function, tc.want)
+			}
+			const fns = "/v1/tenants/acme/namespaces/payments/functions"
+			var paths []string
+			for _, r := range h.requests() {
+				paths = append(paths, r.Method+" "+strings.TrimPrefix(r.Path, fns))
+			}
+			want := []string{"GET /" + tc.want, "POST ", "PUT /" + tc.want + "/draft", "POST /" + tc.want + "/versions"}
+			if !reflect.DeepEqual(paths, want) {
+				t.Errorf("requests %q, want %q", paths, want)
+			}
+		})
+	}
+}
+
+// The base name of a directory is that of its absolute path: the function
+// of "." is named after the working directory.
+func TestDeployOfTheWorkingDirectoryTakesItsName(t *testing.T) {
+	p := &controlPlane{functions: map[string]api.Function{}}
+	h := newHarness(t, p.answer)
+	t.Chdir(functionDir(t, "here", map[string]string{"manifest.json": `{}`, "function.js": "x"}))
+	result, err := h.c.Functions.Deploy(context.Background(), ".", DeployOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Function.Name != "here" {
+		t.Errorf("deployed %+v, want the function here", result.Function)
+	}
+}
+
+// A directory without a base name, the root, names no function.
+func TestTheRootDirectoryNamesNoFunction(t *testing.T) {
+	root := string(filepath.Separator)
+	if name, err := functionName(DeployOptions{}, manifest{}, root); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("named %q (%v)", name, err)
+	}
+	if name, err := functionName(DeployOptions{}, manifest{Name: "hello"}, root); err != nil || name != "hello" {
+		t.Fatalf("with a name in the manifest: %q (%v)", name, err)
+	}
+}
+
 func TestDeployRefusesWhatItCannotPublish(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -257,6 +326,10 @@ func TestDeployRefusesWhatItCannotPublish(t *testing.T) {
 		{
 			name: "a manifest that is not JSON", files: map[string]string{"manifest.json": "{", "function.js": "x"},
 			check: func(err error) bool { var syntax *json.SyntaxError; return errors.As(err, &syntax) },
+		},
+		{
+			name: "a name that is not a string", files: map[string]string{"manifest.json": `{"name":5}`, "function.js": "x"},
+			check: func(err error) bool { var kind *json.UnmarshalTypeError; return errors.As(err, &kind) },
 		},
 		{
 			name: "an unknown runtime", files: map[string]string{"manifest.json": `{"runtime":"cs-cobol"}`},
@@ -299,6 +372,132 @@ func TestDeployRefusesWhatItCannotPublish(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// No file of the bundle is read through a symbolic link that leads out of
+// the directory: the function of a repository from somewhere else would send
+// a file of this machine as its code.
+func TestDeployReadsNoFileThroughALinkOutOfTheDirectory(t *testing.T) {
+	const secret = "a file of this machine"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		// link is made in the directory, to target.
+		link, target string
+		// uploaded is the content of function.js when the deploy is not
+		// refused.
+		uploaded string
+	}{
+		{
+			name:  "the entry file",
+			files: map[string]string{"manifest.json": `{}`},
+			link:  "function.js", target: filepath.Join("..", "secret.js"),
+		},
+		{
+			name:  "the manifest",
+			files: map[string]string{"function.js": "x"},
+			link:  "manifest.json", target: filepath.Join("..", "manifest.json"),
+		},
+		{
+			name:  "a directory on the way to an import",
+			files: map[string]string{"manifest.json": `{"imports":{"x":{"path":"lib/secret.js"}}}`, "function.js": "x"},
+			link:  "lib", target: filepath.Join("..", "lib"),
+		},
+		{
+			name:  "a link that stays inside is followed",
+			files: map[string]string{"manifest.json": `{}`, "src/function.js": "inside"},
+			link:  "function.js", target: filepath.Join("src", "function.js"),
+			uploaded: "inside",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}}
+			h := newHarness(t, p.answer)
+			dir := functionDir(t, "reconcile", tc.files)
+			// What the links lead to, next to the directory.
+			parent := filepath.Dir(dir)
+			for file, data := range map[string]string{"secret.js": secret, "manifest.json": `{}`, "lib/secret.js": secret} {
+				path := filepath.Join(parent, filepath.FromSlash(file))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(tc.target, filepath.Join(dir, tc.link)); err != nil {
+				t.Skipf("this system makes no symbolic link: %v", err)
+			}
+			_, err := h.c.Functions.Deploy(context.Background(), dir, DeployOptions{})
+			if tc.uploaded != "" {
+				if err != nil || string(p.uploaded["function.js"]) != tc.uploaded {
+					t.Fatalf("uploaded %q (%v), want %q", p.uploaded["function.js"], err, tc.uploaded)
+				}
+				return
+			}
+			var refused *fs.PathError
+			if !errors.As(err, &refused) {
+				t.Fatalf("error %v, want the refusal of the path", err)
+			}
+			if sent := h.requests(); len(sent) != 0 {
+				t.Errorf("%d requests were sent", len(sent))
+			}
+		})
+	}
+}
+
+// The server takes a file of a bundle only under a clean relative path, and
+// reads an import by its path as the manifest writes it. An import whose
+// path is no such name is refused before anything is sent, in the words the
+// three SDKs share.
+func TestDeployRefusesAnImportThatIsNoCleanRelativePath(t *testing.T) {
+	for _, path := range []string{"./lib/x.js", "lib/../lib/x.js", "../secret.js", "/etc/hosts", "lib//x.js", "lib/./x.js", `lib\x.js`, "lib/"} {
+		t.Run(path, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}}
+			h := newHarness(t, p.answer)
+			manifest, err := json.Marshal(map[string]any{"imports": map[string]any{"util": map[string]string{"path": path}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := functionDir(t, "reconcile", map[string]string{"manifest.json": string(manifest), "function.js": "x", "lib/x.js": "x"})
+			_, err = h.c.Functions.Deploy(context.Background(), dir, DeployOptions{})
+			want := fmt.Sprintf("the import %q names %q, which is not a clean relative path inside the function directory: the server refuses such a file name", "util", path)
+			if !errors.Is(err, ErrInvalidArgument) || !strings.HasSuffix(err.Error(), want) {
+				t.Fatalf("error %v\nwant an invalid argument that ends in: %s", err, want)
+			}
+			if sent := h.requests(); len(sent) != 0 {
+				t.Errorf("%d requests were sent", len(sent))
+			}
+		})
+	}
+}
+
+// An import whose path is blank names no file, as on the server.
+func TestDeployReadsNoFileForAnImportWithABlankPath(t *testing.T) {
+	p := &controlPlane{functions: map[string]api.Function{}}
+	h := newHarness(t, p.answer)
+	dir := functionDir(t, "reconcile", map[string]string{
+		"manifest.json": `{"imports":{"zod":{"path":"  ","url":"https://mirror.example.com/zod.js"}}}`,
+		"function.js":   "x",
+	})
+	result, err := h.c.Functions.Deploy(context.Background(), dir, DeployOptions{})
+	if err != nil || !reflect.DeepEqual(result.Files, []string{"function.js", "manifest.json"}) {
+		t.Fatalf("deployed %q (%v)", result.Files, err)
+	}
+}
+
+// The paths an import may name are the names the server takes a file of a
+// bundle under.
+func TestTheCleanRelativePathsAreTheFileNamesOfTheServer(t *testing.T) {
+	for _, name := range []string{
+		"lib/x.js", "x.js", "a/b/c.d", "lib/..x.js", "lib/x..js", ".hidden", "lib/.hidden", "...", "a b/c",
+		"", ".", "..", "./x.js", "../x.js", "lib/../x.js", "lib/./x.js", "lib//x.js", "/x.js", "lib/", `lib\x.js`, "lib/..",
+	} {
+		_, _, _, err := bundle.BuildCanonical(map[string][]byte{"manifest.json": []byte(`{}`), "function.js": []byte("x"), name: []byte("x")})
+		if got, want := cleanRelative(name), err == nil; got != want {
+			t.Errorf("cleanRelative(%q) = %v, and the server takes the name: %v (%v)", name, got, want, err)
+		}
 	}
 }
 

@@ -129,8 +129,10 @@ impl Invocations {
     /// function that does not exist) are [`Error::Api`](crate::Error::Api).
     /// The gateway marks the answers of functions with `X-CS-Answer-From`, so
     /// a function may answer in the error envelope of the API; without the
-    /// mark, as from an older gateway, an answer in the envelope is the
-    /// gateway's error.
+    /// mark, as from an older gateway, an answer is the gateway's error only
+    /// with a status of 400 or more, a JSON content type and an envelope whose
+    /// code starts with `CS_`. An answer of the function never renews the
+    /// token.
     ///
     /// Without an `Idempotency-Key`, only a GET or HEAD is repeated, and only
     /// after the gateway's own 429 or 503: the function behind the other
@@ -396,7 +398,7 @@ impl IntoFuture for WebRequest {
             let status = answer.status().as_u16();
             let headers = answer.headers().clone();
             let body = answer.bytes().await?;
-            if !(200..300).contains(&status) && crate::error::is_gateway_error(&headers, &body) {
+            if crate::error::is_gateway_error(status, &headers, &body) {
                 return Err(Error::from_answer(status, &headers, &body));
             }
             Ok(WebResponse {

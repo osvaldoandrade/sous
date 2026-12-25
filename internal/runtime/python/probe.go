@@ -29,7 +29,7 @@ func (r *Runner) Probe(ctx context.Context) error {
 		}
 		return fmt.Errorf("python3 is not on PATH: %w", err)
 	}
-	where, err := openPlace(r.isolate)
+	where, err := openPlace(r.isolate, r.scratch)
 	if err != nil {
 		return err
 	}

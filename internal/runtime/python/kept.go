@@ -138,10 +138,10 @@ func fitForMore(p *interp, ended *ending) bool {
 
 // keyOf is what an interpreter kept for request may serve: the version of the
 // function, as the invoker keys the function's process (the tenant, the
-// namespace, the function, the version and the digest of the bundle), and
-// what the interpreter was started with besides: the secrets of the version,
-// by their digest, its memory and the interpreter that runs it.
-func keyOf(request domain.InvocationRequest, bundleBytes []byte, env map[string]string, memoryMB int, python3 string) string {
+// namespace, the function, the version and bundleSum, the digest of the
+// bundle), and what the interpreter was started with besides: the secrets of
+// the version, by their digest, its memory and the interpreter that runs it.
+func keyOf(request domain.InvocationRequest, bundleSum [sha256.Size]byte, env map[string]string, memoryMB int, python3 string) string {
 	h := sha256.New()
 	field := func(s string) {
 		writeLength(h, len(s))
@@ -151,7 +151,6 @@ func keyOf(request domain.InvocationRequest, bundleBytes []byte, env map[string]
 	field(request.Namespace)
 	field(request.Ref.Function)
 	field(strconv.FormatInt(request.Ref.Version, 10))
-	bundleSum := sha256.Sum256(bundleBytes)
 	field(string(bundleSum[:]))
 	writeLength(h, len(env))
 	for _, name := range slices.Sorted(maps.Keys(env)) {

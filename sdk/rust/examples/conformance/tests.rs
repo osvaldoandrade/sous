@@ -180,6 +180,41 @@ async fn every_method_of_the_spec_has_a_call_of_the_sdk() {
     }
 }
 
+/// A step of `functions.deploy` without a function leaves the name to the
+/// SDK: the one the manifest of the fixture names, before the directory's.
+#[tokio::test]
+async fn a_deploy_without_a_function_is_named_by_the_manifest_of_its_fixture() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(envelope(404, "CS_NOT_FOUND"))
+        .mount(&server)
+        .await;
+    let client = client(&server, "default", "acme");
+    let mut values = Map::new();
+    values.insert("fixture".to_owned(), json!("named"));
+    let outcome = dispatch::call(
+        &client,
+        "functions.deploy",
+        &values,
+        &suite_dir().join("fixtures"),
+    )
+    .await;
+    assert!(
+        matches!(outcome, Outcome::ApiError { status: 404, .. }),
+        "{outcome:?}"
+    );
+    let asked: Vec<String> = requests(&server)
+        .await
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    assert_eq!(
+        asked.first().map(String::as_str),
+        Some("GET /v1/tenants/acme/namespaces/default/functions/named-by-manifest"),
+        "{asked:?}"
+    );
+}
+
 #[tokio::test]
 async fn every_call_of_the_scenarios_is_a_method_of_the_runner() {
     let suite = crate::format::Suite::load(&suite_dir().join("scenarios.json")).expect("suite");

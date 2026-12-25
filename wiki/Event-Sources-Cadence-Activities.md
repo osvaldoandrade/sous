@@ -167,7 +167,17 @@ cs.cadence.heartbeat({ done: 40, total: 100 })
 
 When the workflow gives the activity a heartbeat timeout (`heartbeatTimeoutSeconds` in a Sous workflow), the function must call `cs.cadence.heartbeat` more often than that, or Cadence times the activity out with the timeout type `HEARTBEAT`. A function that does not send heartbeats is bounded by the activity's start-to-close timeout.
 
-A heartbeat that cannot be recorded throws an error with the code `CS_CADENCE_HEARTBEAT_FAILED`: Cadence refused it or could not be reached, the invoker has no `cs_cadence_poller.cadence.addr`, or the invocation carries no task token. Under any trigger other than `cadence`, the call throws `CS_RUNTIME_CAPABILITY_DENIED`. A function may catch either and go on. cs-python and cs-wasm have no heartbeat call.
+A heartbeat that cannot be recorded throws an error with the code `CS_CADENCE_HEARTBEAT_FAILED`: Cadence refused it or could not be reached, the invoker has no `cs_cadence_poller.cadence.addr`, or the invocation carries no task token. Under any trigger other than `cadence`, the call throws `CS_RUNTIME_CAPABILITY_DENIED`. A function may catch either and go on.
+
+Every runtime has the call, with the same meaning and the same codes:
+
+| Runtime | The call | A heartbeat that fails |
+| --- | --- | --- |
+| cs-js | `cs.cadence.heartbeat(details)` | throws a `CsError` |
+| cs-python | `cs.cadence.heartbeat(details=None)` | raises `cs.HostError` |
+| cs-wasm | the import `cs_cadence_heartbeat(details_ptr, details_len)`, with the details as JSON, or no bytes for none | returns a negative status, and `cs_last_error` answers the code |
+
+In cs-wasm the status says what happened without more reading: `0` when the heartbeat is recorded, `-4` once the workflow asked to cancel the activity, `-2` outside a Cadence activity, `-1` for details that are not JSON, and `-3` when Cadence could not be told. [Creating Functions: WebAssembly](Creating-Functions-WebAssembly#heartbeats) describes the import, and the crate `sous-function` wraps it as `cadence::heartbeat`.
 
 ### Cancellation
 
@@ -190,6 +200,8 @@ try {
 }
 ```
 
+A cs-python function learns of it the same way: `cs.cadence.heartbeat` raises `cs.HostError` with that code, and a function that does not catch it, or raises it again, ends canceled. A cs-wasm module learns of it from the status of `cs_cadence_heartbeat`, `-4` (`CS_ERR_CANCELED`): it cleans up and calls `cs_fail_last()`, which ends the invocation as canceled, as letting the error through does in the other two. A module that answers instead completes the activity.
+
 ## Retries
 
 Sous never retries an activity. Cadence does, by the retry policy the workflow gives the activity when it schedules it; without a policy, a failed activity is reported to the workflow at once. Each attempt is a new task, and runs the function again with `ctx.trigger.source.attempt` one higher. A policy may name reasons it does not retry (`nonRetriableErrorReasons`); the reasons Sous fails an activity with are `error`, `timeout`, `codec_encode_failed`, and the resolution reasons above.
@@ -201,9 +213,10 @@ The settings are in `cs_cadence_poller`; [Configuration Reference](Operators-Con
 - `cadence.addr`: the frontend's gRPC API, `host:port` (port 7833 when left out). `CS_CADENCE_ADDR` overrides it. Every process that runs the `cadence` or the `invoker` role needs it.
 - `cadence.identity`: the name the process gives Cadence in its answers and heartbeats. Polls carry the binding's `worker_id`.
 - `cadence.tls`: TLS to the frontend.
+- `http.addr`: where the poller listens, `:8084` when left out.
 - `refresh_seconds`, `heartbeat.max_per_second`, `limits.max_inflight_tasks_default`.
 
-The poller serves `/healthz`, `/readyz` and `/metrics` on port 8084, which is fixed. `/readyz` checks the storage and the queue; it does not call Cadence.
+The poller serves `/healthz`, `/readyz` and `/metrics` at `cs_cadence_poller.http.addr`, port 8084 unless the configuration names another. `/readyz` checks the storage and the queue; it does not call Cadence.
 
 ## Observability
 

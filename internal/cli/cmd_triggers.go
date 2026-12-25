@@ -13,7 +13,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cli/output"
 )
 
-// scheduleOptions are the flags of cs schedule create.
+// scheduleOptions are the flags of cs schedule create and update.
 type scheduleOptions struct {
 	function, cron, tz, overlap string
 	every                       int
@@ -21,37 +21,7 @@ type scheduleOptions struct {
 	payload, data               string
 }
 
-func (c *cli) scheduleCommand() *cobra.Command {
-	var o scheduleOptions
-	create := calls(&cobra.Command{
-		Use:   "create <name>",
-		Short: "Run a function at an interval or on a cron rule",
-		Example: "  cs schedule create reconcile --function reconcile@prod --every 30s\n" +
-			"  cs schedule create nightly --function report@prod --cron '0 3 * * *' --tz Europe/Lisbon",
-		Args: positional("<name>"),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ref, err := parseRef(o.function)
-			if err != nil {
-				return err
-			}
-			payload, err := c.readJSON(o.payload, o.data, "payload")
-			if err != nil {
-				return err
-			}
-			req := api.CreateScheduleRequest{
-				Name: args[0], EverySeconds: o.every, OverlapPolicy: o.overlap, Ref: ref, Payload: payload,
-				Cron: o.cron, TZ: o.tz, JitterMs: int64(o.jitter) * 1000,
-			}
-			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
-				schedule, err := s.Schedules.Create(ctx, req, client.IdempotencyKey(client.NewIdempotencyKey()))
-				if err != nil {
-					return err
-				}
-				return output.One(c.printer, schedule, scheduleView())
-			})
-		},
-	}, "createSchedule")
-	f := create.Flags()
+func (o *scheduleOptions) add(f *pflag.FlagSet) {
 	f.StringVar(&o.function, "function", "", "Function to run, as <function>@<alias|version>")
 	f.Var(secondsValue{n: &o.every}, "every", "Interval, such as 30s or 5m, or a number of seconds")
 	f.StringVar(&o.cron, "cron", "", "Cron rule of five fields, instead of --every")
@@ -60,9 +30,71 @@ func (c *cli) scheduleCommand() *cobra.Command {
 	f.Var(secondsValue{n: &o.jitter}, "jitter", "Most a tick may be delayed at random, such as 5s")
 	f.StringVar(&o.payload, "payload", "", "File with the event of each run, in JSON; - reads standard input")
 	f.StringVar(&o.data, "data", "", "The event of each run, in JSON")
-	_ = create.MarkFlagRequired("function")
-	create.MarkFlagsMutuallyExclusive("every", "cron")
-	create.MarkFlagsOneRequired("every", "cron")
+}
+
+// scheduleTarget reads the function the flags name and the event of its
+// runs.
+func (c *cli) scheduleTarget(o scheduleOptions) (api.FunctionRef, any, error) {
+	ref, err := parseRef(o.function)
+	if err != nil {
+		return api.FunctionRef{}, nil, err
+	}
+	payload, err := c.readJSON(o.payload, o.data, "payload")
+	return ref, payload, err
+}
+
+func (c *cli) scheduleCommand() *cobra.Command {
+	var create, update scheduleOptions
+	createCmd := calls(&cobra.Command{
+		Use:   "create <name>",
+		Short: "Run a function at an interval or on a cron rule",
+		Example: "  cs schedule create reconcile --function reconcile@prod --every 30s\n" +
+			"  cs schedule create nightly --function report@prod --cron '0 3 * * *' --tz Europe/Lisbon",
+		Args: positional("<name>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ref, payload, err := c.scheduleTarget(create)
+			if err != nil {
+				return err
+			}
+			req := api.CreateScheduleRequest{
+				Name: args[0], EverySeconds: create.every, OverlapPolicy: create.overlap, Ref: ref, Payload: payload,
+				Cron: create.cron, TZ: create.tz, JitterMs: int64(create.jitter) * 1000,
+			}
+			return c.scheduleDo(cmd.Context(), func(ctx context.Context, s *session) (api.Schedule, error) {
+				return s.Schedules.Create(ctx, req, client.IdempotencyKey(client.NewIdempotencyKey()))
+			})
+		},
+	}, "createSchedule")
+	create.add(createCmd.Flags())
+	updateCmd := calls(&cobra.Command{
+		Use:   "update <name>",
+		Short: "Replace the rule of a schedule and what it runs",
+		Long: "Replace the rule of a schedule, its overlap policy, its function and its event.\n\n" +
+			"The flags are those of cs schedule create, and one left out takes its default\n" +
+			"as there: the schedule is replaced, not patched. Its name, its time of creation\n" +
+			"and whether it is enabled stay.",
+		Example: "  cs schedule update nightly --function report@prod --cron '0 4 * * *' --tz Europe/Lisbon",
+		Args:    positional("<name>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ref, payload, err := c.scheduleTarget(update)
+			if err != nil {
+				return err
+			}
+			req := api.UpdateScheduleRequest{
+				EverySeconds: update.every, OverlapPolicy: update.overlap, Ref: ref, Payload: payload,
+				Cron: update.cron, TZ: update.tz, JitterMs: int64(update.jitter) * 1000,
+			}
+			return c.scheduleDo(cmd.Context(), func(ctx context.Context, s *session) (api.Schedule, error) {
+				return s.Schedules.Update(ctx, args[0], req)
+			})
+		},
+	}, "updateSchedule")
+	update.add(updateCmd.Flags())
+	for _, cmd := range []*cobra.Command{createCmd, updateCmd} {
+		_ = cmd.MarkFlagRequired("function")
+		cmd.MarkFlagsMutuallyExclusive("every", "cron")
+		cmd.MarkFlagsOneRequired("every", "cron")
+	}
 
 	list := calls(&cobra.Command{
 		Use: "list", Short: "List the schedules of the namespace", Args: positional(),
@@ -99,7 +131,19 @@ func (c *cli) scheduleCommand() *cobra.Command {
 			})
 		},
 	}, "deleteSchedule")
-	return newGroup("schedule", "Run functions at intervals or on cron rules", create, list, get, del)
+	return newGroup("schedule", "Run functions at intervals or on cron rules", createCmd, list, get, updateCmd, del)
+}
+
+// scheduleDo runs do with the session of the command and prints the schedule
+// it returns.
+func (c *cli) scheduleDo(ctx context.Context, do func(context.Context, *session) (api.Schedule, error)) error {
+	return c.withSession(ctx, func(ctx context.Context, s *session) error {
+		schedule, err := do(ctx, s)
+		if err != nil {
+			return err
+		}
+		return output.One(c.printer, schedule, scheduleView())
+	})
 }
 
 // withSession runs do with the session of the command.

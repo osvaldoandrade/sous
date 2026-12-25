@@ -133,6 +133,87 @@ func TestTheTokenIsKeptAndRenewedBeforeItExpires(t *testing.T) {
 	}
 }
 
+// AccessToken gives the token of Token with when it expires: the time of the
+// exchange plus the lifetime the token URL answered.
+func TestAccessTokenSaysWhenTheTokenExpires(t *testing.T) {
+	k := newTikti(t)
+	s, clk := newSource(t, "key", APIKeyOptions{TokenURL: k.URL + TokenPath})
+	steps := []struct {
+		name    string
+		advance time.Duration
+		want    AccessToken
+	}{
+		{"the first token", 0, AccessToken{Token: "t1", ExpiresAt: now.Add(time.Hour)}},
+		{"a token that is still valid keeps its expiry", 30 * time.Minute, AccessToken{Token: "t1", ExpiresAt: now.Add(time.Hour)}},
+		// A minute before the hour ends, the token is renewed.
+		{"a renewed token expires an hour after its renewal", 29*time.Minute + time.Second, AccessToken{Token: "t2", ExpiresAt: now.Add(59*time.Minute + time.Second + time.Hour)}},
+		{"the renewed token keeps its expiry", time.Minute, AccessToken{Token: "t2", ExpiresAt: now.Add(59*time.Minute + time.Second + time.Hour)}},
+	}
+	for _, step := range steps {
+		clk.advance(step.advance)
+		got, err := s.AccessToken(context.Background())
+		if err != nil || got != step.want {
+			t.Fatalf("%s: AccessToken() = %+v, %v; want %+v", step.name, got, err, step.want)
+		}
+		// Token gives the same token, without another exchange.
+		if tok := token(t, s); tok != step.want.Token {
+			t.Fatalf("%s: Token() = %q, want %q", step.name, tok, step.want.Token)
+		}
+	}
+	if k.exchanges.Load() != 2 {
+		t.Errorf("%d exchanges", k.exchanges.Load())
+	}
+}
+
+// While an exchange fails, the token that has not expired comes with the
+// expiry it had.
+func TestAccessTokenKeepsTheExpiryOfATokenThatOutlivesAFailedRenewal(t *testing.T) {
+	k := newTikti(t)
+	s, clk := newSource(t, "key", APIKeyOptions{TokenURL: k.URL + TokenPath})
+	token(t, s)
+	k.fail.Store(http.StatusServiceUnavailable)
+	clk.advance(59*time.Minute + 30*time.Second)
+	got, err := s.AccessToken(context.Background())
+	if want := (AccessToken{Token: "t1", ExpiresAt: now.Add(time.Hour)}); err != nil || got != want {
+		t.Fatalf("AccessToken() = %+v, %v; want %+v", got, err, want)
+	}
+	clk.advance(time.Minute)
+	if got, err := s.AccessToken(context.Background()); err == nil {
+		t.Fatalf("an expired token, and no new one, gave %+v", got)
+	}
+}
+
+// The expiry is on the clock of the options, the clock of the system without
+// one, and is a time to store or to show: it carries no monotonic reading,
+// which only compares within the process.
+func TestTheExpiryIsOnTheClockOfTheSource(t *testing.T) {
+	k := newTikti(t)
+	ctx := context.Background()
+	at := time.Date(2031, 2, 3, 4, 5, 6, 0, time.UTC)
+	s, err := NewAPIKeySource("key", APIKeyOptions{TokenURL: k.URL + TokenPath, Now: func() time.Time { return at }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.AccessToken(ctx)
+	if want := (AccessToken{Token: "t1", ExpiresAt: at.Add(time.Hour)}); err != nil || got != want {
+		t.Fatalf("AccessToken() = %+v, %v; want %+v", got, err, want)
+	}
+
+	s, err = NewAPIKeySource("key", APIKeyOptions{TokenURL: k.URL + TokenPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	got, err = s.AccessToken(ctx)
+	after := time.Now()
+	if err != nil || got.ExpiresAt.Before(before.Add(time.Hour)) || got.ExpiresAt.After(after.Add(time.Hour)) {
+		t.Fatalf("AccessToken() = %+v, %v; want an expiry an hour after %v", got, err, before)
+	}
+	if got.ExpiresAt != got.ExpiresAt.Round(0) {
+		t.Errorf("the expiry %v carries a monotonic reading", got.ExpiresAt)
+	}
+}
+
 func TestRenewBeforeSetsWhenATokenIsRenewed(t *testing.T) {
 	k := newTikti(t)
 	s, clk := newSource(t, "key", APIKeyOptions{TokenURL: k.URL + TokenPath, RenewBefore: 10 * time.Minute})
@@ -281,6 +362,36 @@ func TestConcurrentCallsShareAnExchange(t *testing.T) {
 	for tok := range tokens {
 		if tok != "t1" {
 			t.Errorf("token %q", tok)
+		}
+	}
+	if k.exchanges.Load() != 1 {
+		t.Errorf("%d exchanges", k.exchanges.Load())
+	}
+}
+
+// Calls of AccessToken that need a token at once share one exchange too, and
+// all get its token and its expiry.
+func TestConcurrentCallsOfAccessTokenShareAnExchange(t *testing.T) {
+	k := newTikti(t)
+	k.delay = 50 * time.Millisecond
+	s, _ := newSource(t, "key", APIKeyOptions{TokenURL: k.URL + TokenPath})
+	var wg sync.WaitGroup
+	tokens := make(chan AccessToken, 50)
+	for range 50 {
+		wg.Go(func() {
+			tok, err := s.AccessToken(context.Background())
+			if err != nil {
+				t.Error(err)
+			}
+			tokens <- tok
+		})
+	}
+	wg.Wait()
+	close(tokens)
+	want := AccessToken{Token: "t1", ExpiresAt: now.Add(time.Hour)}
+	for tok := range tokens {
+		if tok != want {
+			t.Errorf("AccessToken() = %+v, want %+v", tok, want)
 		}
 	}
 	if k.exchanges.Load() != 1 {

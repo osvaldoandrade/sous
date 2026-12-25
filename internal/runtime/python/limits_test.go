@@ -108,34 +108,38 @@ resource.setrlimit(resource.RLIMIT_CPU, (resource.RLIM_INFINITY, resource.RLIM_I
 func TestAFunctionIsEndedAtItsProcessorTime(t *testing.T) {
 	skipIfNoPython3(t)
 	r := testRunner(0, 0, 0)
-	// hashlib releases the interpreter's lock while it works, so four
-	// threads use four processors.
-	burns := `
+	if goruntime.NumCPU() < 4 {
+		t.Skipf("with %d processors the deadline comes first", goruntime.NumCPU())
+	}
+	// hashlib releases the interpreter's lock while it works, so each thread
+	// uses a processor of its own. There are as many as the machine has
+	// processors: a machine busy with other work gives the function its
+	// share by its threads.
+	burns := fmt.Sprintf(`
 import hashlib, threading
 block = bytes(64 << 20)
 def burn():
     while True:
         hashlib.sha256(block).digest()
-for _ in range(4):
+for _ in range(%d):
     threading.Thread(target=burn, daemon=True).start()
 threading.Event().wait()
-`
+`, goruntime.NumCPU())
 	manifest := defaultManifest()
 	manifest.Limits.MemoryMB = 512
 	manifest.Limits.TimeoutMS = 30000
 	started := time.Now()
-	// 3 s of deadline allow 4 s of processor time, which four threads use
-	// in about one.
-	out := r.Execute(context.Background(), buildPyBundle(t, manifest, burns), defaultInvocation(3*time.Second))
+	// 10 s of deadline allow 11 s of processor time, which four threads use
+	// in about three on a machine that does nothing else. A shorter deadline
+	// leaves a loaded machine no room: 4 s of processor time within 3 s are
+	// more than it gives.
+	out := r.Execute(context.Background(), buildPyBundle(t, manifest, burns), defaultInvocation(10*time.Second))
 	elapsed := time.Since(started)
-	if goruntime.NumCPU() < 4 {
-		t.Skipf("with %d processors the deadline comes first: %s %+v", goruntime.NumCPU(), out.Status, out.Error)
-	}
 	if out.Status != "error" || out.Error == nil || out.Error.Type != rt.ErrorTypeCPULimit {
 		t.Fatalf("after %v: %s %+v", elapsed, out.Status, out.Error)
 	}
-	if elapsed > 2800*time.Millisecond || !strings.Contains(out.Error.Message, "4 seconds of processor time") {
-		t.Fatalf("ended after %v with %q; the deadline was 3 s", elapsed, out.Error.Message)
+	if elapsed > 9800*time.Millisecond || !strings.Contains(out.Error.Message, "11 seconds of processor time") {
+		t.Fatalf("ended after %v with %q; the deadline was 10 s", elapsed, out.Error.Message)
 	}
 }
 

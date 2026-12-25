@@ -6,6 +6,7 @@ use common::*;
 use serde_json::json;
 use sous_client::Error;
 use sous_client::reqwest::Method;
+use sous_client::types::UpdateScheduleRequest;
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -68,6 +69,10 @@ async fn every_parameter_of_a_path_is_escaped() {
         .invocations()
         .sync("f/../g", "prod", &json!({}))
         .await;
+    let _ = client
+        .schedules()
+        .update("s/../t", &UpdateScheduleRequest::default())
+        .await;
     assert_eq!(
         paths(&server).await,
         [
@@ -77,6 +82,7 @@ async fn every_parameter_of_a_path_is_escaped() {
             "/v1/tenants/t%2Fx/namespaces/ns%3Fq/subscriptions/s%2Fx:enable",
             "/v1/tenants/t%2Fx/signing-keys/k%3F1:revoke",
             "/v1/tenants/t%2Fx/namespaces/ns%3Fq/functions/f%2F..%2Fg:invoke",
+            "/v1/tenants/t%2Fx/namespaces/ns%3Fq/schedules/s%2F..%2Ft",
         ]
     );
 }

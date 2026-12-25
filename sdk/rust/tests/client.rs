@@ -4,7 +4,9 @@ mod common;
 
 use common::*;
 use serde_json::json;
-use sous_client::types::CreateFunctionRequest;
+use sous_client::types::{
+    CreateFunctionRequest, FunctionRef, OverlapPolicy, UpdateScheduleRequest,
+};
 use sous_client::{Call, Client, Error};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -123,6 +125,60 @@ async fn health_info_and_the_provider_go_without_a_token() {
             request.url
         );
     }
+}
+
+#[tokio::test]
+async fn a_schedule_is_updated_by_a_put_of_the_request_under_its_name() {
+    let server = MockServer::start().await;
+    let nightly = json!({
+        "tenant": "acme", "namespace": "payments", "name": "nightly", "every_seconds": 0, "overlap_policy": "queue",
+        "ref": {"function": "report", "version": 3}, "payload": {"full": false}, "enabled": true, "created_at_ms": 7,
+        "kind": "cron", "cron": "0 4 * * *", "tz": "UTC"
+    });
+    Mock::given(method("PUT"))
+        .and(path(
+            "/v1/tenants/acme/namespaces/payments/schedules/nightly",
+        ))
+        .and(header("idempotency-key", "update-nightly-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&nightly))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(
+            "/v1/tenants/acme/namespaces/payments/schedules/absent",
+        ))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(envelope("CS_NOT_FOUND", "schedule not found")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let schedules = client(&server).with_namespace("payments").schedules();
+    let request = UpdateScheduleRequest {
+        overlap_policy: Some(OverlapPolicy::Queue),
+        r#ref: FunctionRef::version("report", 3),
+        payload: Some(json!({"full": false})),
+        cron: Some("0 4 * * *".into()),
+        tz: Some("UTC".into()),
+        ..Default::default()
+    };
+    let updated = schedules
+        .update("nightly", &request)
+        .idempotency_key("update-nightly-1")
+        .await
+        .expect("updated");
+    assert_eq!(serde_json::to_value(&updated).expect("json"), nightly);
+    // The body is the request, with what it leaves out left out: the name is
+    // of the path alone.
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&requests[0].body).expect("body"),
+        json!({"overlap_policy": "queue", "ref": {"function": "report", "version": 3}, "payload": {"full": false}, "cron": "0 4 * * *", "tz": "UTC"})
+    );
+    let err = schedules.update("absent", &request).await.expect_err("404");
+    assert!(err.is_not_found(), "{err}");
 }
 
 #[tokio::test]

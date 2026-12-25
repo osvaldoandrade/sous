@@ -48,14 +48,20 @@ type FakePersistence struct {
 	AppendActivationChildFn       func(context.Context, string, string, string, time.Duration) error
 	GetActivationChildrenFn       func(context.Context, string, string) ([]string, error)
 	PutScheduleFn                 func(context.Context, domain.Schedule) error
+	CreateScheduleFn              func(context.Context, domain.Schedule) error
+	ReplaceScheduleFn             func(ctx context.Context, read, next domain.Schedule) error
 	ListAllSchedulesFn            func(context.Context) ([]domain.Schedule, error)
 	DeleteScheduleFn              func(context.Context, string, string, string) error
 	PutWorkerBindingFn            func(context.Context, domain.WorkerBinding) error
+	CreateWorkerBindingFn         func(context.Context, domain.WorkerBinding) error
+	ReplaceWorkerBindingFn        func(ctx context.Context, read, next domain.WorkerBinding) error
 	GetWorkerBindingFn            func(context.Context, string, string, string) (domain.WorkerBinding, error)
 	ListWorkerBindingsFn          func(context.Context, string, string) ([]domain.WorkerBinding, error)
 	ListAllWorkerBindingsFn       func(context.Context) ([]domain.WorkerBinding, error)
 	DeleteWorkerBindingFn         func(context.Context, string, string, string) error
 	PutSubscriptionBindingFn      func(context.Context, domain.Subscription) error
+	CreateSubscriptionBindingFn   func(context.Context, domain.Subscription) error
+	ReplaceSubscriptionBindingFn  func(ctx context.Context, read, next domain.Subscription) error
 	GetSubscriptionBindingFn      func(context.Context, string, string, string) (domain.Subscription, error)
 	ListSubscriptionBindingsFn    func(context.Context, string, string) ([]domain.Subscription, error)
 	ListAllSubscriptionBindingsFn func(context.Context) ([]domain.Subscription, error)

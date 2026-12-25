@@ -460,7 +460,7 @@ Write, test, deploy and manage functions.
 | [`cs fn list`](#cs-fn-list) | List the functions of the namespace. |
 | [`cs fn rollback`](#cs-fn-rollback) | Point an alias back at the version before the one it points at. |
 | [`cs fn sbom`](#cs-fn-sbom) | Print the CycloneDX SBOM of a version. |
-| [`cs fn test`](#cs-fn-test) | Run the function of a directory on this machine, without the platform. |
+| [`cs fn test`](#cs-fn-test) | Run the function of a directory on this machine. |
 | [`cs fn versions`](#cs-fn-versions) | List the versions of a function, or show one. |
 
 ## cs fn create
@@ -497,7 +497,7 @@ Create the function of a directory if needed, upload its code and publish it.
 cs fn deploy [<dir>] [flags]
 ```
 
-Deploy the function in a directory, the current one by default: read its manifest.json, create the function when it does not exist, upload a draft of its files (the manifest, the entry file of its runtime and the files its imports name by path), and publish it as a new version, which --alias then points at.
+Deploy the function in a directory, the current one by default: read its manifest.json, create the function when it does not exist, upload a draft of its files (the manifest, the entry file of its runtime and the files its imports name by path), and publish it as a new version, which --alias then points at. The name of the function is the one of --name, or else the name in the manifest, or else the name of the directory.
 
 Examples:
 
@@ -514,7 +514,7 @@ cs fn deploy examples/hello --alias prod --invoke-http-roles cs:function:invoke:
 | `--invoke-schedule-roles <strings>` |  | Roles allowed to invoke from a schedule, comma separated. |
 | `--max-concurrency <int>` |  | Runs of the version at once (default: limits.maxConcurrency of the manifest). |
 | `--memory-mb <int>` |  | Memory in MiB (default: limits.memoryMb of the manifest). |
-| `--name <string>` |  | Name of the function (default: the name of the directory). |
+| `--name <string>` |  | Name of the function (default: the name in the manifest, or else the name of the directory). |
 | `--secret <stringArray>` |  | Secret of the function: NAME, NAME=provider/path or NAME=provider/path#field; repeat for more. |
 | `--sign-key <string>` |  | Sign the publish with this key file, which cs signing-key rotate --out writes. |
 | `--timeout-ms <int>` |  | Timeout in milliseconds (default: limits.timeoutMs of the manifest). |
@@ -602,7 +602,7 @@ Calls `getVersionSBOM`.
 
 ## cs fn test
 
-Run the function of a directory on this machine, without the platform.
+Run the function of a directory on this machine.
 
 ```text
 cs fn test [<dir>] [flags]
@@ -610,13 +610,18 @@ cs fn test [<dir>] [flags]
 
 Run the function in a directory, the current one by default, on the runtime its manifest names, with the limits and the capability checks of the platform, and print its outcome as cs invoke prints it; its log goes to standard error.
 
-Without the platform, a call of the function to cs.kv, cs.codeq or cs.http fails with an error that says so: such a function is tested on a stack, with cs fn deploy and cs invoke. A cs-python function needs a python3 on the PATH.
+Without --stack the run is offline, as the tenant local: a call of the function to cs.kv, cs.codeq or cs.http fails with an error that says so.
+
+With --stack the function still runs on this machine, and those calls reach the services of a Sous installation: the one whose server the file configures, such as the file make stack-config prints for the local stack. The file holds the credentials of the installation, so this is for a stack of one's own. The function runs as --tenant, in the namespace of --namespace. cs.kv reads and writes the keys of that tenant, the ones its deployed functions see, and cs.codeq.publish publishes to its topics; the platform's own topics are refused. cs.http.fetch makes real requests, under the manifest's allowHosts, the egress policy of the tenant and the block of private addresses.
+
+cs.invoke works in neither: cs fn test runs one function, and a function that calls others is tested with cs fn deploy and cs invoke. A cs-python function needs a python3 on the PATH.
 
 Examples:
 
 ```bash
 cs fn test examples/hello --event examples/hello/event.json
 cs fn test . --data '{"name":"ada"}' --trigger http --env GREETING=hi
+cs fn test . --stack .stack/run/sous.yaml --tenant acme-dev
 ```
 
 | Flag | Default | Meaning |
@@ -624,6 +629,8 @@ cs fn test . --data '{"name":"ada"}' --trigger http --env GREETING=hi
 | `--data <string>` |  | The event, in JSON. |
 | `--env <stringArray>` |  | Variable of the function as NAME=VALUE; repeat for more. |
 | `--event <string>` |  | File with the event, in JSON; - reads standard input. |
+| `--stack <string>` |  | Configuration file of a Sous server, whose services the function then reaches. |
+| `--tenant <string>` |  | Tenant the function runs as with --stack (default: $CS_TENANT, or the profile's). |
 | `--trigger <string>` | `api` | Trigger the run comes from: api, http, schedule, subscription, cadence, invoke. |
 
 ## cs fn versions
@@ -830,6 +837,7 @@ Run functions at intervals or on cron rules.
 | [`cs schedule delete`](#cs-schedule-delete) | Delete a schedule. |
 | [`cs schedule get`](#cs-schedule-get) | Show a schedule. |
 | [`cs schedule list`](#cs-schedule-list) | List the schedules of the namespace. |
+| [`cs schedule update`](#cs-schedule-update) | Replace the rule of a schedule and what it runs. |
 
 ## cs schedule create
 
@@ -888,6 +896,37 @@ cs schedule list
 ```
 
 Calls `listSchedules`.
+
+## cs schedule update
+
+Replace the rule of a schedule and what it runs.
+
+```text
+cs schedule update <name> [flags]
+```
+
+Replace the rule of a schedule, its overlap policy, its function and its event.
+
+The flags are those of cs schedule create, and one left out takes its default as there: the schedule is replaced, not patched. Its name, its time of creation and whether it is enabled stay.
+
+Examples:
+
+```bash
+cs schedule update nightly --function report@prod --cron '0 4 * * *' --tz Europe/Lisbon
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--cron <string>` |  | Cron rule of five fields, instead of --every. |
+| `--data <string>` |  | The event of each run, in JSON. |
+| `--every <seconds>` |  | Interval, such as 30s or 5m, or a number of seconds. |
+| `--function <string>` |  | Function to run, as <function>@<alias\|version>. |
+| `--jitter <seconds>` |  | Most a tick may be delayed at random, such as 5s. |
+| `--overlap <string>` | `skip` | What a tick does while the last run goes on: skip, queue or parallel. |
+| `--payload <string>` |  | File with the event of each run, in JSON; - reads standard input. |
+| `--tz <string>` |  | IANA time zone of the cron rule (default: UTC). |
+
+Calls `updateSchedule`.
 
 ## cs signing-key
 

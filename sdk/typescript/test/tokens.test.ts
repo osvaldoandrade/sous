@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiKeyTokenSource, StaticTokenSource, TokenExchangeError, type TokenRequest, type TokenSource } from "../src/index.js";
+import { ApiKeyTokenSource, SousError, StaticTokenSource, TokenExchangeError, type TokenRequest, type TokenSource } from "../src/index.js";
 import { clientOf, sendError, sendJson, serve } from "./helpers.js";
 
 const info = {
@@ -50,6 +50,14 @@ test("a static token is the bearer of every call", async (t) => {
     ["Bearer tok-1", "Bearer tok-1"],
   );
   assert.throws(() => new StaticTokenSource(" "), TypeError);
+});
+
+test("a source that gives an empty token sends no Authorization", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, whoami));
+  const empty: TokenSource = { token: () => Promise.resolve("") };
+  await clientOf(server, { tokenSource: empty }).auth.whoami();
+  assert.equal(server.requests.length, 1);
+  assert.equal(server.requests[0]?.headers.authorization, undefined);
 });
 
 test("a 401 asks the source for a new token once, then retries the call once", async (t) => {
@@ -190,6 +198,73 @@ test("a token is renewed shortly before it expires, and used while the renewal r
   assert.equal(await source.token(), "tok-3", "an expired token is never used");
 });
 
+test("accessToken gives the token with when it expires: its expires_in from the exchange", async (t) => {
+  let issued = 0;
+  const server = await serve(t, (_req, res) => {
+    issued++;
+    sendJson(res, 200, { access_token: `tok-${issued}`, expires_in: 300 });
+  });
+  let now = 1_000_000;
+  const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => now });
+  const first = await source.accessToken();
+  assert.deepEqual(first, { token: "tok-1", expiresAt: new Date(1_300_000) });
+  now += 200_000;
+  assert.deepEqual(await source.accessToken(), first, "a token that is still valid comes with the expiry it had");
+  assert.equal(await source.token(), "tok-1", "token gives the same token");
+  // The date is the caller's own: changing it changes nothing in the source.
+  first.expiresAt.setTime(0);
+  assert.equal((await source.accessToken()).expiresAt.getTime(), 1_300_000);
+  now += 50_000;
+  assert.deepEqual(
+    await source.accessToken(),
+    { token: "tok-1", expiresAt: new Date(1_300_000) },
+    "a token within a minute of its end is used while it is renewed",
+  );
+  // The renewal runs on its own: ask again until its token is there.
+  let renewed = await source.accessToken();
+  for (let tries = 0; renewed.token === "tok-1" && tries < 500; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    renewed = await source.accessToken();
+  }
+  assert.deepEqual(renewed, { token: "tok-2", expiresAt: new Date(1_550_000) }, "the new token expires 300 s after its exchange");
+  assert.equal(issued, 2);
+});
+
+test("callers of accessToken that wait for a token at once share one exchange, and its expiry", async (t) => {
+  const server = await serve(t, (_req, res) => {
+    setTimeout(() => sendJson(res, 200, { access_token: "shared", expires_in: 60 }), 30);
+  });
+  const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => 5_000 });
+  const [one, other, token] = await Promise.all([source.accessToken(), source.accessToken(), source.token()]);
+  assert.deepEqual(one, { token: "shared", expiresAt: new Date(65_000) });
+  assert.deepEqual(other, one);
+  assert.equal(token, "shared");
+  assert.equal(server.requests.length, 1);
+});
+
+test("accessToken replaces a refused token, with the expiry of the new one", async (t) => {
+  let issued = 0;
+  const server = await serve(t, (_req, res) => {
+    issued++;
+    sendJson(res, 200, { access_token: `tok-${issued}`, expires_in: 300 });
+  });
+  let now = 1_000_000;
+  const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => now });
+  assert.equal(await source.token(), "tok-1");
+  now += 10_000;
+  const renewed = { token: "tok-2", expiresAt: new Date(1_310_000) };
+  assert.deepEqual(await source.accessToken({ refused: "tok-1" }), renewed);
+  assert.deepEqual(await source.accessToken({ refused: "tok-1" }), renewed, "another call already renewed it");
+  assert.equal(issued, 2);
+});
+
+test("the lifetime of a token is a year at most, so that its expiry is a date", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, { access_token: "tok", expires_in: 1e300 }));
+  const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => 1_000_000 });
+  const { expiresAt } = await source.accessToken();
+  assert.equal(expiresAt.getTime(), 1_000_000 + 366 * 86_400_000);
+});
+
 test("a refused token is replaced by a new exchange, unless another call already renewed it", async (t) => {
   let issued = 0;
   const server = await serve(t, (_req, res) => {
@@ -225,6 +300,27 @@ test("an answer of Tikti without a token is a TokenExchangeError that is not a r
   const error = await new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token` }).token().catch((e: unknown) => e);
   assert.ok(error instanceof TokenExchangeError);
   assert.equal(error.refused, false);
+});
+
+test("an answer of Tikti or of the provider larger than 64 KiB is an error, not read", async (t) => {
+  const padding = "a".repeat(65 * 1024);
+  const server = await serve(t, (req, res) => {
+    if (req.path === "/v1/auth/provider") {
+      sendJson(res, 200, { provider: "tikti", issuer: "i", token_url: `http://${req.headers.host}/token`, audience: "sous", padding });
+    } else {
+      sendJson(res, 200, { access_token: "tok-large", expires_in: 300, padding });
+    }
+  });
+  const exchanged = await new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token` }).token().catch((e: unknown) => e);
+  assert.ok(exchanged instanceof TokenExchangeError, `the token URL: ${String(exchanged)}`);
+  assert.equal(exchanged.refused, false);
+  const discovered = await new ApiKeyTokenSource({ apiKey: "k", baseUrl: server.url }).token().catch((e: unknown) => e);
+  assert.ok(discovered instanceof SousError, `the provider: ${String(discovered)}`);
+  // The key was not sent on the word of that answer.
+  assert.deepEqual(
+    server.requests.map((r) => r.path),
+    ["/token", "/v1/auth/provider"],
+  );
 });
 
 test("an API key source needs a key and a way to the token URL", () => {
