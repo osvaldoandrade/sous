@@ -208,8 +208,10 @@ Cold loads stay bounded. Reading, verifying and unpacking a bundle
 takes time in proportion to its size, and the cap limits that time.
 
 Function start stays bounded. Every runtime reads the whole bundle
-before the function runs (cs-python also writes it to disk first); a
-small cap keeps that cost, and the memory it takes, predictable.
+before the function first runs in a process, and keeps what it read for
+the runs that follow (cs-python also writes it to disk for every
+interpreter it starts); a small cap keeps that cost, and the memory it
+takes, predictable.
 
 When an upload exceeds the cap, the control plane answers
 `413 CS_BUNDLE_TOO_LARGE` ("bundle too large"). A publish whose bundle

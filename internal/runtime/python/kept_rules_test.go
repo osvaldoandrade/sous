@@ -1,6 +1,7 @@
 package python
 
 import (
+	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -39,20 +40,20 @@ func TestAKeptInterpreterFitsAnInvocationByItsProcessorTime(t *testing.T) {
 func TestTheKeyOfAKeptInterpreter(t *testing.T) {
 	req := defaultInvocation(time.Minute)
 	env := map[string]string{"A": "1", "B": "2"}
-	base := keyOf(req, []byte("bundle"), env, 64, "/usr/bin/python3")
+	base := keyOf(req, sha256.Sum256([]byte("bundle")), env, 64, "/usr/bin/python3")
 
 	same := req
 	same.ActivationID, same.RequestID, same.DeadlineMS = "act-2", "req-2", req.DeadlineMS+1000
 	same.Event = map[string]any{"other": true}
 	same.Trigger.Type = "http"
-	if got := keyOf(same, []byte("bundle"), map[string]string{"B": "2", "A": "1"}, 64, "/usr/bin/python3"); got != base {
+	if got := keyOf(same, sha256.Sum256([]byte("bundle")), map[string]string{"B": "2", "A": "1"}, 64, "/usr/bin/python3"); got != base {
 		t.Fatal("another invocation of the same version has another key")
 	}
 
 	with := func(change func(r *requestCopy)) string {
 		r := requestCopy{req: req, bundle: []byte("bundle"), env: env, memoryMB: 64, python3: "/usr/bin/python3"}
 		change(&r)
-		return keyOf(r.req, r.bundle, r.env, r.memoryMB, r.python3)
+		return keyOf(r.req, sha256.Sum256(r.bundle), r.env, r.memoryMB, r.python3)
 	}
 	keys := map[string]string{"the version": base}
 	for name, key := range map[string]string{

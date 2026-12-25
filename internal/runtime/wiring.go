@@ -65,6 +65,12 @@ type Wiring struct {
 	// cache of its own, of DefaultCodeCacheBytes; a program passes one, so
 	// that its runtimes share one bound.
 	Code *CodeCache
+	// Bundles keeps open the bundles the runtimes were given, so that each
+	// is unpacked, parsed and hashed once (see OpenBundles). Nil gives each
+	// runtime one of its own, of DefaultOpenBundles and
+	// DefaultOpenBundleBytes; a program passes one, so that its runtimes
+	// share one bound.
+	Bundles *OpenBundles
 }
 
 // WithDefaults returns w with every field left empty set to its default.
@@ -90,6 +96,9 @@ func (w Wiring) WithDefaults() Wiring {
 	}
 	if w.Code == nil {
 		w.Code = NewCodeCache(DefaultCodeCacheBytes)
+	}
+	if w.Bundles == nil {
+		w.Bundles = NewOpenBundles(DefaultOpenBundles, DefaultOpenBundleBytes)
 	}
 	return w
 }

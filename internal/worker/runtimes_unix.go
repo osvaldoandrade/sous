@@ -44,12 +44,13 @@ type builtRuntimes struct {
 
 // runner returns the cs-js runner of the process, wired with the registry of
 // its other runtimes. The first invocation builds them, over one HTTP
-// transport through which all of them send the requests of functions and
-// one cache in which all of them keep the code they compiled; every later
-// invocation runs on what it built, and on the code it compiled, since a
-// Pool sends the same settings each time. Settings that differ, which no
-// Pool sends, would build them anew. Invocations come one at a time, so
-// nothing else touches them.
+// transport through which all of them send the requests of functions, one
+// cache in which all of them keep the code they compiled and one memo of
+// what they read from the bundle; every later invocation runs on what it
+// built, on the code it compiled and on the bundle it read, since a Pool
+// sends the same settings each time. Settings that differ, which no Pool
+// sends, would build them anew. Invocations come one at a time, so nothing
+// else touches them.
 func (c *child) runner(run runMessage) *runtime.Runner {
 	settings := settingsOf(run)
 	if c.runtimes == nil || c.runtimes.settings != settings {
@@ -59,8 +60,9 @@ func (c *child) runner(run runMessage) *runtime.Runner {
 }
 
 // buildRuntimes wires the runtimes of the process: what functions keep and
-// publish goes to the invoker, their requests leave through one client, and
-// their compiled code stays in one cache.
+// publish goes to the invoker, their requests leave through one client, their
+// compiled code stays in one cache, and what was read from their bundle in
+// one memo.
 func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 	guard := !settings.allowPrivateHosts
 	wiring := runtime.Wiring{
@@ -79,6 +81,10 @@ func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 		// time: the interpreter of a cs-python function serves the next.
 		KeepPython: true,
 		Code:       runtime.NewCodeCache(cmp.Or(settings.codeCacheBytes, runtime.DefaultCodeCacheBytes)),
+		// The process is sent its bundle once and gives the same bytes to
+		// every invocation (listen): what the first one reads from them, the
+		// next ones find.
+		Bundles: runtime.NewOpenBundles(runtime.DefaultOpenBundles, runtime.DefaultOpenBundleBytes),
 	}
 	return runtime.New(wiring, c.assemble.Build(wiring))
 }

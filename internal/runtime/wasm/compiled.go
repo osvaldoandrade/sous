@@ -79,9 +79,12 @@ func (m *modules) start() (wazero.Runtime, error) {
 
 // compile returns the module of moduleBytes compiled in runtime, the runtime
 // of the runner, held for the invocation that asks, and keeps it compiled
-// for the invocations that follow. moduleBytes are the invocation's own,
-// which a module compiled from them keeps. The caller releases what compile
-// returns when the invocation ends.
+// for the invocations that follow. moduleBytes are what the runner read from
+// the bundle of the invocation, which nothing changes and which a module
+// compiled from them keeps: the invocations that find the bundle open come
+// with the same bytes, which are found equal without being read
+// (knownModules). The caller releases what compile returns when the
+// invocation ends.
 //
 // The time it takes is the invocation's compilation (rt.Compiling), found in
 // the cache when the cache holds the module.
