@@ -49,6 +49,16 @@ A `TokenSource` gives the bearer token of a call. Each SDK ships two:
 - **Static**: a fixed token.
 - **API key**: a Tikti API key of the tenant, exchanged through `client_credentials` at the token URL. The token URL comes from `GET /v1/auth/provider` (`token_url`), or is passed explicitly. The token is cached and renewed shortly before it expires.
 
+The API-key source also gives its token together with when it expires, for a caller that stores the token or shows how long it lasts, as the CLI does for a profile:
+
+| | Go | TypeScript | Rust |
+|---|---|---|---|
+| the method of the source | `AccessToken(ctx)` of `APIKeySource` | `accessToken(request)` of `ApiKeyTokenSource` | `access_token()` of `ApiKey` |
+| the token | `Token` | `token` | `token` |
+| when it expires | `ExpiresAt` (`time.Time`) | `expiresAt` (`Date`) | `expires_at` (`SystemTime`) |
+
+The expiry is the `expires_in` of the exchange, counted from the exchange on the clock of the machine the SDK runs on, not on Tikti's: a time of the wall clock, to store, to show or to compare with the present. Go and TypeScript take another clock as an option of the source (`Now`, `now`). The method gives the token that the source gives a call, kept and renewed the same way, and callers that need a new token at once share one exchange whichever of the two they call.
+
 A call answered with 401 asks the source for a new token once, then retries the call once. Credentials files and profiles belong to the CLI, not to the SDKs.
 
 `Health.Live`, `Health.Ready`, `Info.Get` and `Auth.Provider` send no token, and do not ask the source for one: they answer while the identity provider is down.
@@ -174,15 +184,18 @@ The coverage tests list them as exclusions, by name.
 
 ## Deploy
 
-`Functions.Deploy` reads a function directory and publishes it:
+`Functions.Deploy` reads a function directory and publishes it. In TypeScript the directory is read by `deploy` of `@osvaldoandrade/sous/node`, and `functions.deploy` takes the files already read, so that it also runs where there are none to read. The steps are the same:
 1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
 2. It creates the function when it is missing.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
-4. It publishes the draft and points the alias of the options at the new version.
+4. It publishes the draft.
+5. It points the alias of the options, when they name one, at the new version: the Go SDK names the alias in the publish, and the TypeScript and Rust SDKs call `setAlias` after it.
+
+The creation and the publish are `POST`s, which the client repeats only with a key (see [Retries](#retries)). Deploy gives each an `Idempotency-Key` of its own, random and made anew by every deploy, so that the client repeats them after a 429, a 503 or a network failure as it repeats the other steps.
 
 The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with the server's defaults filled in.
 - A `timeout_ms`, `memory_mb` or `max_concurrency` left at 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency` of the manifest.
-- A `durability` or a `sampling` policy left out takes the manifest's; the `sampling` of the manifest, in camelCase, becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`. The signature covers the sampling, with every member, when there is a policy.
+- A `durability`, a `logs` setting or a `sampling` policy left out takes the manifest's; the `sampling` of the manifest, in camelCase, becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`. The signature covers the sampling, with every member, when there is a policy.
 - Capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
 ## Signing

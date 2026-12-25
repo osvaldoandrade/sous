@@ -81,8 +81,10 @@ one. Its services group the calls by resource: `Functions`, `Versions`,
 
 - **Tokens.** A static token, or a Tikti API key of the tenant, exchanged
   through `client_credentials` at the token URL that `GET /v1/auth/provider`
-  names, kept and renewed before it expires. A call answered `401` asks for a
-  new token once and is sent once more.
+  names, kept and renewed before it expires. The source of an API key also
+  gives the token with when it expires (`AccessToken`, `accessToken`,
+  `access_token`), for a program that stores it. A call answered `401` asks
+  for a new token once and is sent once more.
 - **Errors.** Every answer outside 2xx is one typed error with the status,
   the `CS_*` code, the message, the request ID, `Retry-After` and the fields
   at fault: `*client.APIError`, `SousApiError`, `Error::Api`. A function that
@@ -190,7 +192,7 @@ func run(ctx context.Context, c *client.Client) error {
 
 What the client does for its caller:
 
-- **Tokens.** `client.StaticToken` sends a token issued elsewhere. `client.NewAPIKeySource` exchanges a Tikti API key through `client_credentials` at the token URL, which it reads from `GET /v1/auth/provider` or is given, keeps the token, and renews it shortly before it expires; concurrent calls share one exchange. A call answered with `401` asks the source for a new token once, and is sent once more. A client may start without a tenant, call `c.Auth.Whoami`, and continue with `c.WithTenant(who.Tenant)`.
+- **Tokens.** `client.StaticToken` sends a token issued elsewhere. `client.NewAPIKeySource` exchanges a Tikti API key through `client_credentials` at the token URL, which it reads from `GET /v1/auth/provider` or is given, keeps the token, and renews it shortly before it expires; concurrent calls share one exchange. Its `AccessToken` gives the token with when it expires, the `expires_in` of its exchange, for a program that stores the token or shows how long it lasts, as `cs` does for a profile. A call answered with `401` asks the source for a new token once, and is sent once more. A client may start without a tenant, call `c.Auth.Whoami`, and continue with `c.WithTenant(who.Tenant)`.
 - **Errors.** Every answer outside 2xx is a `*client.APIError` with the status, the `CS_*` code, the message, the request ID, `Retry-After` and the fields at fault, read from the error envelope. `client.IsNotFound`, `client.IsConflict` and `client.ErrorCodeOf` read it. An answer that is not an envelope, such as the HTML of a proxy, is an `APIError` with the code `CS_INTERNAL`. A network failure stays the error of `net/http`, wrapped. On the gateway only the platform's own errors, such as `500 CS_RUNTIME_EXCEPTION`, are an `APIError`: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body. An answer without the mark, as from an older gateway, is the platform's when it is an error envelope.
 - **Retries.** A call is repeated only when repeating it cannot do its work twice: a call with `client.IdempotencyKey`, whatever its method; a `GET`, `PUT` or `DELETE` of the control plane; or a `GET` or `HEAD` through the gateway, since the function behind its other methods may not be idempotent. `c.SigningKeys.Rotate` is never repeated. A call is repeated after a network failure without an answer, and after `429` or `503` (through the gateway, only the gateway's own), waiting for `Retry-After` or for an exponential backoff with jitter; never after `500` or `504`. `client.RetryPolicy` sets the number of attempts, 3 by default, and 1 turns retries off. Make the key once per operation, before its first attempt.
 - **Lists.** Each list has `ListPage`, one page, and `List`, an `iter.Seq2` of every item, page after page. The log of an activation pages by line offsets: `c.Logs.ListPage` returns a page as the operation answers it, an `api.ActivationLogs`, and `c.Logs.List` yields its lines as `api.LogEntry`, each with its offset.
