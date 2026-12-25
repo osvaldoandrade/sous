@@ -104,7 +104,7 @@ export const methods: Readonly<Record<string, Method>> = {
     },
   },
   "functions.deploy": {
-    args: ["fixture", "function", "alias?", "config?"],
+    args: ["fixture", "function?", "alias?", "config?"],
     query: [],
     call: async (c) => {
       const fixture = text(c, "fixture");
@@ -113,7 +113,8 @@ export const methods: Readonly<Record<string, Method>> = {
       }
       const config = c.args["config"] === undefined ? undefined : (object(c.args, "config") as VersionConfig);
       const result = await deploy(c.client, join(c.fixturesDir, fixture), {
-        name: text(c, "function"),
+        // Without one, the SDK names the function.
+        name: optionalText(c, "function"),
         alias: optionalText(c, "alias"),
         config,
         signal: c.signal,

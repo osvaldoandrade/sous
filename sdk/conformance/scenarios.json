@@ -611,6 +611,123 @@
       ]
     },
     {
+      "name": "deploy-name",
+      "description": "functions.deploy names the function as the step does, or else as the manifest of the directory does in its name, before the name of the directory. The fixture named, whose manifest names named-by-manifest, becomes the function named-by-manifest and not the function named; with a name of the step, it becomes that one. The names are the same in every run, so the scenario has a namespace of its own.",
+      "namespace": "conf-${run}",
+      "steps": [
+        {
+          "name": "deploy a directory whose manifest names the function otherwise than the directory does",
+          "call": "functions.deploy",
+          "args": {
+            "fixture": "named"
+          },
+          "expect": {
+            "result": {
+              "sha256": {
+                "$not": "",
+                "$type": "string"
+              },
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "the function has the name of the manifest",
+          "call": "functions.get",
+          "args": {
+            "function": "named-by-manifest"
+          },
+          "expect": {
+            "result": {
+              "function": {
+                "name": "named-by-manifest",
+                "namespace": "conf-${run}",
+                "runtime": "cs-js"
+              },
+              "latest_version": {
+                "version": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "and no function has the name of the directory",
+          "call": "functions.get",
+          "args": {
+            "function": "named"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "the name of the step comes before the manifest's",
+          "call": "functions.deploy",
+          "args": {
+            "fixture": "named",
+            "function": "named-by-step"
+          },
+          "expect": {
+            "result": {
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "which made a function of its own",
+          "call": "functions.list",
+          "expect": {
+            "list": {
+              "count": 2,
+              "contains": [
+                {
+                  "name": "named-by-manifest"
+                },
+                {
+                  "name": "named-by-step"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "and no second version of the manifest's",
+          "call": "versions.list",
+          "args": {
+            "function": "named-by-manifest"
+          },
+          "expect": {
+            "list": {
+              "count": 1
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "named-by-manifest"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "named-by-step"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "named"
+          }
+        }
+      ]
+    },
+    {
       "name": "egress",
       "description": "The egress policy of a tenant, as the admin principal, whose tenant nothing else uses: read, replaced, and read back; the cleanup puts back the policy it read.",
       "vars": {

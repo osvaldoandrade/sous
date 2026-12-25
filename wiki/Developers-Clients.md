@@ -48,7 +48,7 @@ conformance suite runs it through all three:
 |---|---|---|
 | Health, Info, Auth | `getHealth`, `getReadiness`, `getInfo`, `getLoginInfo`, `getWhoami` | `server-info`, `login-api-key`, `error-forbidden` |
 | Namespaces | `listNamespaces` | `pagination` |
-| Functions | `createFunction`, `listFunctions`, `getFunction`, `deleteFunction`, `uploadDraft`, and the helper `Deploy` | `deploy`, `publish-by-steps`, `pagination`, `error-conflict-function`, `error-not-found`, `error-too-large`, `cleanup-deletes` |
+| Functions | `createFunction`, `listFunctions`, `getFunction`, `deleteFunction`, `uploadDraft`, and the helper `Deploy` | `deploy`, `deploy-name`, `publish-by-steps`, `pagination`, `error-conflict-function`, `error-not-found`, `error-too-large`, `cleanup-deletes` |
 | Versions | `publishVersion`, `listVersions`, `getVersion`, `getVersionSBOM` | `publish-by-steps`, `deploy`, `versions-sbom` |
 | Aliases | `setAlias`, `getAlias`, `listAliases`, `deleteAlias` | `alias-rollback`, `cleanup-deletes` |
 | Invocations | `invokeFunction` (sync and async), `getActivation` with `?wait=`, and through the gateway `invokeWebGet`, `invokeWebPost`, `invokeWebPut`, `invokeWebPatch`, `invokeWebDelete`, `invokeWebPathGet`, `invokeWebPathPost`, `invokeWebPathPut`, `invokeWebPathPatch`, `invokeWebPathDelete` | `invoke-sync`, `invoke-async-wait`, `invoke-http`, `error-rate-limited` |

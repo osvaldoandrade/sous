@@ -363,7 +363,8 @@ async fn call_inner(
                 None => VersionConfig::default(),
             };
             let options = DeployOptions {
-                name: Some(a.string("function")?.to_owned()),
+                // Without one, the SDK names the function.
+                name: a.optional_string("function")?.map(str::to_owned),
                 alias: a.optional_string("alias")?.map(str::to_owned),
                 config,
                 ..Default::default()
