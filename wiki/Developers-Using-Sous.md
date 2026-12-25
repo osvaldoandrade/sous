@@ -152,7 +152,7 @@ Before publishing anything, the user decides which namespace the new function be
 
 ### Day two: drafting and publishing
 
-The user scaffolds a function with `cs fn init <name>`, edits `function.js` and `manifest.json`, and iterates locally with `cs fn test`. Each loop is offline; no server is involved.
+The user scaffolds a function with `cs fn init <name>`, edits `function.js` and `manifest.json`, and iterates locally with `cs fn test`. Each loop is offline; no server is involved. A function that keeps keys or publishes messages runs the same loop with `--stack`, against the storage and the queue of a stack of the user's own.
 
 When the function behaves, the user uploads it and publishes the draft with `cs publish`, and points an alias at the new version with `cs alias set`.
 

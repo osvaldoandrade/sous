@@ -16,6 +16,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -136,7 +137,7 @@ func newBench(t *testing.T, change func(*config.Config)) *bench {
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 	}
 	b.shareTenants(4)
-	wiring := runtime.Wiring{KV: runtimeKV{store: b.store}, CodeQ: runtimePublisher{broker: b.broker}, MaxResultBytes: 256 * 1024, MaxErrorBytes: 64 * 1024, MaxLogBytes: 1024 * 1024}
+	wiring := runtime.Wiring{KV: hostservices.NewKV(b.store), CodeQ: hostservices.NewPublisher(b.broker, config.Config{}), MaxResultBytes: 256 * 1024, MaxErrorBytes: 64 * 1024, MaxLogBytes: 1024 * 1024}
 	b.exec.runner = runtime.New(wiring, testRuntimes(wiring))
 	return b
 }

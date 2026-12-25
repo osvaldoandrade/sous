@@ -1,18 +1,10 @@
 package invoker
 
 import (
-	"context"
-	"strings"
 	"sync"
-	"time"
 
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
-	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
-	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // bundleCache keeps the bundles that were read and checked, by digest. The
@@ -126,64 +118,4 @@ func (c *bundleCache) touch(sha string) {
 			return
 		}
 	}
-}
-
-type runtimeKV struct {
-	store persistence.Provider
-}
-
-func (k runtimeKV) Get(ctx context.Context, tenant, key string) (string, error) {
-	return k.store.KVGet(ctx, tenant, key)
-}
-
-func (k runtimeKV) Set(ctx context.Context, tenant, key, value string, ttlSeconds int) error {
-	return k.store.KVSet(ctx, tenant, key, value, seconds(ttlSeconds))
-}
-
-func (k runtimeKV) Del(ctx context.Context, tenant, key string) error {
-	return k.store.KVDel(ctx, tenant, key)
-}
-
-func (k runtimeKV) Incr(ctx context.Context, tenant, key string, delta int64, ttlSeconds int) (int64, error) {
-	return k.store.KVIncr(ctx, tenant, key, delta, seconds(ttlSeconds))
-}
-
-func (k runtimeKV) SetIf(ctx context.Context, tenant, key, value string, cond domain.KVCondition, ttlSeconds int) (bool, error) {
-	return k.store.KVSetIf(ctx, tenant, key, value, cond, seconds(ttlSeconds))
-}
-
-// seconds is a lifetime in seconds of a function as the storage takes it:
-// zero, for good, when it is not positive.
-func seconds(ttlSeconds int) time.Duration {
-	return time.Duration(max(0, ttlSeconds)) * time.Second
-}
-
-// runtimePublisher publishes messages on behalf of functions. The envelope
-// tenant is always the invoking tenant, and the platform's own topics are
-// refused even if an operator renamed them outside the reserved "cs."
-// namespace.
-type runtimePublisher struct {
-	broker         messaging.Provider
-	platformTopics map[string]struct{}
-}
-
-func newRuntimePublisher(broker messaging.Provider, cfg config.Config) runtimePublisher {
-	topics := cfg.Plugins.Messaging.CodeQ.Topics
-	reserved := map[string]struct{}{}
-	for _, t := range []string{topics.Invoke, topics.DLQInvoke} {
-		if t = strings.TrimSpace(t); t != "" {
-			reserved[t] = struct{}{}
-		}
-	}
-	return runtimePublisher{broker: broker, platformTopics: reserved}
-}
-
-func (p runtimePublisher) Publish(ctx context.Context, tenant, topic string, payload any) error {
-	if strings.TrimSpace(tenant) == "" {
-		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq publish requires a tenant")
-	}
-	if _, reserved := p.platformTopics[topic]; reserved || runtime.IsReservedTopic(topic) {
-		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic is reserved for the platform")
-	}
-	return p.broker.Publish(ctx, topic, tenant, "RuntimePublish", payload)
 }

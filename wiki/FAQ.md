@@ -331,7 +331,8 @@ tenant that neither publishes nor subscribes needs none.
 The `cs` CLI links against the same runtime libraries that
 the invoker uses, so `cs fn test mine` exercises the
 function under the same `goja` (or Python, or `wazero`) host that the
-cluster will use. Capability enforcement, host APIs, timeout handling,
+cluster will use. With `--stack`, the run also reaches the storage and
+the queue of a stack through the adapters the invoker uses, as a tenant. Capability enforcement, host APIs, timeout handling,
 and error mapping are identical because they are the same code. The
 parity harness under
 [Development Tools: Parity Harness](Development-Tools-Parity-Harness)

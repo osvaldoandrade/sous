@@ -10,6 +10,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -62,7 +63,7 @@ func TestFunctionKVCannotReachPlatformOrOtherTenantKeys(t *testing.T) {
   cs.kv.set(k, {alias:"prod", version: 999, updated_at_ms: 1});
   return { statusCode: 200, body: JSON.stringify({before}) };
 }`
-	r := runtime.NewRunner(runtimeKV{store: store}, runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
+	r := runtime.NewRunner(hostservices.NewKV(store), runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
 	out := r.Execute(ctx, isolationBundle(t, manifest, script), isolationRequest("t_bbbbbb"))
 	if out.Status != "success" || out.Result == nil {
 		t.Fatalf("function failed: %+v error=%+v", out, out.Error)
@@ -93,7 +94,7 @@ func TestFunctionKVIsSeparatePerTenant(t *testing.T) {
   cs.kv.set("ctr:hits", ctx.tenant);
   return { statusCode: 200, body: JSON.stringify({before}) };
 }`
-	r := runtime.NewRunner(runtimeKV{store: store}, runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
+	r := runtime.NewRunner(hostservices.NewKV(store), runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
 	b := isolationBundle(t, manifest, script)
 	for _, tenant := range []string{"t_aaaaaa", "t_bbbbbb"} {
 		out := r.Execute(context.Background(), b, isolationRequest(tenant))
@@ -121,7 +122,7 @@ func TestFunctionCannotPublishToPlatformTopics(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Plugins.Messaging.CodeQ.Topics.Invoke = "platform.invoke"
 	cfg.Plugins.Messaging.CodeQ.Topics.DLQInvoke = "platform.dlq"
-	pub := newRuntimePublisher(broker, cfg)
+	pub := hostservices.NewPublisher(broker, cfg)
 
 	manifest := isolationManifest(``, ``, `"*"`)
 	r := runtime.NewRunner(runtime.NewMemoryKV(), pub, 256*1024, 64*1024, 1024*1024)
@@ -160,7 +161,7 @@ func TestRuntimePublisherUsesInvokingTenant(t *testing.T) {
   cs.codeq.publish("jobs.run", { tenant: "t_aaaaaa", n: 1 });
   return { statusCode: 200, body: "sent" };
 }`
-	r := runtime.NewRunner(runtime.NewMemoryKV(), newRuntimePublisher(broker, config.Config{}), 256*1024, 64*1024, 1024*1024)
+	r := runtime.NewRunner(runtime.NewMemoryKV(), hostservices.NewPublisher(broker, config.Config{}), 256*1024, 64*1024, 1024*1024)
 	out := r.Execute(context.Background(), isolationBundle(t, manifest, script), isolationRequest("t_bbbbbb"))
 	if out.Status != "success" {
 		t.Fatalf("function failed: %+v error=%+v", out, out.Error)

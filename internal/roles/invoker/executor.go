@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/app/invocation/livelog"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -135,8 +136,8 @@ func New(deps roles.Deps) (*Executor, error) {
 		liveLogs:           livelog.Options{MaxBytes: cfg.CSInvokerPool.Limits.MaxLogBytes, Metrics: deps.Metrics},
 	}
 	e.exposeCounts()
-	functionKV := runtimeKV{store: deps.Store}
-	functionPublisher := newRuntimePublisher(deps.Broker, cfg)
+	functionKV := hostservices.NewKV(deps.Store)
+	functionPublisher := hostservices.NewPublisher(deps.Broker, cfg)
 	caps := cfg.CSInvokerPool.Limits
 	wiring := runtime.Wiring{
 		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),

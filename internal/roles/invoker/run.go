@@ -13,6 +13,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -59,7 +60,7 @@ func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundl
 		return out, nil
 	}
 	fnCtx := runtime.WithEnv(ctx, env)
-	fnCtx = runtime.WithEgressMatcher(fnCtx, compileEgress(policy))
+	fnCtx = runtime.WithEgressMatcher(fnCtx, hostservices.EgressMatcher(policy))
 	fnCtx = runtime.WithLimits(fnCtx, runtime.Limits{MemoryMB: version.MemoryMB})
 	// Also when logs is nil: a function that another runs here does not
 	// hand its lines to the writer of its caller.

@@ -135,6 +135,13 @@ func reachable(from, to string) string {
 		if !under(to, "internal/app") && !under(to, pure...) {
 			return "a use case reaches the domain, other use cases and the pure packages alone, and no plugin or role"
 		}
+	case under(from, "cmd/cs-cli"):
+		// cs fn test --stack gives a function the storage and the queue of
+		// an installation through the adapters the invoker uses, which are
+		// in internal/hostservices so that cs does not carry a role for them.
+		if under(to, "internal/roles") {
+			return "the command line links no role of the server: what it shares with one is in a package of its own"
+		}
 	}
 	return ""
 }
@@ -232,6 +239,8 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/cli", module + "internal/tikti"},
 		{"internal/cli/profile", module + "internal/config"},
 		{"internal/cli", module + "internal/plugins/persistence/cefasdb"},
+		{"internal/cli", module + "internal/hostservices"},
+		{"internal/hostservices", module + "internal/plugins/messaging/codeq"},
 		{"internal/cli/localrun", module + "internal/runtime/python"},
 		{"internal/cli", module + "cmd/cs-cli"},
 		{"sdk/conformance", module + "internal/domain"},
@@ -248,9 +257,12 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/app/functions", module + "internal/domain"},
 		{"internal/app/publish", module + "internal/app/functions"},
 		{"internal/roles/control", module + "internal/app/functions"},
+		{"internal/roles/invoker", module + "internal/hostservices"},
 		{"cmd/cs-server", module + "internal/plugins/persistence/cefasdb"},
 		{"cmd/cs-server", module + "internal/runtime/wasm"},
 		{"cmd/cs-cli", module + "internal/runtime/python"},
+		{"cmd/cs-cli", module + "internal/plugins/persistence/cefasdb"},
+		{"cmd/cs-cli", module + "internal/hostservices"},
 		{"internal/cli", module + "client"},
 		{"internal/cli", module + "api"},
 		{"internal/cli/localrun", module + "internal/runtime"},
@@ -276,6 +288,8 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/app/invocation", "internal/roles/invoker"},
 		{"internal/app/functions", "internal/config"},
 		{"internal/domain", "internal/bundle"},
+		{"cmd/cs-cli", "internal/roles/invoker"},
+		{"cmd/cs-cli", "internal/roles"},
 	} {
 		if reachable(tc.from, tc.to) == "" {
 			t.Errorf("%s may reach %s, which the rules forbid", tc.from, tc.to)
@@ -287,6 +301,9 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/app/schedules", "internal/domain"},
 		{"internal/domain", "internal/errors"},
 		{"internal/roles/control", "internal/plugins/messaging"},
+		{"cmd/cs-cli", "internal/hostservices"},
+		{"cmd/cs-cli", "internal/plugins/messaging/codeq"},
+		{"cmd/cs-server", "internal/roles/invoker"},
 	} {
 		if why := reachable(tc.from, tc.to); why != "" {
 			t.Errorf("%s may not reach %s (%s), which the rules allow", tc.from, tc.to, why)

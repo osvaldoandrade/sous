@@ -83,6 +83,16 @@ A process without the `invoker` role refuses to start without `cs_invoker_pool.u
 
 The file holds credentials, so it is readable only by its owner. Run `make stack-config` again after changing config.example.yaml or resetting the stack.
 
+## Running a function on the stack without deploying it
+
+The same file lets the CLI run a function on the developer's machine against the storage and the queue of the stack, without a deploy, and without a Sous server:
+
+```sh
+./bin/cs fn test examples/hello --stack .stack/run/sous.yaml --tenant acme-dev
+```
+
+The function runs in the process of `cs`, as `acme-dev`: its `cs.kv` calls read and write the keys that the deployed functions of `acme-dev` see, and its `cs.codeq.publish` calls put messages on the topics of `acme-dev`, which a subscription of a running Sous then handles. `cs` reads from the file what the server reads: where CefasDB and codeQ are, the installation's credentials for them, and the codeQ credentials of the tenants. See [`cs fn test`](Developers-CLI#on-the-services-of-a-stack---stack). This works with the stack as processes. The Compose stack does not publish its CefasDB and its codeQ to the host, and keeps its configuration in a volume, so a function is tested there deployed.
+
 ## Health checks
 
 `make stack-up` returns only when Tikti, CefasDB and codeQ answer. Once Sous runs, each role serves `/healthz`, `/readyz` and `/metrics` on its own port, and `/readyz` tells whether the role can use all three services. It returns 200 only when CefasDB and codeQ both accept the installation's credentials, which Tikti has to exchange for tokens:

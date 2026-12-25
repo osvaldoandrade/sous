@@ -9,6 +9,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
 	"github.com/osvaldoandrade/sous/internal/roles"
@@ -68,10 +69,10 @@ func TestTheInvokerWiresItsRuntimes(t *testing.T) {
 		t.Fatalf("the invoker assembled its runtimes %d times", len(wirings))
 	}
 	w := wirings[0]
-	if kv, ok := w.KV.(runtimeKV); !ok || kv.store != deps.Store {
+	if w.KV != runtime.KVProvider(hostservices.NewKV(deps.Store)) {
 		t.Fatalf("the runtimes keep the keys of functions in %T, not in the store", w.KV)
 	}
-	if _, ok := w.CodeQ.(runtimePublisher); !ok {
+	if _, ok := w.CodeQ.(hostservices.Publisher); !ok {
 		t.Fatalf("the runtimes publish through %T, not through the invoker's publisher", w.CodeQ)
 	}
 	if w.MaxResultBytes != 1024 || w.MaxErrorBytes != 1024 || w.MaxLogBytes != 1024 || w.AllowPrivateHosts {
