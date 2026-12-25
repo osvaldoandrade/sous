@@ -1,3 +1,7 @@
+{{- /*
+config is a template: the values it names, such as cadenceTenantDomains,
+are rendered into it.
+*/ -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -5,4 +9,4 @@ metadata:
   namespace: {{ .Values.namespace }}
 data:
   config.yaml: |
-{{ .Values.config | indent 4 }}
+{{ tpl .Values.config $ | indent 4 }}
