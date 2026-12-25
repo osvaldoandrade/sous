@@ -29,10 +29,19 @@ type host interface {
 	EnvList() []string
 	Heartbeat(ctx context.Context, details any) error
 	Invoke(ctx context.Context, req rt.InvokeRequest) (rt.InvokeResponse, error)
+	StartWorkflow(ctx context.Context, start domain.WorkflowStart) (domain.WorkflowRun, error)
+	SignalWorkflow(ctx context.Context, signal domain.WorkflowSignal) error
+	SignalWithStartWorkflow(ctx context.Context, start domain.WorkflowSignalWithStart) (domain.WorkflowRun, error)
+	QueryWorkflow(ctx context.Context, query domain.WorkflowQuery) ([]byte, error)
+	CancelWorkflow(ctx context.Context, cancel domain.WorkflowCancel) error
+	TerminateWorkflow(ctx context.Context, terminate domain.WorkflowTerminate) error
+	DescribeWorkflow(ctx context.Context, run domain.WorkflowRef) (domain.WorkflowDescription, error)
+	WorkflowResult(ctx context.Context, req rt.WorkflowResultRequest) ([]byte, error)
 }
 
 // The arguments of the host calls, as the cs module of the interpreter sends
-// them. A value is any JSON.
+// them. A value is any JSON. The calls of the workflow API of Cadence take
+// the types of the domain, whose members are those of the host contract.
 type (
 	keyArgs struct {
 		Key string `json:"key"`
@@ -129,7 +138,55 @@ func dispatch(ctx context.Context, h host, op string, args json.RawMessage) (any
 			return h.Invoke(ctx, rt.InvokeRequest{Ref: a.Ref, Event: decoded(a.Event), TimeoutMS: a.TimeoutMS})
 		})
 	}
+	if call, ok := workflowCalls(ctx, h)[op]; ok {
+		return call(op, args)
+	}
 	return nil, cserrors.New(cserrors.CSValidationFailed, fmt.Sprintf("%q is not a host call", op))
+}
+
+// workflowCalls are the calls of the workflow API of Cadence, by op, each
+// made with the arguments the function sent.
+func workflowCalls(ctx context.Context, h host) map[string]func(op string, args json.RawMessage) (any, error) {
+	return map[string]func(string, json.RawMessage) (any, error){
+		"cadence.startWorkflow": func(op string, args json.RawMessage) (any, error) {
+			return withArgs(op, args, func(a domain.WorkflowStart) (any, error) { return h.StartWorkflow(ctx, a) })
+		},
+		"cadence.signalWorkflow": func(op string, args json.RawMessage) (any, error) {
+			return withArgs(op, args, func(a domain.WorkflowSignal) (any, error) { return nil, h.SignalWorkflow(ctx, a) })
+		},
+		"cadence.signalWithStartWorkflow": func(op string, args json.RawMessage) (any, error) {
+			return withArgs(op, args, func(a domain.WorkflowSignalWithStart) (any, error) { return h.SignalWithStartWorkflow(ctx, a) })
+		},
+		"cadence.queryWorkflow": func(op string, args json.RawMessage) (any, error) {
+			return withArgs(op, args, func(a domain.WorkflowQuery) (any, error) { return payloadOf(h.QueryWorkflow(ctx, a)) })
+		},
+		"cadence.cancelWorkflow": func(op string, args json.RawMessage) (any, error) {
+			return withArgs(op, args, func(a domain.WorkflowCancel) (any, error) { return nil, h.CancelWorkflow(ctx, a) })
+		},
+		"cadence.terminateWorkflow": func(op string, args json.RawMessage) (any, error) {
+			return withArgs(op, args, func(a domain.WorkflowTerminate) (any, error) { return nil, h.TerminateWorkflow(ctx, a) })
+		},
+		"cadence.describeWorkflow": func(op string, args json.RawMessage) (any, error) {
+			return withArgs(op, args, func(a domain.WorkflowRef) (any, error) { return h.DescribeWorkflow(ctx, a) })
+		},
+		"cadence.workflowResult": func(op string, args json.RawMessage) (any, error) {
+			return withArgs(op, args, func(a rt.WorkflowResultRequest) (any, error) { return payloadOf(h.WorkflowResult(ctx, a)) })
+		},
+	}
+}
+
+// payloadOf is raw, what a workflow answered, as the function gets it: the
+// JSON it is, or a string when it is not JSON, as a client that does not
+// write JSON may have answered, as kv.get reads a stored value; nil, None in
+// the function, when it answered nothing.
+func payloadOf(raw []byte, err error) (any, error) {
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	if json.Valid(raw) {
+		return json.RawMessage(raw), nil
+	}
+	return string(raw), nil
 }
 
 // withArgs decodes args into the arguments of op and makes the call with

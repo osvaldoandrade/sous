@@ -663,7 +663,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_ALREADY_EXISTS", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.startWorkflow"], "description": "cs.cadence.startWorkflow({domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}): one object, with the members of args." },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.start_workflow"], "description": "cs.cadence.start_workflow(domain, workflow_id, workflow_type, task_list, input=None, *, execution_start_to_close_timeout_seconds, task_start_to_close_timeout_seconds=0, workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None) returns {\"workflowId\", \"runId\"}." },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -681,7 +681,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.signalWorkflow"], "description": "cs.cadence.signalWorkflow({domain, workflowId, runId, signalName, input})" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.signal_workflow"], "description": "cs.cadence.signal_workflow(domain, workflow_id, signal_name, input=None, *, run_id=None)" },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -697,7 +697,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_ALREADY_EXISTS", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.signalWithStartWorkflow"], "description": "cs.cadence.signalWithStartWorkflow({...start, signalName, signalInput}): one object." },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.signal_with_start_workflow"], "description": "cs.cadence.signal_with_start_workflow(domain, workflow_id, workflow_type, task_list, signal_name, signal_input=None, *, input=None, execution_start_to_close_timeout_seconds, ...), with the keyword arguments of start_workflow." },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -715,7 +715,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_QUERY_FAILED", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.queryWorkflow"], "description": "cs.cadence.queryWorkflow({domain, workflowId, runId, queryType, args})" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.query_workflow"], "description": "cs.cadence.query_workflow(domain, workflow_id, query_type, args=None, *, run_id=None)" },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -732,7 +732,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.cancelWorkflow"], "description": "cs.cadence.cancelWorkflow({domain, workflowId, runId, cause})" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.cancel_workflow"], "description": "cs.cadence.cancel_workflow(domain, workflow_id, *, run_id=None, cause=None)" },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -750,7 +750,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.terminateWorkflow"], "description": "cs.cadence.terminateWorkflow({domain, workflowId, runId, reason, details})" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.terminate_workflow"], "description": "cs.cadence.terminate_workflow(domain, workflow_id, *, run_id=None, reason=None, details=None)" },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -766,7 +766,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.describeWorkflow"], "description": "cs.cadence.describeWorkflow({domain, workflowId, runId})" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.describe_workflow"], "description": "cs.cadence.describe_workflow(domain, workflow_id, *, run_id=None) returns a dict of the members of the result." },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -784,7 +784,7 @@ Source: `spec/cs.host.v1.json`.
       "limits": { "reserveMs": 500 },
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.workflowResult"], "description": "cs.cadence.workflowResult({domain, workflowId, runId, timeoutMs})" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.workflow_result"], "description": "cs.cadence.workflow_result(domain, workflow_id, *, run_id=None, timeout_ms=0)" },
         "cs-wasm@1": { "offered": false }
       }
     },
