@@ -108,12 +108,6 @@ export class TokenExchangeError extends SousError {
 // The part of a body that is not an envelope kept as the message.
 const bodyStart = 512;
 
-/** Reads the error of an answer outside 2xx. */
-export async function apiErrorOf(response: Response): Promise<SousApiError> {
-  const text = await response.text().catch(() => "");
-  return apiErrorFromBody(response, text);
-}
-
 /** The error of an answer whose body was already read. */
 export function apiErrorFromBody(response: Response, text: string): SousApiError {
   const retryAfter = parseRetryAfter(response.headers.get("retry-after"));

@@ -75,7 +75,8 @@ export class VersionsService extends Service {
       signal: options.signal,
       requestId: options.requestId,
     };
-    const response = await this.transport.request(call);
-    return options.as === "bytes" ? this.transport.bytes(call, response) : this.transport.text(call, response);
+    return options.as === "bytes"
+      ? this.transport.receive(call, async (response) => new Uint8Array(await response.arrayBuffer()))
+      : this.transport.receive(call, (response) => response.text());
   }
 }

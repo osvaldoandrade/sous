@@ -280,6 +280,119 @@ test("a network failure before any answer is retried when the call may be repeat
   assert.equal(server.requests.length, 2);
 });
 
+// A body that gives text, then breaks off, as one does when its connection drops.
+function breaksOff(text: string): ReadableStream<Uint8Array> {
+  let given = false;
+  return new ReadableStream({
+    pull(controller) {
+      if (given) {
+        controller.error(new TypeError("terminated"));
+      } else {
+        given = true;
+        controller.enqueue(new TextEncoder().encode(text));
+      }
+    },
+  });
+}
+
+// A fetch that answers each request with the next of answers, or else as
+// the last one does, and the requests it got.
+function fetchInTurn(...answers: (() => Response | Promise<Response>)[]): { fetch: typeof fetch; sent: { method: string; url: string; key: string | null }[] } {
+  const sent: { method: string; url: string; key: string | null }[] = [];
+  const fetcher: typeof fetch = (input, init) => {
+    sent.push({ method: init?.method ?? "GET", url: String(input), key: new Headers(init?.headers).get("idempotency-key") });
+    const answer = answers[Math.min(sent.length, answers.length) - 1];
+    return Promise.resolve(answer === undefined ? new Response(null, { status: 500 }) : answer());
+  };
+  return { fetch: fetcher, sent };
+}
+
+const detail = JSON.stringify({ function: functionRecord("hello"), aliases: [], latest_version: null });
+const json = { "content-type": "application/json" };
+
+test("a call that may be repeated is sent again after its answer broke off while it was read", async () => {
+  const cases: [string, (sous: SousClient) => Promise<unknown>][] = [
+    ["a GET", (sous) => sous.functions.get("hello")],
+    ["a POST with a key", (sous) => sous.functions.create({ name: "hello" }, { idempotencyKey: "create-hello-1" })],
+    ["a read of an SBOM", (sous) => sous.versions.sbom("hello", 1)],
+  ];
+  for (const [what, call] of cases) {
+    const { fetch, sent } = fetchInTurn(
+      () => new Response(breaksOff(detail.slice(0, 20)), { status: 200, headers: json }),
+      () => new Response(detail, { status: 200, headers: json }),
+    );
+    await call(new SousClient({ baseUrl: "http://sous.test", tenant: "acme", fetch, retry: { initialBackoffMs: 1, maxBackoffMs: 4 } }));
+    assert.equal(sent.length, 2, what);
+    assert.equal(sent[0]?.url, sent[1]?.url, what);
+    assert.equal(sent[0]?.key, sent[1]?.key, what);
+  }
+});
+
+test("an error whose body broke off is sent again too, and the last such break is a SousNetworkError", async () => {
+  const { fetch, sent } = fetchInTurn(() => new Response(breaksOff('{"error":{"code":"CS_NOT_'), { status: 404, headers: json }));
+  const sous = new SousClient({ baseUrl: "http://sous.test", tenant: "acme", fetch, retry: { initialBackoffMs: 1, maxBackoffMs: 4 } });
+  await assert.rejects(sous.functions.get("hello"), SousNetworkError);
+  assert.equal(sent.length, 3);
+});
+
+test("a call that may not be repeated is not sent again after its answer broke off", async () => {
+  for (const status of [200, 409]) {
+    const { fetch, sent } = fetchInTurn(() => new Response(breaksOff('{"name":'), { status, headers: json }));
+    const sous = new SousClient({ baseUrl: "http://sous.test", tenant: "acme", fetch, retry: { initialBackoffMs: 1, maxBackoffMs: 4 } });
+    await assert.rejects(sous.functions.create({ name: "hello" }), SousNetworkError);
+    await assert.rejects(sous.signingKeys.rotate({}), SousNetworkError);
+    assert.equal(sent.length, 2, `status ${status}`);
+  }
+});
+
+test("a network failure, a 503 and an answer that broke off count alike against the attempts of a call", async () => {
+  // A network failure, a 503, an answer that breaks off, then the function.
+  const fetchOf = () =>
+    fetchInTurn(
+      () => Promise.reject(new TypeError("fetch failed")),
+      () => new Response('{"error":{"code":"CS_STORAGE_UNAVAILABLE","message":"out of reach"}}', { status: 503, headers: json }),
+      () => new Response(breaksOff(detail.slice(0, 20)), { status: 200, headers: json }),
+      () => new Response(detail, { status: 200, headers: json }),
+    );
+  const four = fetchOf();
+  const sous = new SousClient({ baseUrl: "http://sous.test", tenant: "acme", fetch: four.fetch, retry: { maxAttempts: 4, initialBackoffMs: 1, maxBackoffMs: 4 } });
+  assert.equal((await sous.functions.get("hello")).function.name, "hello");
+  assert.equal(four.sent.length, 4);
+  const three = fetchOf();
+  const fewer = new SousClient({ baseUrl: "http://sous.test", tenant: "acme", fetch: three.fetch, retry: { maxAttempts: 3, initialBackoffMs: 1, maxBackoffMs: 4 } });
+  await assert.rejects(fewer.functions.get("hello"), SousNetworkError);
+  assert.equal(three.sent.length, 3);
+});
+
+test("a page of a log whose answer broke off is read again, and no entry comes twice", async () => {
+  const { fetch, sent } = fetchInTurn(
+    () => new Response(breaksOff('{"offset":0,"line":"a"}\n{"offset":1,'), { status: 200 }),
+    () => new Response('{"offset":0,"line":"a"}\n{"offset":1,"line":"b"}\n{"eof":true,"next_cursor":"2","truncated":false}\n', { status: 200 }),
+  );
+  const sous = new SousClient({ baseUrl: "http://sous.test", tenant: "acme", fetch, retry: { initialBackoffMs: 1, maxBackoffMs: 4 } });
+  const lines: string[] = [];
+  for await (const entry of sous.logs.follow("a1")) {
+    lines.push(entry.line);
+  }
+  assert.deepEqual(lines, ["a", "b"]);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0]?.url, sent[1]?.url);
+});
+
+test("a GET whose answer breaks off on the wire is sent again", async (t) => {
+  const server = await serve(
+    t,
+    inTurn((res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": String(detail.length) });
+      // The head and a part of the body reach the client before the connection drops.
+      res.write(detail.slice(0, 20), () => setTimeout(() => res.socket?.destroy(), 20));
+    }),
+  );
+  const fn = await clientOf(server).functions.get("hello");
+  assert.equal(fn.function.name, "hello");
+  assert.equal(server.requests.length, 2);
+});
+
 test("a network failure of a POST without a key is not retried", async (t) => {
   const server = await serve(t, inTurn(dropped));
   await assert.rejects(clientOf(server).functions.create({ name: "hello" }), SousNetworkError);

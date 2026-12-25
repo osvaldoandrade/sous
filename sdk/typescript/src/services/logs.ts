@@ -144,7 +144,9 @@ export class LogsService extends Service {
 
   /**
    * The entries of one NDJSON page of the log, as they arrive. It returns the
-   * trailer of the page and how many entries it held.
+   * trailer of the page and how many entries it held. A page whose answer
+   * breaks off is read again, as the retry policy allows: the attempt after
+   * it yields the entries after the last one yielded.
    */
   async *#page(
     activationId: string,
@@ -161,32 +163,42 @@ export class LogsService extends Service {
       signal,
       requestId: options.requestId,
     };
-    const response = await this.transport.request(call);
+    const attempts = this.transport.attempts(call);
+    // The entries of the page, those of an attempt that broke off included,
+    // and the offset of the last one.
     let entries = 0;
-    try {
-      for await (const line of linesOf(response.body)) {
-        const value = parseJson(line);
-        if (isTrailer(value)) {
-          return { trailer: value, entries };
+    let last: number | undefined;
+    for (;;) {
+      const response = await attempts.success();
+      try {
+        for await (const line of linesOf(response.body)) {
+          const value = parseJson(line);
+          if (isTrailer(value)) {
+            return { trailer: value, entries };
+          }
+          if (!isRecord(value)) {
+            throw new SousError(`the log of activation ${activationId} has a line that is not a JSON object: ${line.slice(0, 200)}`);
+          }
+          // v1 only grows: a line of another kind, which a later server may
+          // add, is no line of the log. An entry that an attempt before
+          // yielded is not yielded again.
+          if (!isEntry(value) || (last !== undefined && value.offset <= last)) {
+            continue;
+          }
+          entries++;
+          last = value.offset;
+          yield value;
         }
-        if (!isRecord(value)) {
-          throw new SousError(`the log of activation ${activationId} has a line that is not a JSON object: ${line.slice(0, 200)}`);
+      } catch (error) {
+        if (error instanceof SousError || signal?.aborted === true) {
+          throw error;
         }
-        // v1 only grows: a line of another kind, which a later server may
-        // add, is no line of the log.
-        if (!isEntry(value)) {
-          continue;
-        }
-        entries++;
-        yield value;
+        await attempts.again(new SousNetworkError("GET", this.transport.url(call), error));
+        continue;
       }
-    } catch (error) {
-      if (error instanceof SousError || signal?.aborted === true) {
-        throw error;
-      }
-      throw new SousNetworkError("GET", this.transport.url(call), error);
+      // The answer ended whole, without its trailer.
+      throw new SousError(`the log of activation ${activationId} broke off before its trailer`);
     }
-    throw new SousError(`the log of activation ${activationId} broke off before its trailer`);
   }
 }
 

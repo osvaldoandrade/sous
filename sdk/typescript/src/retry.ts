@@ -2,10 +2,11 @@
  * When a call is tried again. A call is retried only when repeating it cannot
  * do the work twice: one that carries an Idempotency-Key, a GET, PUT or
  * DELETE of the control plane, or a GET or HEAD through the gateway. It is
- * retried after a network failure before any answer, and after 429 or 503,
- * never after 500 or 504. Through the gateway a HEAD is retried after a
- * network failure alone: its answer has no body, so no error envelope tells
- * the gateway's own 429 or 503 from the function's.
+ * retried after an attempt that got no complete answer, none at all or one
+ * whose body broke off while the SDK read it, and after 429 or 503, never
+ * after 500 or 504. Through the gateway a HEAD is retried after a network
+ * failure alone: its answer has no body, so no error envelope tells the
+ * gateway's own 429 or 503 from the function's.
  */
 export interface RetryPolicy {
   /**
