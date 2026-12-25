@@ -8,7 +8,10 @@
  * the gateway's own 429 or 503 from the function's.
  */
 export interface RetryPolicy {
-  /** The attempts in all, the first one included. 1 turns retries off. Default 3. */
+  /**
+   * The attempts in all, the first one included. 1 turns retries off. Default
+   * 3, which 0 also gives, as in the Go SDK.
+   */
   maxAttempts?: number;
   /** The first wait of the exponential backoff, in milliseconds. Default 200. */
   initialBackoffMs?: number;
@@ -31,9 +34,11 @@ export const defaultRetryPolicy: ResolvedRetryPolicy = Object.freeze({
 });
 
 export function resolveRetryPolicy(policy: RetryPolicy | undefined): ResolvedRetryPolicy {
-  const resolved = { ...defaultRetryPolicy, ...withoutUndefined(policy ?? {}) };
+  const given = { ...defaultRetryPolicy, ...withoutUndefined(policy ?? {}) };
+  // 0 attempts is the default, as the zero policy of the Go SDK is.
+  const resolved = { ...given, maxAttempts: given.maxAttempts === 0 ? defaultRetryPolicy.maxAttempts : given.maxAttempts };
   if (!Number.isInteger(resolved.maxAttempts) || resolved.maxAttempts < 1) {
-    throw new RangeError(`retry.maxAttempts must be a whole number from 1 on, got ${resolved.maxAttempts}`);
+    throw new RangeError(`retry.maxAttempts must be a whole number, 0 for the default, got ${resolved.maxAttempts}`);
   }
   if (!(resolved.initialBackoffMs >= 0) || !(resolved.maxBackoffMs >= resolved.initialBackoffMs)) {
     throw new RangeError("retry.initialBackoffMs must be from 0 on, and retry.maxBackoffMs at least as long");

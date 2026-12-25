@@ -227,9 +227,18 @@ test("a network failure of a POST without a key is not retried", async (t) => {
   assert.equal(server.requests.length, 1);
 });
 
-test("a policy that is not a whole number of attempts from 1 on is refused", () => {
-  assert.throws(() => new SousClient({ baseUrl: "http://localhost:8080", tenant: "acme", retry: { maxAttempts: 0 } }), RangeError);
-  assert.throws(() => resolveRetryPolicy({ maxAttempts: 1.5 }), RangeError);
+test("a policy of 0 attempts is the default of 3, as in the Go SDK", async (t) => {
+  assert.equal(resolveRetryPolicy({ maxAttempts: 0 }).maxAttempts, 3);
+  const server = await serve(t, (_req, res) => unavailable(res));
+  const sous = clientOf(server, { retry: { maxAttempts: 0, initialBackoffMs: 1, maxBackoffMs: 4 } });
+  await assert.rejects(sous.functions.get("hello"), { status: 503 });
+  assert.equal(server.requests.length, 3);
+});
+
+test("a policy of a negative or fractional number of attempts is refused", () => {
+  for (const maxAttempts of [-1, 1.5, Number.NaN]) {
+    assert.throws(() => new SousClient({ baseUrl: "http://localhost:8080", tenant: "acme", retry: { maxAttempts } }), RangeError, String(maxAttempts));
+  }
 });
 
 test("the backoff grows exponentially up to its ceiling, with jitter", () => {
