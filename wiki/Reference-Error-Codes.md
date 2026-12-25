@@ -64,7 +64,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_ALREADY_EXISTS` | 409 | Another record holds the place of the one to create: a function of the same name with another runtime, entry or handler, a function whose delete has not finished, or a topic that another enabled subscription consumes. | Pick another name, finish the delete by deleting again, or delete the other subscription. |
+| `CS_ALREADY_EXISTS` | 409 | Another record holds the place of the one to create: a function of the same name with another runtime, entry or handler, a function whose delete has not finished, a schedule, a subscription or a worker binding of the same name, or a topic that another enabled subscription consumes. | Pick another name, change the record that has it with `PUT`, finish the delete by deleting again, or delete the other subscription. |
 | `CS_IDEMPOTENCY_CONFLICT` | 409 | The `Idempotency-Key` of the request was used before with another request (another body or query, for the same caller, method and path), or a run of the same request still holds it, at any replica: that answer carries `Retry-After: 1`, and nothing ran for it. A publish of a draft that was published before with other code or configuration answers it too. | Send the original request, or pick a new key. For a request still in progress, repeat it after `Retry-After` to get its answer. |
 
 ## Rate and Concurrency Limits (HTTP 429)
@@ -98,7 +98,7 @@ These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB
 | `CS_STORAGE_UNAVAILABLE` | 503 | CefasDB is unreachable or refused the credential of the installation, or did not answer a read of an invocation within `server.invocation_reads` (two attempts of 300 ms by default). | Retry; `/readyz` and the service log name the cause. |
 | `CS_STORAGE_WRITE_FAILED` | 500 | CefasDB refused a write, for example because the record is too large. | The service log has the reason. Repeating the same request will not help. |
 | `CS_STORAGE_READ_FAILED` | 500 | A record could not be read or decoded. | The service log names the record. |
-| `CS_STORAGE_CAS_FAILED` | 500 | Two executions of one activation ended, and the other one was recorded. | None; the invocation is answered with the recorded result. |
+| `CS_STORAGE_CAS_FAILED` | 500 | Two executions of one activation ended, and the other one was recorded. Also a change of a schedule, a subscription or a worker binding that other requests wrote every time the change read it, eight times over: nothing of the change is stored. | None for an activation; the invocation is answered with the recorded result. Repeat a change. |
 
 ## codeQ (HTTP 409 / 5xx / 504)
 

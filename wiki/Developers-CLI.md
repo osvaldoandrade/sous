@@ -239,11 +239,14 @@ cs fn rollback reconcile --alias prod
 ```bash
 cs schedule create reconcile-5m --function reconcile@prod --every 5m
 cs schedule create nightly --function report@prod --cron '0 3 * * *' --tz Europe/Lisbon
+cs schedule update nightly --function report@prod --cron '0 4 * * *' --tz Europe/Lisbon
 cs subscription create orders --topic orders.created --function fulfil@prod --mode unordered --max-concurrency 8
 cs subscription disable orders
 cs worker create payments --domain payments --tasklist payments-activities --worker-id sous-1 \
   --activity ChargeCard=charge@prod --activity RefundCard=refund@prod
 ```
+
+`cs schedule update`, like `cs subscription update` and `cs worker update`, replaces what it names with what its flags say: a flag left out takes its default, as on create.
 
 `cs worker create` takes `--activity <type>=<function>@<alias|version>` once per activity or workflow type, `--kind workflow` for a task list of workflows, and the pollers, limits and codecs of the binding.
 
