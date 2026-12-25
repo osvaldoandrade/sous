@@ -22,7 +22,7 @@ import (
 func (in *installation) publishCadenceWasm(name string, module []byte, timeoutMS int) {
 	in.t.Helper()
 	encode := base64.StdEncoding.EncodeToString
-	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name}, nil)
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name, "runtime": "cs-wasm", "entry": "module.wasm"}, nil)
 	manifest := fmt.Sprintf(`{"schema":"cs.function.script.v1","runtime":"cs-wasm","entry":"module.wasm","handler":"default",
  "limits":{"timeoutMs":%d,"memoryMb":64,"maxConcurrency":4},
  "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000}}}`, timeoutMS)

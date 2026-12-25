@@ -166,6 +166,43 @@ func TestPublishRefusals(t *testing.T) {
 	}
 }
 
+// A version runs on the runtime its manifest names, and the function says
+// which runtime its versions run on: a manifest that names another is
+// refused, with the field at fault, and nothing is stored. A manifest that
+// names none runs cs-js, and so does a function created before functions had
+// a runtime.
+func TestPublishKeepsToTheRuntimeOfTheFunction(t *testing.T) {
+	unnamed := strings.Replace(validManifest, `"runtime":"cs-js",`, "", 1)
+	for name, tc := range map[string]struct {
+		function, manifest string
+		refused            bool
+	}{
+		"the runtime of the function":           {function: domain.RuntimeCSJS, manifest: validManifest},
+		"no runtime, which is cs-js":            {function: domain.RuntimeCSJS, manifest: unnamed},
+		"a function that names no runtime":      {function: "", manifest: validManifest},
+		"another runtime than the function's":   {function: domain.RuntimeCSPython, manifest: validManifest, refused: true},
+		"no runtime, for a function of another": {function: domain.RuntimeCSWASM, manifest: unnamed, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, draftOf(t, tc.manifest, code), resolver{})
+			_, err := h.svc.Publish(context.Background(), liveOn(t, tc.function), Request{DraftID: "drf_1"})
+			if !tc.refused {
+				if err != nil || len(h.store.published) != 1 {
+					t.Fatalf("Publish = %v, published %d", err, len(h.store.published))
+				}
+				return
+			}
+			var refusal *cserrors.CSError
+			if !errors.As(err, &refusal) || refusal.Code != cserrors.CSValidationFailed || len(refusal.Details) != 1 || refusal.Details[0].Field != "manifest.runtime" {
+				t.Fatalf("Publish = %v, want %s for manifest.runtime", err, cserrors.CSValidationFailed)
+			}
+			if len(h.sigs.verified)+len(h.store.reserved)+len(h.store.published)+len(h.store.consumed) != 0 {
+				t.Fatal("a publish refused for its runtime went on")
+			}
+		})
+	}
+}
+
 func TestPublishRefusesANonDeterministicWorkflow(t *testing.T) {
 	h := newHarness(t, draftOf(t, workflowManifest, `export default () => String(Date.now())`), resolver{})
 	_, err := h.svc.Publish(context.Background(), live(t), Request{DraftID: "drf_1"})

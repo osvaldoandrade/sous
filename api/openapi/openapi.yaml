@@ -485,7 +485,9 @@ paths:
       description: >-
         Requires the action cs:function:publish. The function must exist and
         not be deleted, and the draft must exist (404 CS_NOT_FOUND). The draft's
-        manifest.json is validated (400 CS_VALIDATION_MANIFEST_INVALID), a workflow function is
+        manifest.json is validated (400 CS_VALIDATION_MANIFEST_INVALID), and
+        must name the runtime of the function, cs-js when it names none (400
+        CS_VALIDATION_FAILED for manifest.runtime); a workflow function is
         checked for nondeterministic calls (422 CS_WORKFLOW_NON_DETERMINISTIC),
         declared imports are frozen into the bundle, and an SBOM is built. Config
         limits left at 0 take the manifest's. A draft keeps its version number,

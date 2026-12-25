@@ -104,11 +104,14 @@ func (secretRefs) CheckSecretRef(raw string) error {
 }
 
 // liveFunctions is the storage behind functions.Service.Live: every function
-// exists. Publish calls nothing else of it.
-type liveFunctions struct{ functions.Store }
+// exists, and runs on runtime. Publish calls nothing else of it.
+type liveFunctions struct {
+	functions.Store
+	runtime string
+}
 
-func (liveFunctions) GetFunction(_ context.Context, tenant, namespace, function string) (domain.Function, error) {
-	return domain.Function{Tenant: tenant, Namespace: namespace, Name: function}, nil
+func (f liveFunctions) GetFunction(_ context.Context, tenant, namespace, function string) (domain.Function, error) {
+	return domain.Function{Tenant: tenant, Namespace: namespace, Name: function, Runtime: f.runtime}, nil
 }
 
 var (
@@ -116,9 +119,17 @@ var (
 	fn1 = functions.ID{Tenant: "t_abc123", Namespace: "ns1", Name: "fn1"}
 )
 
+// live is fn1, a function whose record names no runtime, as one created
+// before functions had one.
 func live(t *testing.T) functions.Live {
 	t.Helper()
-	fn, err := functions.New(liveFunctions{}, nil, functions.Options{}).Live(context.Background(), fn1)
+	return liveOn(t, "")
+}
+
+// liveOn is fn1, a function that runs on runtime.
+func liveOn(t *testing.T, runtime string) functions.Live {
+	t.Helper()
+	fn, err := functions.New(liveFunctions{runtime: runtime}, nil, functions.Options{}).Live(context.Background(), fn1)
 	if err != nil {
 		t.Fatal(err)
 	}

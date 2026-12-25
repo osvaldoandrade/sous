@@ -532,6 +532,13 @@ A request may leave it out, or repeat it; one whose `config.capabilities` is
 any other value, `{}` included, is `400 CS_VALIDATION_FAILED` naming
 `config.capabilities`, and nothing is stored. The version is stored and
 signed with the manifest's.
+The `runtime` of the draft's manifest, `cs-js` when it names none, must be
+the runtime of the function, which it was created with: a version runs on the
+runtime its manifest names, and the function says which one its versions run
+on. A draft of another runtime is `400 CS_VALIDATION_FAILED` naming
+`manifest.runtime`, and nothing is stored. A function that changes its
+runtime is another function: create one, or delete this one and create it
+again.
 `durability` is `sync` or `async`: when the activation of a call whose
 caller waits is written, before the answer or after it (section 1.8,
 [Durability of activations](Programming-Model-Functions#durability-of-activations));

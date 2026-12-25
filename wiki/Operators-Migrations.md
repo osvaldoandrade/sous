@@ -12,6 +12,14 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## A publish keeps to the runtime of its function
+
+The control plane now refuses a publish whose draft names another runtime in its manifest than the function's: `400 CS_VALIDATION_FAILED` for `manifest.runtime`, and nothing is stored ([REST API](Developers-REST-API)). It used to accept it: the version ran on the runtime of its manifest while the function said another. `cs fn deploy`, `cs publish` and the three SDKs already refused such a deploy before they sent anything, so only a client that calls the API itself meets the change.
+
+- **A function keeps the runtime it was created with.** To move a function to another runtime, create a function of that runtime, or delete this one and create it again. A delete takes its versions, its aliases and what triggers it with it.
+- **A manifest that names no runtime is `cs-js`**, as before, and so is a function created without one.
+- **Versions published before keep running**, whatever their runtime.
+
 ## A deploy takes the name of the manifest before the name of the directory
 
 `cs fn deploy <dir>` and `Functions.Deploy` of the Go SDK named a function after its directory, unless `--name` or `DeployOptions.Name` named it. They now read the `name` of `manifest.json` first: the function is the one that `--name` or the options name, or else the one the manifest names, or else the one named as the directory. The three SDKs follow this one rule (see [Deploy](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md#deploy)). The Rust SDK already did; `deploy` of `@osvaldoandrade/sous/node`, which failed for a manifest without a `name`, now takes the name of the directory too.
