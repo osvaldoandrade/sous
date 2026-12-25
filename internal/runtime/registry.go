@@ -21,6 +21,10 @@ type Handler interface {
 // and cs-wasm runtimes are Executors. The cs-js Runner runs cs-js itself and
 // hands a function of another runtime to the Executor its Registry holds for
 // that runtime (see New).
+//
+// The bytes of a bundle given to Execute are never changed afterwards, by
+// the caller or by the Executor: a runtime keeps what it read from them for
+// the invocations that come with the same bytes (see OpenBundles).
 type Executor interface {
 	Handler
 	Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) ExecutionOutput

@@ -9,7 +9,6 @@ import (
 
 	"github.com/dop251/goja"
 
-	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -32,6 +31,8 @@ type Runner struct {
 	runtimes *Registry
 	// programs compiles the code of functions once for its content.
 	programs jsPrograms
+	// bundles keeps open the bundles the runner was given.
+	bundles *OpenBundles
 }
 
 // NewRunner returns a cs-js runtime that serves cs.kv from kv and cs.codeq
@@ -61,6 +62,7 @@ func New(w Wiring, runtimes *Registry) *Runner {
 		invoker:             w.Invoker,
 		runtimes:            runtimes,
 		programs:            jsPrograms{cache: w.Code},
+		bundles:             w.Bundles,
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -95,11 +97,14 @@ func jsFailure(err error) error {
 // jsCall is one invocation of a cs-js function: what its bundle holds, what
 // it is called with, and the host that serves its calls.
 type jsCall struct {
-	manifest  domain.Manifest
-	request   domain.InvocationRequest
-	files     map[string][]byte
-	importMap bundle.FrozenImportMap
-	host      *Host
+	manifest domain.Manifest
+	request  domain.InvocationRequest
+	// bundle holds the files and the import map of the function, and opened
+	// the digests of its code. The invocations of the bundle share both, and
+	// none changes them.
+	bundle *jsBundle
+	opened *OpenBundle
+	host   *Host
 	// json makes the values of the function out of JSON.
 	json *jsJSON
 }
@@ -119,7 +124,8 @@ func (r *Runner) services() Services {
 }
 
 // Execute runs the function of bundleBytes for request and returns its
-// outcome. The outcome names the runtime that ran it.
+// outcome. The outcome names the runtime that ran it. The caller must not
+// change bundleBytes afterwards (see Executor).
 //
 // Dispatch is on manifest.runtime. cs-js, also the implicit default of an
 // empty runtime field, runs here. Any other runtime goes to the Executor the
@@ -137,16 +143,14 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 		timing.Ran = time.Since(start)
 		out.Timing = *timing
 	}()
-	// The bundle is checked whole, but the files of a function of another
-	// runtime, which goes to that runtime as it is, are not read here.
-	files, whole, err := bundle.ExtractForRuntime(bundleBytes, func(runtime string) bool { return !isCSJS(runtime) })
-	if err != nil {
-		return Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
+	// What the runner needs of the bundle it reads once for these bytes, at
+	// their first invocation (see OpenBundles).
+	opened := r.bundles.Open(bundleBytes)
+	read := ReadBundle(opened, readJSBundle)
+	if read.failure != nil {
+		return read.failure.Outcome(start)
 	}
-	manifest, err := domain.ParseManifest(files["manifest.json"])
-	if err != nil {
-		return Failed("ManifestError", err.Error(), cserrors.CSValidationManifest, start)
-	}
+	manifest := read.manifest
 	// Whichever runtime runs the function, the outcome says which it was.
 	defer func() { out.Runtime = domain.NormalizeRuntime(manifest.Runtime) }()
 	if adapter := r.selectRunner(manifest.Runtime); adapter != nil {
@@ -155,20 +159,10 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	if !isCSJS(manifest.Runtime) {
 		return Failed("RuntimeUnsupported", "runtime not installed in this binary: "+manifest.Runtime, cserrors.CSRuntimeUnsupported, start)
 	}
-	if !whole {
-		// A bundle whose manifests named another runtime first.
-		if files, err = bundle.ExtractTar(bundleBytes); err != nil {
-			return Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
-		}
+	if read.unfit != nil {
+		return read.unfit.Outcome(start)
 	}
-	// E5.01: the frozen import map, if any, lets the runtime satisfy bare
-	// specifiers locally. LoadImportMap returns an empty map when
-	// import-map.json is absent — the v0.1 single-file path.
-	importMap, err := bundle.LoadImportMap(files)
-	if err != nil {
-		return Failed("ImportMapError", err.Error(), cserrors.CSValidationManifest, start)
-	}
-	call := &jsCall{manifest: manifest, request: request, files: files, importMap: importMap}
+	call := &jsCall{manifest: manifest, request: request, bundle: read, opened: opened}
 	return r.executeJS(ctx, call, start)
 }
 
@@ -278,7 +272,7 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall
 	// From here on the memory the process takes is the function's: what
 	// the platform built for it so far, the event among them, is not.
 	ArmMemoryGuard(ctx, int64(MemoryLimitMB(ctx, call.manifest))<<20)
-	handler, err := loadHandler(rt, r.programs.timed(timingOf(ctx)), call.files["function.js"], call.importMap, call.files)
+	handler, err := loadHandler(rt, r.programs.timed(timingOf(ctx)), call.opened, call.bundle)
 	if err != nil {
 		return nil, err
 	}

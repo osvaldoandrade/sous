@@ -55,10 +55,11 @@ func (c jsCode) run(rt *goja.Runtime) (goja.Value, error) {
 }
 
 // function returns function.js compiled, its imports and its default export
-// rewritten for the runtime (see loadHandler).
-func (p jsPrograms) function(code []byte) jsCode {
+// rewritten for the runtime (see loadHandler). code is function.js of the
+// bundle opened, which holds its digest.
+func (p jsPrograms) function(opened *OpenBundle, code []byte) jsCode {
 	done := p.timing.compiling()
-	key := codeKey(jsFunctionKey, code, "")
+	key := codeKey(jsFunctionKey, opened.SumOf("function.js", code), "")
 	if cached, ok := p.cache.Get(key); ok {
 		done(true)
 		return cached.(jsCode)
@@ -70,12 +71,13 @@ func (p jsPrograms) function(code []byte) jsCode {
 
 // module returns a module of the import map compiled, its imports and
 // exports rewritten for __cs_require, once its bytes were found to be those
-// the import map names by integrity. The key holds both the digest of the
-// bytes and the integrity they were checked against, so that code is found
-// in the cache only for the bytes and the integrity it was checked for.
-func (p jsPrograms) module(code []byte, integrity string) (jsCode, error) {
+// the import map names by integrity. code is the file path of the bundle
+// opened, which holds its digest. The key holds both the digest of the bytes
+// and the integrity they were checked against, so that code is found in the
+// cache only for the bytes and the integrity it was checked for.
+func (p jsPrograms) module(opened *OpenBundle, path string, code []byte, integrity string) (jsCode, error) {
 	done := p.timing.compiling()
-	key := codeKey(jsModuleKey, code, integrity)
+	key := codeKey(jsModuleKey, opened.SumOf(path, code), integrity)
 	if cached, ok := p.cache.Get(key); ok {
 		done(true)
 		return cached.(jsCode), nil
@@ -101,7 +103,6 @@ func (p jsPrograms) compile(key, source string) jsCode {
 
 // codeKey names code of a kind by the digest of its bytes and what else it
 // was compiled or checked for.
-func codeKey(kind string, code []byte, also string) string {
-	digest := sha256.Sum256(code)
+func codeKey(kind string, digest [sha256.Size]byte, also string) string {
 	return kind + string(digest[:]) + also
 }
