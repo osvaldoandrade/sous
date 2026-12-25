@@ -360,6 +360,88 @@ func TestAScheduleTicksAcrossARestart(t *testing.T) {
 	}
 }
 
+// scheduleAnswer is what the routes of a schedule answer.
+type scheduleAnswer struct {
+	Name         string `json:"name"`
+	EverySeconds int    `json:"every_seconds"`
+	Ref          struct {
+		Function string `json:"function"`
+	} `json:"ref"`
+	Enabled     bool  `json:"enabled"`
+	CreatedAtMS int64 `json:"created_at_ms"`
+}
+
+// A schedule follows a PUT, on the real codeQ and CefasDB. Created to tick
+// once a day, it runs nothing while the test lasts. Changed to tick every
+// two seconds and to run another function, it ticks by the new rule, and
+// every tick runs the function the schedule names now. Changed back to once
+// a day, it stops. A PUT of a schedule that does not exist is 404 and makes
+// none.
+func TestAScheduleFollowsItsUpdateOnTheRealQueue(t *testing.T) {
+	const every = 2 * time.Second
+	in := install(t)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	first, second, name := "tickfirst_"+suffix, "ticksecond_"+suffix, "upd_"+suffix
+	in.create(first, ticking("e2e:"+first))
+	in.create(second, ticking("e2e:"+second))
+	path := "/namespaces/default/schedules/" + name
+	body := func(seconds int, function string) map[string]any {
+		// Ticks may overlap: none of them waits for the one before.
+		return map[string]any{"every_seconds": seconds, "overlap_policy": "parallel", "ref": map[string]any{"function": function, "alias": "prod"}}
+	}
+	daily := body(86400, first)
+	daily["name"] = name
+	var created scheduleAnswer
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/schedules", daily, &created)
+	time.Sleep(2 * every)
+	if n := in.count(first); n != 0 {
+		t.Fatalf("%d ticks of a schedule that ticks once a day", n)
+	}
+
+	var updated scheduleAnswer
+	in.api(http.StatusOK, http.MethodPut, path, body(int(every/time.Second), second), &updated)
+	if updated.Name != name || updated.EverySeconds != int(every/time.Second) || updated.Ref.Function != second || !updated.Enabled || updated.CreatedAtMS != created.CreatedAtMS {
+		t.Fatalf("the update answered %+v; the schedule was created as %+v", updated, created)
+	}
+	in.eventually("ticking by the new rule", func() error {
+		if n := in.count(second); n < 2 {
+			return fmt.Errorf("%d ticks since the update", n)
+		}
+		return nil
+	})
+	// From here on, a tick for every slot of the new rule. The slot at either
+	// end of the measurement may fall on either side of it.
+	const slots = 4
+	before := in.count(second)
+	time.Sleep(slots * every)
+	if n := in.count(second) - before; n < slots-1 || n > slots+1 {
+		t.Fatalf("%d ticks in %d slots of %v", n, slots, every)
+	}
+	if n := in.count(first); n != 0 {
+		t.Fatalf("%d ticks ran the function the schedule was moved away from", n)
+	}
+	var read scheduleAnswer
+	in.api(http.StatusOK, http.MethodGet, path, nil, &read)
+	if read != updated {
+		t.Fatalf("the schedule reads %+v after an update that answered %+v", read, updated)
+	}
+
+	// Back to once a day: the slots that were due before the change may still
+	// arrive, and no new one does.
+	in.api(http.StatusOK, http.MethodPut, path, body(86400, second), nil)
+	time.Sleep(every + 2*time.Second)
+	settled := in.count(second)
+	time.Sleep(3 * every)
+	if n := in.count(second); n != settled {
+		t.Fatalf("%d more ticks after the schedule went back to once a day", n-settled)
+	}
+
+	missing := "/namespaces/default/schedules/none_" + suffix
+	in.api(http.StatusNotFound, http.MethodPut, missing, body(86400, first), nil)
+	in.api(http.StatusNotFound, http.MethodGet, missing, nil, nil)
+	in.api(http.StatusNoContent, http.MethodDelete, path, nil, nil)
+}
+
 // A function that runs longer than the lease of its message on the queue
 // runs once: the lease is renewed while the function runs. Only with
 // SOUS_STACK_LONG, because it takes 400 s.
