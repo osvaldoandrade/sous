@@ -196,7 +196,7 @@ The coverage tests list them as exclusions, by name.
 
 `Functions.Deploy` reads a function directory and publishes it. In TypeScript the directory is read by `deploy` of `@osvaldoandrade/sous/node`, and `functions.deploy` takes the files already read, so that it also runs where there are none to read. The steps are the same:
 1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
-2. It creates the function when it is missing.
+2. It creates the function when it is missing. A function that exists keeps the runtime it was created with: when that is another than the manifest's, the deploy ends there, before it uploads anything.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
 4. It publishes the draft.
 5. It points the alias of the options, when they name one, at the new version: the Go SDK names the alias in the publish, and the TypeScript and Rust SDKs call `setAlias` after it.

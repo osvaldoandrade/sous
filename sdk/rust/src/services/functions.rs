@@ -155,7 +155,9 @@ impl Functions {
     ///
     /// 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`
     ///    (also when none is named), `cs-python` and `cs-wasm`.
-    /// 2. It creates the function when it does not exist.
+    /// 2. It creates the function when it does not exist, and refuses one
+    ///    that exists on another runtime than the manifest's, with
+    ///    [`Error::Manifest`], before it uploads anything.
     /// 3. It uploads a draft of `manifest.json`, the entry file of the runtime
     ///    (`function.js`, `function.py` or `module.wasm`) and the files that
     ///    the manifest's imports name by `path`, none of which may be outside
@@ -221,6 +223,22 @@ impl Functions {
         let publish_key = new_idempotency_key()?;
 
         let (function, created) = match self.get(name).await {
+            // The record of a function keeps the runtime it was created
+            // with, and the server does not hold a version to it: a manifest
+            // of another runtime would publish versions that the record does
+            // not describe.
+            Ok(detail)
+                if !detail.function.runtime.is_empty()
+                    && detail.function.runtime != bundle.runtime =>
+            {
+                return Err(Error::Manifest {
+                    path: bundle.manifest_path.clone(),
+                    reason: format!(
+                        "it names the runtime {}, and the function {name} runs on {}",
+                        bundle.runtime, detail.function.runtime
+                    ),
+                });
+            }
             Ok(detail) => (detail.function, false),
             Err(err) if err.is_not_found() => {
                 let request = CreateFunctionRequest {

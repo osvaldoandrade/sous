@@ -332,6 +332,56 @@ async fn deploy_names_the_function_as_its_options_its_manifest_or_its_directory(
     assert_eq!(count(&server).await, before);
 }
 
+/// A function that exists runs on the runtime it was created with: a deploy
+/// of a manifest that names another is refused before anything is uploaded.
+#[tokio::test]
+async fn deploy_refuses_a_function_of_another_runtime_than_the_manifests() {
+    let server = MockServer::start().await;
+    every_function(&server, "cs-python").await;
+    let client = client(&server);
+    for manifest in [
+        r#"{"name":"hello"}"#,
+        r#"{"name":"hello","runtime":"cs-js"}"#,
+    ] {
+        let dir = TempDir::new(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("function.js", b"x"),
+        ]);
+        let err = client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+            .expect_err("a function of another runtime");
+        assert!(
+            matches!(&err, Error::Manifest { reason, .. }
+                if reason == "it names the runtime cs-js, and the function hello runs on cs-python"),
+            "{manifest}: {err:?}"
+        );
+    }
+    let sent: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    assert_eq!(sent, [format!("GET {HELLO}"), format!("GET {HELLO}")]);
+
+    // The runtime of the function is deployed.
+    let dir = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","runtime":"cs-python"}"#,
+        ),
+        ("function.py", b"x"),
+    ]);
+    client
+        .functions()
+        .deploy(dir.path(), DeployOptions::default())
+        .await
+        .expect("the same runtime");
+}
+
 /// A control plane where `hello` does not exist, which answers every step of
 /// its deploy. The steps in `unavailable`, each a method and a path, are
 /// answered 503 once before.

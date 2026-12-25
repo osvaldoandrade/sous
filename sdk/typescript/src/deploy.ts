@@ -137,6 +137,14 @@ export async function deployFunction(
     record = await services.functions.create({ name, runtime, entry, handler: "default" }, { signal, idempotencyKey: createKey });
     created = true;
   }
+  // The record of a function keeps the runtime it was created with, and the
+  // server does not hold a version to it: a manifest of another runtime
+  // would publish versions that the record does not describe. A record
+  // without a runtime is not held to one.
+  const existing: unknown = record.runtime;
+  if (!created && typeof existing === "string" && existing !== "" && existing !== runtime) {
+    throw new SousError(`function ${name} runs on ${existing}, and its manifest names ${runtime}`);
+  }
 
   const draft = await services.functions.uploadDraft(name, { files: source.files }, { signal });
   // The signature covers this configuration, which the publish sends whole.

@@ -251,7 +251,7 @@ await sous.functions.uploadDraft("hello", { archive: tarBytes, format: "tar" });
 
 `deploy` of `@osvaldoandrade/sous/node` publishes the function in a directory, as `cs fn deploy` does:
 1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
-2. It creates the function when it is missing.
+2. It creates the function when it is missing, and refuses one that exists on another runtime than the manifest's, before it uploads anything.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
 4. It publishes the draft, and points the alias at the new version.
 

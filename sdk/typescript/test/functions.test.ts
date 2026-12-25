@@ -188,6 +188,25 @@ test("functions.deploy, which has no directory, names the function as its option
   assert.equal(server.requests.length, before);
 });
 
+test("deploy refuses a function that runs on another runtime than its manifest names, and uploads nothing", async (t) => {
+  const server = await serve(t, everyFunction("cs-python"));
+  const sous = clientOf(server);
+  const source = (manifest: unknown) => ({ files: { "manifest.json": JSON.stringify(manifest), "function.js": "x", "function.py": "x" } });
+  for (const manifest of [{ name: "hello" }, { name: "hello", runtime: "cs-js" }]) {
+    await assert.rejects(
+      sous.functions.deploy(source(manifest)),
+      (e: unknown) => e instanceof SousError && e.message === "function hello runs on cs-python, and its manifest names cs-js",
+    );
+  }
+  assert.deepEqual(
+    server.requests.map((r) => `${r.method} ${r.path}`),
+    [`GET ${fns}/hello`, `GET ${fns}/hello`],
+  );
+  // The runtime of the function is deployed.
+  await sous.functions.deploy(source({ name: "hello", runtime: "cs-python" }));
+  assert.equal(server.requests.at(-1)?.path, `${fns}/hello/versions`);
+});
+
 test("deploy signs the version with what the signature covers, and the configuration it publishes", async (t) => {
   const server = await serve(t, controlPlane(true));
   const seen: SignRequest[] = [];
