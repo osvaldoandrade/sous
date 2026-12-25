@@ -42,7 +42,9 @@ pub enum Error {
         /// `request_id`, or else the `X-Request-Id` header of the answer.
         request_id: Option<String>,
         /// How long the server asked to wait before the call is repeated
-        /// (`Retry-After`), when it said.
+        /// (`Retry-After`), when it said: a day at most. A header that is
+        /// neither a whole number of seconds in digits alone nor an HTTP
+        /// date, or that asks for no wait, gives `None`.
         retry_after: Option<Duration>,
         /// The fields of the request at fault, for an invalid request.
         details: Vec<ErrorDetail>,
@@ -323,11 +325,16 @@ fn is_envelope(body: &[u8]) -> bool {
     serde_json::from_slice::<Envelope>(body).is_ok_and(|e| e.error.code.starts_with("CS_"))
 }
 
-/// The wait the `Retry-After` of an answer asks for: a number of seconds, as
-/// the API sends it, or an HTTP date, as a proxy in front of it may. `None`
-/// without the header, for one that is neither, and for a wait of 0 or a date
-/// that has passed, which ask for no wait of their own: a call then waits the
-/// backoff of its policy.
+/// The longest wait a `Retry-After` gives, as in the Go SDK: a day, longer
+/// than any wait a policy honours.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(86_400);
+
+/// The wait the `Retry-After` of an answer asks for: a whole number of
+/// seconds in digits alone, as the API sends it, or an HTTP date, as a proxy
+/// in front of it may, a day at most. `None` without the header, for one that
+/// is neither, such as `+3` or `1.5`, and for a wait of 0 or a date that has
+/// passed, which ask for no wait of their own: a call then waits the backoff
+/// of its policy.
 pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     retry_after_at(headers, SystemTime::now())
 }
@@ -339,14 +346,18 @@ fn retry_after_at(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
         .to_str()
         .ok()?
         .trim();
-    let wait = match value.parse::<u64>() {
-        Ok(seconds) => Duration::from_secs(seconds),
-        Err(_) => httpdate::parse_http_date(value)
+    // `str::parse` takes a sign, which the three SDKs do not. Digits alone
+    // fail to parse only when there are more than a u64 holds: far more than
+    // a day.
+    let wait = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        Duration::from_secs(value.parse().unwrap_or(u64::MAX))
+    } else {
+        httpdate::parse_http_date(value)
             .ok()?
             .duration_since(now)
-            .ok()?,
+            .ok()?
     };
-    (!wait.is_zero()).then_some(wait)
+    (!wait.is_zero()).then(|| wait.min(MAX_RETRY_AFTER))
 }
 
 #[cfg(test)]
@@ -447,6 +458,39 @@ mod tests {
             assert_eq!(got, want, "Retry-After: {header}");
         }
         assert_eq!(retry_after_at(&HeaderMap::new(), now), None);
+    }
+
+    /// A number of seconds is written in digits alone, as the three SDKs
+    /// read it: what is not, nor a date, is as if the header were absent. A
+    /// wait of more than a day is a day.
+    #[test]
+    fn retry_after_is_digits_alone_or_a_date_and_a_day_at_most() {
+        // Mon, 21 Dec 2026 10:00:00 GMT.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let day = Some(Duration::from_secs(86_400));
+        let want = [
+            ("+3", None),
+            ("3 0", None),
+            ("3s", None),
+            ("0x10", None),
+            ("1e3", None),
+            ("3.0", None),
+            ("007", Some(Duration::from_secs(7))),
+            ("86400", day),
+            ("86401", day),
+            ("100000", day),
+            ("99999999999999999999999", day),
+            ("Wed, 23 Dec 2026 10:00:00 GMT", day),
+            (
+                "Tue, 22 Dec 2026 09:59:59 GMT",
+                Some(Duration::from_secs(86_399)),
+            ),
+        ];
+        let got = want.map(|(header, _)| {
+            let wait = retry_after_at(&headers(&[("retry-after", header)]), now);
+            (header, wait)
+        });
+        assert_eq!(got, want);
     }
 
     #[test]

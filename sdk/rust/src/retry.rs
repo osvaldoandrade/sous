@@ -29,9 +29,11 @@ use crate::error::{Error, Result};
 /// `HEAD` is repeated after a network failure only. A call is never repeated
 /// after 500 or 504: 504 means that the function itself ran out of time.
 ///
-/// A `Retry-After` is a number of seconds or an HTTP date. One of 0, or of a
-/// time that has passed, counts as absent, and the call waits its backoff.
-/// Any other is waited for whole. One that asks for more than the
+/// A `Retry-After` is a whole number of seconds, written in digits alone, or
+/// an HTTP date; anything else, such as `+3` or `1.5`, counts as absent, and
+/// so does one of 0 or of a time that has passed: the call waits its
+/// backoff. One of more than a day counts as a day. Any other is waited for
+/// whole. One that asks for more than the
 /// maximum backoff, 30 s by default, is not: the call is not repeated, and its
 /// [`Error::Api`](crate::Error::Api) goes back at once with its `retry_after`,
 /// for the caller to decide. Dropping the future of a call ends its wait at
