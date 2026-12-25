@@ -21,7 +21,16 @@ const authTimeout = 15 * time.Second
 type session struct {
 	*client.Client
 	target target
-	tokens client.TokenRefresher
+	tokens tokenSource
+}
+
+// tokenSource gives a session its tokens: the TokenRefresher of its client,
+// which also says when the token it gives expires.
+type tokenSource interface {
+	client.TokenRefresher
+	// AccessToken returns the token of Token with when it expires: the zero
+	// time when nothing says.
+	AccessToken(ctx context.Context) (client.AccessToken, error)
 }
 
 // session returns the client of a command that needs a login. Without a
@@ -59,10 +68,12 @@ func (c *cli) session(ctx context.Context) (*session, error) {
 // tokens returns the tokens of the credential of t. Those of a profile are
 // renewed with its API key and stored; those of CS_CREDENTIAL are kept in
 // memory, and CS_TOKEN is used as it is.
-func (c *cli) tokens(t target) (client.TokenRefresher, error) {
+func (c *cli) tokens(t target) (tokenSource, error) {
 	switch t.CredentialFrom {
 	case EnvCredential:
-		opts := client.APIKeyOptions{HTTPClient: c.app.HTTPClient, UserAgent: "cs/" + c.app.Version.Version, TokenURL: t.Profile.TokenURL}
+		opts := client.APIKeyOptions{
+			HTTPClient: c.app.HTTPClient, UserAgent: "cs/" + c.app.Version.Version, TokenURL: t.Profile.TokenURL, Now: c.app.Now,
+		}
 		if opts.TokenURL == "" {
 			opts.BaseURL = t.Profile.APIURL
 		}
@@ -72,7 +83,7 @@ func (c *cli) tokens(t target) (client.TokenRefresher, error) {
 		}
 		return source, nil
 	case EnvToken:
-		return envToken(t.Credential.Token), nil
+		return envToken{cred: t.Credential}, nil
 	default:
 		return c.profiles().Tokens(t.Name, t.Profile, t.Credential, profile.Renewal{
 			Exchange: c.exchange,
@@ -84,10 +95,17 @@ func (c *cli) tokens(t target) (client.TokenRefresher, error) {
 	}
 }
 
-// envToken is the token of CS_TOKEN, which nothing renews.
-type envToken string
+// envToken is the token of CS_TOKEN, which nothing renews: cred is the
+// credential the target read from the variable.
+type envToken struct{ cred profile.Credential }
 
-func (t envToken) Token(context.Context) (string, error) { return string(t), nil }
+func (t envToken) Token(context.Context) (string, error) { return t.cred.Token, nil }
+
+// AccessToken returns the token with the expiry the token itself names, if
+// any: nothing else knows when a token given as it is expires.
+func (t envToken) AccessToken(context.Context) (client.AccessToken, error) {
+	return t.cred.AccessToken(), nil
+}
 
 // Refresh fails: a token of the environment is the one there is.
 func (t envToken) Refresh(context.Context, string) (string, error) {
@@ -116,7 +134,9 @@ func (c *cli) newClient(p profile.Profile, tenant string, source client.TokenSou
 }
 
 // exchange trades the API key of a profile for an access token at tokenURL,
-// with the API key source of the SDK.
+// with the API key source of the SDK, and says when the token expires as the
+// source does: the expires_in of the exchange, on the clock of cs, which the
+// stored expiry is compared with.
 func (c *cli) exchange(ctx context.Context, tokenURL, apiKey string) (string, time.Time, error) {
 	if host, plain := withoutTLS(tokenURL); plain {
 		_, _ = fmt.Fprintf(c.app.Stderr, "warning: the API key goes to %s without TLS\n", host)
@@ -125,19 +145,18 @@ func (c *cli) exchange(ctx context.Context, tokenURL, apiKey string) (string, ti
 		TokenURL:   tokenURL,
 		HTTPClient: c.app.HTTPClient,
 		UserAgent:  "cs/" + c.app.Version.Version,
+		Now:        c.app.Now,
 	})
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, authTimeout)
 	defer cancel()
-	token, err := source.Token(ctx)
+	token, err := source.AccessToken(ctx)
 	if err != nil {
 		return "", time.Time{}, explainExchange(tokenURL, err)
 	}
-	// The source keeps when its token expires to itself; Tokens reads it
-	// from the token.
-	return token, time.Time{}, nil
+	return token.Token, token.ExpiresAt, nil
 }
 
 // explainExchange is the failure of an exchange of an API key: a refusal
