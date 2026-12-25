@@ -207,7 +207,7 @@ let answer = client
 
 ### Logs
 
-`logs().list_page` reads one page as JSON. `logs().list` and `logs().follow` read NDJSON and yield each `LogEntry` with its offset: `list` ends at the trailer that says `eof` or at a page without a line; `follow` waits while the activation runs, each read held by the server until there is a line, so that the lines of a function whose log is live come as they are written, and ends at `eof` or once the activation is final and its log is read.
+`logs().list_page` reads one page as JSON. `logs().list` and `logs().follow` read NDJSON and yield each `LogEntry` with its offset, and skip a line of another kind, which a later server may add: `list` ends at the trailer that says `eof` or at a page without a line; `follow` waits while the activation runs, each read held by the server until there is a line, so that the lines of a function whose log is live come as they are written, and ends at `eof` or once the activation is final and its log is read.
 
 ```rust,no_run
 # async fn run(client: sous_client::Client, id: &str) -> sous_client::Result<()> {

@@ -63,6 +63,26 @@ test("list reads on after a page that is not full, and ends at a cursor that doe
   assert.equal(server.requests.length, 3);
 });
 
+test("a line of a kind the SDK does not know is skipped: v1 only grows", async (t) => {
+  const server = await serve(t, (_req, res) =>
+    ndjson(
+      res,
+      { offset: 0, line: "a" },
+      { heartbeat: true },
+      { notice: "of a newer server", at: 3 },
+      { offset: 1, line: "b", stream: "stderr" },
+      { eof: true, next_cursor: "2", truncated: false },
+    ),
+  );
+  const sous = clientOf(server);
+  const want = [
+    { offset: 0, line: "a" },
+    { offset: 1, line: "b", stream: "stderr" },
+  ];
+  assert.deepEqual(await collect(sous.logs.list("a1")), want);
+  assert.deepEqual(await collect(sous.logs.follow("a1")), want);
+});
+
 test("follow streams a complete log as NDJSON and ends at its trailer", async (t) => {
   const server = await serve(t, (_req, res) =>
     ndjson(

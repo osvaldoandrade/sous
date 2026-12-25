@@ -183,7 +183,8 @@ impl Logs {
     }
 }
 
-/// A line of an NDJSON page: a [`LogEntry`] or the trailer.
+/// A line of an NDJSON page: a [`LogEntry`], which has an `offset`, the
+/// trailer, which has `eof`, or a line of a kind this crate does not know.
 #[derive(Deserialize)]
 struct Line {
     #[serde(default)]
@@ -331,17 +332,20 @@ impl LogStream {
                             operation: "getActivationLogs",
                             source,
                         })?;
-                    match line.eof {
-                        None => {
+                    match (line.eof, line.offset) {
+                        (Some(eof), _) => self.end_of_page(eof, line.next_cursor),
+                        (None, Some(offset)) => {
                             self.entries += 1;
                             self.read = true;
-                            self.last_offset = line.offset;
+                            self.last_offset = Some(offset);
                             return Ok(Some(LogEntry {
-                                offset: line.offset.unwrap_or_default(),
+                                offset,
                                 line: line.line.unwrap_or_default(),
                             }));
                         }
-                        Some(eof) => self.end_of_page(eof, line.next_cursor),
+                        // v1 only grows: a line of another kind, which a
+                        // later server may add, is no line of the log.
+                        (None, None) => {}
                     }
                 }
                 Phase::Wait => {

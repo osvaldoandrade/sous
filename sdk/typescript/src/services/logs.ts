@@ -164,8 +164,13 @@ export class LogsService extends Service {
         if (isTrailer(value)) {
           return { trailer: value, entries };
         }
+        if (!isRecord(value)) {
+          throw new SousError(`the log of activation ${activationId} has a line that is not a JSON object: ${line.slice(0, 200)}`);
+        }
+        // v1 only grows: a line of another kind, which a later server may
+        // add, is no line of the log.
         if (!isEntry(value)) {
-          throw new SousError(`the log of activation ${activationId} has a line that is neither an entry nor a trailer: ${line.slice(0, 200)}`);
+          continue;
         }
         entries++;
         yield value;

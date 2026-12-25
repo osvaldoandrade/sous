@@ -160,6 +160,41 @@ async fn list_ends_at_a_cursor_that_does_not_move() {
     assert_eq!(count(&server).await, 2);
 }
 
+/// v1 only grows: a later server may write lines of a kind this crate does
+/// not know between those of the log. They are skipped, in a list and in a
+/// follow, and are no lines of the log.
+#[tokio::test]
+async fn a_line_of_an_unknown_kind_is_skipped() {
+    let server = MockServer::start().await;
+    let body = [
+        json!({"offset": 0, "line": "a"}),
+        json!({"heartbeat": true}),
+        json!({"notice": "of a newer server", "at": 3}),
+        json!({"offset": 1, "line": "b", "stream": "stderr"}),
+        json!({"eof": true, "next_cursor": "2", "truncated": false}),
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/x-ndjson"))
+        .mount(&server)
+        .await;
+    let logs = client(&server).logs();
+    let listed: Vec<LogEntry> = logs
+        .list("act-1", LogOptions::default())
+        .try_collect()
+        .await
+        .expect("list");
+    assert_eq!(lines(&listed), [(0, "a"), (1, "b")]);
+    let followed: Vec<LogEntry> = logs
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await
+        .expect("follow");
+    assert_eq!(lines(&followed), [(0, "a"), (1, "b")]);
+}
+
 #[tokio::test]
 async fn list_ends_at_an_empty_page() {
     let server = MockServer::start().await;
