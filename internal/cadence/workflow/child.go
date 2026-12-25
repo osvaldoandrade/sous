@@ -114,13 +114,14 @@ func (a *activation) executeChild(call goja.FunctionCall) goja.Value {
 func startedKey(id string) string { return id + "/started" }
 
 // childPromise is the promise of the result of child id, with started,
-// signal and cancel.
+// signal and cancel. Signal and cancel decide, so a query handler may not
+// call them (guarded).
 func (a *activation) childPromise(id string, child cadence.StartChildWorkflowDecision) goja.Value {
 	result := a.await(id).ToObject(a.rt)
 	started := a.await(startedKey(id))
 	_ = result.Set("started", started)
-	_ = result.Set("signal", func(call goja.FunctionCall) goja.Value { return a.signalChild(child, started, call) })
-	_ = result.Set("cancel", func(goja.FunctionCall) goja.Value { return a.cancelChild(child, started) })
+	_ = result.Set("signal", a.guarded("signal", func(call goja.FunctionCall) goja.Value { return a.signalChild(child, started, call) }))
+	_ = result.Set("cancel", a.guarded("cancel", func(goja.FunctionCall) goja.Value { return a.cancelChild(child, started) }))
 	return result
 }
 

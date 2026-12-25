@@ -179,9 +179,10 @@ func (a *activation) stackTrace(ended bool) string {
 	return strings.Join(lines, "\n")
 }
 
-// waitingFor describes what id names: an activity, with its type, or a timer,
-// as the history or a decision of this task says; id alone for anything
-// else.
+// waitingFor describes what id names: an activity, with its type, a timer, a
+// child workflow or its start, with the child's type, or a signal or a cancel
+// request sent to another run, with the run, as the history or a decision of
+// this task says; id alone for anything else.
 func (a *activation) waitingFor(id string) string {
 	if ev, ok := a.log.scheduled[id]; ok {
 		return "activity " + id + " (" + ev.ActivityType + ")"
@@ -189,13 +190,42 @@ func (a *activation) waitingFor(id string) string {
 	if a.log.timers[id] {
 		return "timer " + id
 	}
+	if child, ok := strings.CutSuffix(id, "/started"); ok {
+		return "the start of " + a.waitingFor(child)
+	}
+	if ev, ok := a.log.initiated[id]; ok {
+		return otherRun(id, ev.Type, ev.WorkflowType, ev.SignalName, ev.WorkflowID)
+	}
 	for _, d := range a.decisions {
 		switch {
 		case d.ScheduleActivityTask != nil && d.ScheduleActivityTask.ActivityID == id:
 			return "activity " + id + " (" + d.ScheduleActivityTask.ActivityType + ")"
 		case d.StartTimer != nil && d.StartTimer.TimerID == id:
 			return "timer " + id
+		case d.StartChildWorkflowExecution != nil && d.StartChildWorkflowExecution.Control == id:
+			return otherRun(id, cadence.EventStartChildWorkflowExecutionInitiated, d.StartChildWorkflowExecution.WorkflowType, "", "")
+		case d.SignalExternalWorkflowExecution != nil && d.SignalExternalWorkflowExecution.Control == id:
+			s := d.SignalExternalWorkflowExecution
+			return otherRun(id, cadence.EventSignalExternalWorkflowExecutionInitiated, "", s.SignalName, s.WorkflowID)
+		case d.RequestCancelExternalWorkflowExecution != nil && d.RequestCancelExternalWorkflowExecution.Control == id:
+			return otherRun(id, cadence.EventRequestCancelExternalWorkflowExecutionInitiated, "", "", d.RequestCancelExternalWorkflowExecution.WorkflowID)
 		}
 	}
 	return id
+}
+
+// otherRun describes a call of the workflow to another run, by the event that
+// starts it: a child workflow, with its type, a signal, with its name and the
+// run it goes to, or a cancel request, with the run.
+func otherRun(id string, initiated cadence.EventType, workflowType, signalName, workflowID string) string {
+	switch initiated {
+	case cadence.EventStartChildWorkflowExecutionInitiated:
+		return "child workflow " + id + " (" + workflowType + ")"
+	case cadence.EventSignalExternalWorkflowExecutionInitiated:
+		return "signal " + id + " (" + signalName + ") to " + workflowID
+	case cadence.EventRequestCancelExternalWorkflowExecutionInitiated:
+		return "cancel request " + id + " to " + workflowID
+	default:
+		return id
+	}
 }
