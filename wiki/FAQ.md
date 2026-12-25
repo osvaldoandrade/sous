@@ -129,9 +129,9 @@ effects, and completes or fails the run. Activities can send heartbeats
 and learn of their cancellation. A workflow written with a Cadence
 client library can also call Sous functions as activities.
 
-Child workflows, continue-as-new, queries, cancelling an activity or a
-timer from a Sous workflow, search attributes and local activities are
-not implemented. [Programming Model: Workflows](Programming-Model-Workflows)
+Child workflows, continue-as-new, queries, cancelling an activity from a
+Sous workflow, search attributes and local activities are not
+implemented. [Programming Model: Workflows](Programming-Model-Workflows)
 describes what exists, and [Building a Workflow](Tutorial-Building-a-Workflow)
 runs a workflow end to end on a local Cadence.
 

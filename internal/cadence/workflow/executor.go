@@ -15,6 +15,12 @@
 //     name;
 //   - fail(reason, details): ends the run as failed.
 //
+// The promise of sleep has the method cancel(): the promise rejects at once,
+// with an Error of kind "canceled", and the timer is not started when its
+// StartTimer is a decision of the same task, or is canceled (CancelTimer)
+// when the history started it and it has not fired at that point of the
+// replay.
+//
 // Workflow code must give the same decisions for the same history; the
 // determinism linter (internal/cadence/determinism) refuses the usual
 // sources of nondeterminism at publish time.

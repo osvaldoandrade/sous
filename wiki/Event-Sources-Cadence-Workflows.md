@@ -1,6 +1,6 @@
 # Event Sources: Cadence Workflows
 
-A Sous workflow is a cs-js function that the Cadence poller runs for the decision tasks of a Cadence task list. On every decision task the poller replays the function against the history of the run and answers Cadence with the decisions the function makes past the end of that history: schedule an activity, start a timer, record a value, complete or fail the run. The activities it schedules are ordinary Sous functions, run by an activity binding (see [Cadence Activities](Event-Sources-Cadence-Activities)), or activities of any other Cadence worker.
+A Sous workflow is a cs-js function that the Cadence poller runs for the decision tasks of a Cadence task list. On every decision task the poller replays the function against the history of the run and answers Cadence with the decisions the function makes past the end of that history: schedule an activity, start or cancel a timer, record a value, complete or fail the run. The activities it schedules are ordinary Sous functions, run by an activity binding (see [Cadence Activities](Event-Sources-Cadence-Activities)), or activities of any other Cadence worker.
 
 This page is the operational side: the workflow binding, the decision loop, the decisions, the failure answers and the limits. [Programming Model: Workflows](Programming-Model-Workflows) describes the workflow API, `cs.workflow`, and how to write a workflow.
 
@@ -107,6 +107,7 @@ sequenceDiagram
 |---|---|---|
 | `cs.workflow.scheduleActivity(type, input, options)` | `ScheduleActivityTask`, with the ID `act-0`, `act-1`, ... in the order of the calls | `ActivityTaskScheduled`, then `ActivityTaskCompleted`, `Failed`, `TimedOut` or `Canceled` |
 | `cs.workflow.sleep(ms)` | `StartTimer`, with the ID `timer-0`, `timer-1`, ..., for `ms` rounded up to whole seconds, at least one | `TimerStarted`, then `TimerFired` |
+| `cancel()` of the promise of `sleep` | `CancelTimer`; none when the timer fired, or when its `StartTimer` is a decision of the same task, which is dropped instead | `TimerCanceled`, or `CancelTimerFailed` when the timer fired before the decision task started |
 | `cs.workflow.sideEffect(fn)` | `RecordMarker` named `SideEffect`, whose details hold the value `fn` returned | `MarkerRecorded` |
 | `cs.workflow.waitForSignal(name)` | none | `WorkflowExecutionSignaled`, when someone signals the run |
 | `cs.workflow.now()`, `cs.workflow.random()` | none | nothing |
@@ -154,7 +155,7 @@ The replay check sees only activity types. A change that keeps the types but cha
 - Every decision task replays the whole history, so the cost of a decision grows with the history of the run.
 - Workflows run in cs-js only.
 - `console.log` and `console.error` work; the executor keeps their lines for the run, and they are not shipped anywhere.
-- Not supported: child workflows, ContinueAsNew, queries, cancelling a timer or an activity from the workflow, search attributes, sticky execution, local activities.
+- Not supported: child workflows, ContinueAsNew, queries, cancelling an activity from the workflow, search attributes, sticky execution, local activities.
 
 ## Observability
 

@@ -29,6 +29,9 @@ type replayLog struct {
 	activityOf map[int64]string
 	// timers are the timer IDs that were started.
 	timers map[string]bool
+	// timerCancels are the timer IDs a decision before canceled: the
+	// history has the TimerCanceled or CancelTimerFailed of its cancel.
+	timerCancels map[string]bool
 	// markers are the recorded values of side effects, by their ID.
 	markers map[int]json.RawMessage
 	// start is the workflow's clock when its function first runs, and
@@ -42,11 +45,12 @@ type replayLog struct {
 // newReplayLog indexes the history of a run.
 func newReplayLog(history []cadence.HistoryEvent) *replayLog {
 	log := &replayLog{
-		events:     history,
-		scheduled:  map[string]cadence.HistoryEvent{},
-		activityOf: map[int64]string{},
-		timers:     map[string]bool{},
-		markers:    map[int]json.RawMessage{},
+		events:       history,
+		scheduled:    map[string]cadence.HistoryEvent{},
+		activityOf:   map[int64]string{},
+		timers:       map[string]bool{},
+		timerCancels: map[string]bool{},
+		markers:      map[int]json.RawMessage{},
 	}
 	for _, ev := range history {
 		log.index(ev)
@@ -66,6 +70,8 @@ func (l *replayLog) index(ev cadence.HistoryEvent) {
 		}
 	case cadence.EventTimerStarted:
 		l.timers[ev.TimerID] = true
+	case cadence.EventTimerCanceled, cadence.EventCancelTimerFailed:
+		l.timerCancels[ev.TimerID] = true
 	case cadence.EventMarkerRecorded:
 		var effect sideEffect
 		if ev.MarkerName == sideEffectMarker && json.Unmarshal(ev.Payload, &effect) == nil {

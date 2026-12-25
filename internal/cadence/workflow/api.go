@@ -95,7 +95,8 @@ func (a *activation) scheduleActivity(call goja.FunctionCall) goja.Value {
 }
 
 // sleep is cs.workflow.sleep(ms): a promise that resolves once a Cadence
-// timer of ms milliseconds, rounded up to whole seconds, fired.
+// timer of ms milliseconds, rounded up to whole seconds, fired. Its cancel()
+// cancels the timer (cancelTimer).
 func (a *activation) sleep(call goja.FunctionCall) goja.Value {
 	a.step()
 	ms := call.Argument(0).ToFloat()
@@ -110,7 +111,7 @@ func (a *activation) sleep(call goja.FunctionCall) goja.Value {
 			TimerID: id, StartToFire: time.Duration(seconds) * time.Second,
 		}})
 	}
-	return a.await(id)
+	return a.cancelable(a.await(id), func() { a.cancelTimer(id) })
 }
 
 // now is cs.workflow.now(): the workflow's time, in milliseconds since the

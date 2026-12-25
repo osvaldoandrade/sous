@@ -8,7 +8,7 @@ A Sous workflow is a cs-js function published with `"cadence": { "kind": "workfl
 
 An **activity** is one invocation of a function: it may perform I/O, use every capability its manifest grants, take long, fail and be retried. From the function's point of view it is an invocation like any other, with `ctx.trigger.type` `"cadence"` and the input in `event.input`. See [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities).
 
-A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule this activity, start this timer, record this value, complete or fail the run. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
+A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule this activity, start or cancel this timer, record this value, complete or fail the run. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
 
 ## Replay
 
@@ -65,6 +65,8 @@ When the activity does not complete, the promise rejects with an `Error` whose m
 ### `sleep(ms)`
 
 Returns a promise that resolves when a Cadence timer fires. The duration is rounded up to whole seconds, and is at least one second. Timers get the IDs `timer-0`, `timer-1`, ...
+
+The promise has the method `cancel()`, which cancels the timer (see [Canceling a timer](#canceling-a-timer)).
 
 ### `now()`
 
@@ -133,6 +135,29 @@ export default async function transfer(input, ctx) {
 ```
 
 Retries of an activity are Cadence's, by the `retryPolicy` the workflow gives it; the workflow sees only the last attempt's outcome. Sous never retries an activity itself. A Sous activity fails only when its function throws, runs past its timeout, or could not be run; a function that returns a `statusCode` of 500 completes its activity, and the workflow reads the status from the result.
+
+## Cancellation
+
+A cancel is decided, like every decision, at the point of the replay where the function calls it: what the history holds after that point does not change it, so every replay of the run cancels the same things.
+
+### Canceling a timer
+
+The promise that `sleep` returns has the method `cancel()`. It rejects the promise at once with an `Error` whose `kind` is `"canceled"` and whose `timerId` names the timer, and it cancels the timer:
+
+- a timer whose `sleep` ran in the same decision task is never started: its `StartTimer` decision is dropped;
+- a timer that Cadence started is canceled with a `CancelTimer` decision. A `TimerFired` that the history has for it after the cancel does not reach the workflow.
+
+A cancel after the timer fired does nothing, and so does a second cancel. A canceled timer that the function awaits without a `catch` rejects the function, which fails the decision task, as an activity failure does.
+
+```js
+export default async function reminder(input, ctx) {
+  const deadline = cs.workflow.sleep(24 * 3600 * 1000)
+  const answer = await Promise.race([cs.workflow.waitForSignal("answer"), deadline.then(() => null)])
+  deadline.cancel()
+  if (answer === null) cs.workflow.fail("no_answer", {})
+  return answer
+}
+```
 
 ## Composition patterns
 
