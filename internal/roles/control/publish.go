@@ -19,7 +19,8 @@ import (
 )
 
 // publishService is the publish of the request r: the server's storage, the
-// import resolver of its configuration, and the signature r carries.
+// import resolver of its configuration, the signature r carries and the
+// Cadence domains the configuration gives each tenant.
 func (s *server) publishService(r *http.Request) *publish.Service {
 	imports := s.cfg.CSControl.Publish.Imports
 	limits := s.cfg.CSControl.Limits
@@ -35,6 +36,7 @@ func (s *server) publishService(r *http.Request) *publish.Service {
 		publish.Options{
 			MaxBundleBytes: limits.MaxBundleBytes,
 			DraftTTL:       time.Duration(limits.DraftTTLSeconds) * time.Second,
+			CadenceDomains: s.cfg.CSCadencePoller.TenantDomains,
 		},
 	)
 }
