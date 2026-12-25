@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cli/templates"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
 	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
@@ -264,5 +269,255 @@ def handler(event, ctx):
 				t.Fatalf("the error does not say what to do: %q", res.Invocation.Error.Message)
 			}
 		})
+	}
+}
+
+// Offline, the error of a call to a service says how to give the run the
+// services: --stack. That of cs.invoke does not, since no flag makes one
+// function run another here.
+func TestOfflineErrorsSayHowToGetTheServices(t *testing.T) {
+	failure := func(call string) string {
+		t.Helper()
+		res := run(t, js(t, "export default async function(event, ctx) { "+call+"; return {statusCode: 200} }"), Input{})
+		if res.Invocation.Status != "error" || res.Invocation.Error == nil {
+			t.Fatalf("%s: got %+v", call, res.Invocation)
+		}
+		return res.Invocation.Error.Message
+	}
+	for _, call := range []string{`await cs.kv.get("k:1")`, `await cs.codeq.publish("jobs.x", {})`, `await cs.http.fetch("https://api.example.com/x")`} {
+		if msg := failure(call); !strings.Contains(msg, "--stack") {
+			t.Errorf("%s: the error does not name --stack: %q", call, msg)
+		}
+	}
+	if msg := failure(`await cs.invoke("notify@prod", {})`); strings.Contains(msg, "--stack") || !strings.Contains(msg, "cs fn deploy and cs invoke") {
+		t.Errorf("cs.invoke: the error is %q", msg)
+	}
+}
+
+// published records what functions published, as whom.
+type published struct {
+	mu  sync.Mutex
+	got []string
+}
+
+func (p *published) Publish(_ context.Context, tenant, topic string, payload any) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.got = append(p.got, tenant+" "+topic+" "+runtime.JSONString(payload))
+	return nil
+}
+
+func (p *published) messages() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.got)
+}
+
+// On a stack, the calls of the function reach the services of the wiring as
+// the tenant the run names, and the function is told that tenant and its
+// namespace.
+func TestOnAStackTheCallsReachTheServicesAsTheTenant(t *testing.T) {
+	ctx := context.Background()
+	kv, queue := runtime.NewMemoryKV(), &published{}
+	// What deployed functions of two tenants stored under the same key.
+	for tenant, value := range map[string]string{"acme": `"of acme"`, "other": `"of other"`} {
+		if err := kv.Set(ctx, tenant, "k:seen", value, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := js(t, `export default async function(event, ctx) {
+  const seen = cs.kv.get("k:seen");
+  cs.kv.set("k:mine", {by: ctx.tenant});
+  cs.codeq.publish("jobs.x", {n: 1});
+  return {statusCode: 200, body: JSON.stringify({seen, tenant: ctx.tenant, namespace: ctx.namespace, path: ctx.trigger.source.path})};
+}`)
+	res, err := OnStack(assemble, runtime.Wiring{KV: kv, CodeQ: queue}, time.Now).Run(ctx, f, Input{Tenant: "acme", Namespace: "payments"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := res.Invocation
+	if inv.Status != "success" || inv.Result == nil {
+		t.Fatalf("got %+v: %+v", inv, inv.Error)
+	}
+	if want := `{"seen":"of acme","tenant":"acme","namespace":"payments","path":"/v1/tenants/acme/namespaces/payments/functions/local:invoke"}`; inv.Result.Body != want {
+		t.Fatalf("the function answered %s, want %s", inv.Result.Body, want)
+	}
+	if got, _ := kv.Get(ctx, "acme", "k:mine"); got != `{"by":"acme"}` {
+		t.Errorf("the key of the tenant holds %q", got)
+	}
+	for _, tenant := range []string{Local, "other"} {
+		if got, _ := kv.Get(ctx, tenant, "k:mine"); got != "" {
+			t.Errorf("the run wrote %q to the keys of %s", got, tenant)
+		}
+	}
+	if got, want := queue.messages(), []string{`acme jobs.x {"n":1}`}; !slices.Equal(got, want) {
+		t.Errorf("the queue received %q, want %q", got, want)
+	}
+
+	// The gateway's path of a run that pretends to come from it names them
+	// too, and the checks of the manifest hold as offline.
+	web, err := OnStack(assemble, runtime.Wiring{KV: kv, CodeQ: queue}, time.Now).Run(ctx, f, Input{Tenant: "acme", Namespace: "payments", Trigger: TriggerHTTP})
+	if err != nil || web.Invocation.Result == nil || !strings.Contains(web.Invocation.Result.Body, `"path":"/v1/web/acme/payments/local/local"`) {
+		t.Fatalf("as a request of the gateway: %+v %+v (%v)", web.Invocation, web.Invocation.Error, err)
+	}
+	denied, err := OnStack(assemble, runtime.Wiring{KV: kv, CodeQ: queue}, time.Now).Run(ctx,
+		js(t, `export default async function() { cs.kv.get("other:key"); return {statusCode: 200} }`), Input{Tenant: "acme"})
+	if err != nil || denied.Invocation.Status != "error" || !strings.Contains(denied.Invocation.Error.Message, "kv prefix not allowed") {
+		t.Fatalf("a key outside the prefixes of the manifest: %+v %+v (%v)", denied.Invocation, denied.Invocation.Error, err)
+	}
+}
+
+// A run that names no tenant runs as the tenant local, in the namespace
+// local, as an offline run always did.
+func TestARunWithoutATenantIsLocal(t *testing.T) {
+	kv := runtime.NewMemoryKV()
+	f := js(t, `export default async function(event, ctx) {
+  cs.kv.set("k:mine", 1);
+  return {statusCode: 200, body: ctx.tenant + " " + ctx.namespace + " " + ctx.function + " " + ctx.trigger.source.path};
+}`)
+	res, err := OnStack(assemble, runtime.Wiring{KV: kv}, time.Now).Run(context.Background(), f, Input{})
+	if err != nil || res.Invocation.Result == nil {
+		t.Fatalf("got %+v %+v (%v)", res.Invocation, res.Invocation.Error, err)
+	}
+	if want := "local local local /v1/tenants/local/namespaces/local/functions/local:invoke"; res.Invocation.Result.Body != want {
+		t.Fatalf("the function answered %q, want %q", res.Invocation.Result.Body, want)
+	}
+	if got, _ := kv.Get(context.Background(), Local, "k:mine"); got != "1" {
+		t.Fatalf("the key of the tenant local holds %q", got)
+	}
+}
+
+// One function runs, on a stack as offline: a call of cs.invoke fails
+// whatever the wiring holds, with an error that says what to do instead.
+func TestCsInvokeIsNotAvailableOnAStack(t *testing.T) {
+	called := false
+	w := runtime.Wiring{Invoker: invokerFunc(func() { called = true })}
+	f := js(t, `export default async function() { await cs.invoke("notify@prod", {}); return {statusCode: 200} }`)
+	res, err := OnStack(assemble, w, time.Now).Run(context.Background(), f, Input{Tenant: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := res.Invocation
+	if inv.Status != "error" || inv.Error == nil {
+		t.Fatalf("got %+v", inv)
+	}
+	for _, want := range []string{"cs.invoke is not available", "cs fn deploy and cs invoke"} {
+		if !strings.Contains(inv.Error.Message, want) {
+			t.Errorf("the error lacks %q: %q", want, inv.Error.Message)
+		}
+	}
+	if called {
+		t.Error("the invoker of the wiring was called")
+	}
+	// The manifest is checked first, as on the platform.
+	res, err = OnStack(assemble, w, time.Now).Run(context.Background(),
+		js(t, `export default async function() { await cs.invoke("other", {}); return {statusCode: 200} }`), Input{Tenant: "acme"})
+	if err != nil || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, "capabilities.invoke") {
+		t.Fatalf("a function the manifest does not list: %+v (%v)", res.Invocation.Error, err)
+	}
+	_, err = noInvoker{}.InvokeFunction(context.Background(), domain.InvocationRequest{}, domain.FunctionCall{})
+	if !errors.Is(err, ErrNoInvoke) || errors.Is(err, ErrOffline) {
+		t.Fatalf("the error of a call of cs.invoke is %v", err)
+	}
+}
+
+// invokerFunc is an invoker that reports its calls.
+type invokerFunc func()
+
+func (f invokerFunc) InvokeFunction(context.Context, domain.InvocationRequest, domain.FunctionCall) (domain.InvocationResult, error) {
+	f()
+	return domain.InvocationResult{Status: "success"}, nil
+}
+
+// The requests of a function on a stack are held to the egress policy of
+// its tenant, besides the hosts of its manifest: a host the policy refuses
+// is refused before anything is sent, with the code of the policy.
+func TestOnAStackRequestsAreHeldToTheEgressPolicy(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer server.Close()
+	manifest := strings.Replace(strings.Replace(jsManifest, "%d", "2000", 1), `"api.example.com"`, `"127.0.0.1"`, 1)
+	f := function(t, manifest, map[string][]byte{"function.js": []byte(`export default async function(event) {
+  const res = await cs.http.fetch(event.url);
+  return {statusCode: res.status, body: res.text()};
+}`)})
+	// The server of the test is on this machine, which a run does not reach
+	// unless the wiring says so.
+	runner := OnStack(assemble, runtime.Wiring{AllowPrivateHosts: true}, time.Now)
+	fetch := func(policy *egress.Policy) Result {
+		t.Helper()
+		in := Input{Tenant: "acme", Event: map[string]any{"url": server.URL}}
+		if policy != nil {
+			matcher, err := egress.Compile(*policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Egress = matcher
+		}
+		res, err := runner.Run(context.Background(), f, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	for name, policy := range map[string]*egress.Policy{
+		"no policy":                  nil,
+		"a policy that lists it":     {AllowedHosts: []string{"127.0.0.1"}, DefaultDeny: true},
+		"a policy that denies other": {DeniedHosts: []string{"bad.example.com"}},
+	} {
+		if inv := fetch(policy).Invocation; inv.Status != "success" || inv.Result == nil || inv.Result.Body != "hello" {
+			t.Fatalf("%s: got %+v %+v", name, inv, inv.Error)
+		}
+	}
+	before := requests.Load()
+	for name, policy := range map[string]*egress.Policy{
+		"a policy that lists another host": {AllowedHosts: []string{"api.example.com"}, DefaultDeny: true},
+		"a policy that denies it":          {DeniedHosts: []string{"127.0.0.1"}},
+	} {
+		inv := fetch(policy).Invocation
+		if inv.Status != "error" || inv.Error == nil || inv.Error.Type != "EgressDenied" || !strings.Contains(inv.Error.Message, "CS_EGRESS_DENIED") {
+			t.Fatalf("%s: got %+v %+v", name, inv, inv.Error)
+		}
+	}
+	if requests.Load() != before {
+		t.Fatal("a request the policy refuses was sent")
+	}
+	// Without the word of the wiring the address of this machine is refused,
+	// as the platform refuses it.
+	res, err := OnStack(assemble, runtime.Wiring{}, time.Now).Run(context.Background(), f, Input{Tenant: "acme", Event: map[string]any{"url": server.URL}})
+	if err != nil || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, "private ip denied") {
+		t.Fatalf("a private address: %+v %+v (%v)", res.Invocation, res.Invocation.Error, err)
+	}
+}
+
+// heartbeats counts the heartbeats that reach Cadence.
+type heartbeats struct{ recorded atomic.Int32 }
+
+func (h *heartbeats) RecordActivityTaskHeartbeat(context.Context, []byte, []byte) (bool, error) {
+	h.recorded.Add(1)
+	return false, nil
+}
+
+// A heartbeat fails on a stack as it does offline: a local run is no
+// activity of Cadence, whatever the wiring reaches.
+func TestAHeartbeatFailsOnAStackAsOffline(t *testing.T) {
+	f := js(t, `export default async function() { cs.cadence.heartbeat({step: 1}); return {statusCode: 200} }`)
+	cadence := &heartbeats{}
+	for name, runner := range map[string]*Runner{
+		"offline":    Offline(assemble, time.Now),
+		"on a stack": OnStack(assemble, runtime.Wiring{Cadence: cadence}, time.Now),
+	} {
+		for trigger, want := range map[string]string{TriggerAPI: "cadence heartbeat only for cadence trigger", TriggerCadence: "the invocation has no task token"} {
+			res, err := runner.Run(context.Background(), f, Input{Trigger: trigger})
+			if err != nil || res.Invocation.Status != "error" || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, want) {
+				t.Errorf("%s, trigger %s: got %+v %+v (%v), want %q", name, trigger, res.Invocation, res.Invocation.Error, err, want)
+			}
+		}
+	}
+	if n := cadence.recorded.Load(); n != 0 {
+		t.Fatalf("%d heartbeats reached Cadence", n)
 	}
 }
