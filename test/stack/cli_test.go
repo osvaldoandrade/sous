@@ -415,6 +415,7 @@ func TestCLITriggersAreWhatTheSDKReads(t *testing.T) {
 	sched := "sched_" + suffix
 	var created api.Schedule
 	c.json(&created, "schedule", "create", sched, "--function", name+"@prod", "--every", "1h", "--data", `{"k":1}`)
+	in.deleteLater("/namespaces/default/schedules/" + sched)
 	if created.EverySeconds != 3600 || created.Ref.Alias != "prod" {
 		t.Fatalf("cs schedule create printed %+v", created)
 	}
