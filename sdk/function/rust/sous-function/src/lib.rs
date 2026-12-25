@@ -43,10 +43,12 @@
 //! A handler that returns a [`CsError`] with a code of its own fails the
 //! invocation with that code and its word on retrying, as `cs_fail` does.
 //! A handler that returns the error of a host call, as `?` does, ends the
-//! invocation as an error it did not handle: the error goes to the log as
-//! `[error] CODE: message`, and the invocation fails as an Exception. The
-//! ABI has no import that fails with a code of the platform. A panic goes to
-//! the log too, and ends the invocation the same way.
+//! invocation as an error it did not handle, as `cs_fail_last` does: an
+//! Exception, or the type the error sets, such as ActivityCanceled for the
+//! cancellation a heartbeat of [`cadence`] reports. [`CsError`] says which
+//! errors of the platform go to the log as `[error] CODE: message` instead,
+//! before the module traps. A panic goes to the log too, and ends the
+//! invocation as an Exception.
 //!
 //! # On a workstation
 //!
