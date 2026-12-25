@@ -2,17 +2,23 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
 )
 
 // runStarted is the WorkflowExecutionStarted event of the runs of these
-// tests.
+// tests: the task list and the timeouts that a child of the run takes when
+// the workflow names none.
 func runStarted(input string) cadence.HistoryEvent {
-	return cadence.HistoryEvent{Type: cadence.EventWorkflowExecutionStarted, Payload: []byte(input)}
+	return cadence.HistoryEvent{
+		Type: cadence.EventWorkflowExecutionStarted, Payload: []byte(input),
+		Tasklist: "flows", ExecutionStartToCloseTimeout: time.Hour, TaskStartToCloseTimeout: 10 * time.Second,
+	}
 }
 
 // inDomain runs src with exec over a history of the run run-1 of the domain
@@ -137,11 +143,17 @@ func TestASignalOrACancelElsewhereIsNondeterministic(t *testing.T) {
 // which the workflow may catch.
 func TestACallToAnotherRunWithoutWhatItNeedsIsATypeError(t *testing.T) {
 	for call, want := range map[string]string{
-		`cs.workflow.signalExternal(null, "", "ping")`:          "signalExternal: the workflow ID is required",
-		`cs.workflow.signalExternal("wf", "", "")`:              "signalExternal: the signal name is required",
-		`cs.workflow.signalExternal("wf", "", "ping", () => 1)`: "signalExternal: the input is not JSON",
-		`cs.workflow.cancelExternal()`:                          "cancelExternal: the workflow ID is required",
-		`cs.workflow.cancelExternal("wf", "", { domain: 1 })`:   "cancelExternal: the options are not valid",
+		`cs.workflow.executeChild()`:                                              "executeChild: the workflow type is required",
+		`cs.workflow.executeChild("Child", () => 1)`:                              "executeChild: the input is not JSON",
+		`cs.workflow.executeChild("Child", null, { taskList: 5 })`:                "executeChild: the options are not valid",
+		`cs.workflow.executeChild("Child", null, { parentClosePolicy: "x" })`:     `executeChild: the parentClosePolicy "x" is not terminate, requestCancel or abandon`,
+		`cs.workflow.executeChild("Child", null, { workflowIdReusePolicy: "x" })`: `executeChild: the workflowIdReusePolicy "x" is not allowDuplicateFailedOnly, allowDuplicate, rejectDuplicate or terminateIfRunning`,
+		`cs.workflow.executeChild("Child").signal()`:                              "signal: the signal name is required",
+		`cs.workflow.signalExternal(null, "", "ping")`:                            "signalExternal: the workflow ID is required",
+		`cs.workflow.signalExternal("wf", "", "")`:                                "signalExternal: the signal name is required",
+		`cs.workflow.signalExternal("wf", "", "ping", () => 1)`:                   "signalExternal: the input is not JSON",
+		`cs.workflow.cancelExternal()`:                                            "cancelExternal: the workflow ID is required",
+		`cs.workflow.cancelExternal("wf", "", { domain: 1 })`:                     "cancelExternal: the options are not valid",
 	} {
 		_, err := inDomain(t, &Executor{}, `export default async function() { return await `+call+` }`, runStarted(`{}`), decisionStarted())
 		if err == nil || !strings.Contains(err.Error(), "TypeError: "+want) {
@@ -159,6 +171,7 @@ func TestACallToAnotherRunWithoutWhatItNeedsIsATypeError(t *testing.T) {
 func TestAWorkflowNamesAnotherDomainOnlyWhenAllowed(t *testing.T) {
 	billingOnly := &Executor{OtherDomain: func(domain string) bool { return domain == "billing" }}
 	calls := map[string]func(d cadence.Decision) string{
+		`cs.workflow.executeChild("Child", null, OPTIONS)`: func(d cadence.Decision) string { return d.StartChildWorkflowExecution.Domain },
 		`cs.workflow.signalExternal("wf", "", "ping", null, OPTIONS)`: func(d cadence.Decision) string {
 			return d.SignalExternalWorkflowExecution.Domain
 		},
@@ -190,5 +203,95 @@ func TestAWorkflowNamesAnotherDomainOnlyWhenAllowed(t *testing.T) {
 				t.Errorf("%s with %s decided %+v, want the domain %s", call, tc.options, got.Decisions, tc.want)
 			}
 		}
+	}
+}
+
+// fakeCadence plays the part of Cadence for the decisions of a run: it
+// records each decision as its Initiated event, ends it as the workflow
+// asked (a child starts and completes, a signal and a cancel request are
+// delivered), and starts the next decision task.
+func fakeCadence(events []cadence.HistoryEvent, decisions []cadence.Decision) []cadence.HistoryEvent {
+	add := func(ev cadence.HistoryEvent) int64 {
+		ev.ID = int64(len(events) + 1)
+		events = append(events, ev)
+		return ev.ID
+	}
+	for _, d := range decisions {
+		switch d.Type {
+		case cadence.DecisionStartChildWorkflowExecution:
+			c := d.StartChildWorkflowExecution
+			id := add(cadence.HistoryEvent{Type: cadence.EventStartChildWorkflowExecutionInitiated, Control: c.Control, WorkflowID: c.WorkflowID, WorkflowType: c.WorkflowType})
+			add(cadence.HistoryEvent{Type: cadence.EventChildWorkflowExecutionStarted, InitiatedEventID: id, WorkflowID: c.WorkflowID, RunID: "run-of-" + c.WorkflowID})
+			result, _ := json.Marshal("done " + c.WorkflowType)
+			add(cadence.HistoryEvent{Type: cadence.EventChildWorkflowExecutionCompleted, InitiatedEventID: id, Payload: result})
+		case cadence.DecisionSignalExternalWorkflowExecution:
+			s := d.SignalExternalWorkflowExecution
+			id := add(cadence.HistoryEvent{Type: cadence.EventSignalExternalWorkflowExecutionInitiated, Control: s.Control, SignalName: s.SignalName, WorkflowID: s.WorkflowID})
+			add(cadence.HistoryEvent{Type: cadence.EventExternalWorkflowExecutionSignaled, InitiatedEventID: id, Control: s.Control})
+		case cadence.DecisionRequestCancelExternalWorkflowExecution:
+			c := d.RequestCancelExternalWorkflowExecution
+			id := add(cadence.HistoryEvent{Type: cadence.EventRequestCancelExternalWorkflowExecutionInitiated, Control: c.Control, WorkflowID: c.WorkflowID})
+			add(cadence.HistoryEvent{Type: cadence.EventExternalWorkflowExecutionCancelRequested, InitiatedEventID: id})
+		default:
+		}
+	}
+	add(decisionStarted())
+	return events
+}
+
+// control is the name a decision about another run carries.
+func control(d cadence.Decision) string {
+	switch d.Type {
+	case cadence.DecisionStartChildWorkflowExecution:
+		return d.StartChildWorkflowExecution.Control
+	case cadence.DecisionSignalExternalWorkflowExecution:
+		return d.SignalExternalWorkflowExecution.Control
+	case cadence.DecisionRequestCancelExternalWorkflowExecution:
+		return d.RequestCancelExternalWorkflowExecution.Control
+	default:
+		return string(d.Type)
+	}
+}
+
+// A run that reaches other runs, decided task after task over the history
+// each task leaves, decides each call once, and every replay of a history
+// decides the same.
+func TestEachCallToAnotherRunIsDecidedOnce(t *testing.T) {
+	src := `export default async function() {
+		const [a, b] = [cs.workflow.executeChild("A", null), cs.workflow.executeChild("B", null)];
+		await Promise.all([a.signal("go"), cs.workflow.signalExternal("peer", "", "hello")]);
+		const results = await Promise.all([a, b]);
+		await b.cancel();
+		await cs.workflow.cancelExternal("peer");
+		const c = await cs.workflow.executeChild("C", results);
+		return results.concat([c]);
+	}`
+	events := []cadence.HistoryEvent{runStarted(`{}`), decisionStarted()}
+	seen := map[string]int{}
+	for task := 0; ; task++ {
+		if task > 10 {
+			t.Fatalf("the run did not close: %+v", seen)
+		}
+		decisions := decided(t, src, events...)
+		if again := decided(t, src, events...); !reflect.DeepEqual(again, decisions) {
+			t.Fatalf("task %d: two replays decided\n%+v\nand\n%+v", task, decisions, again)
+		}
+		for _, d := range decisions {
+			seen[control(d)]++
+		}
+		if last := decisions[len(decisions)-1]; last.Type == cadence.DecisionCompleteWorkflowExecution {
+			if got := completion(t, decisions); !reflect.DeepEqual(got, []any{"done A", "done B", "done C"}) {
+				t.Fatalf("completed with %v", got)
+			}
+			break
+		}
+		events = fakeCadence(events, decisions)
+	}
+	want := map[string]int{
+		"child-0": 1, "child-1": 1, "child-2": 1, "signal-0": 1, "signal-1": 1, "cancel-0": 1, "cancel-1": 1,
+		string(cadence.DecisionCompleteWorkflowExecution): 1,
+	}
+	if !reflect.DeepEqual(seen, want) {
+		t.Fatalf("decided %v, want each call once: %v", seen, want)
 	}
 }

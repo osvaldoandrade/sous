@@ -17,6 +17,9 @@
 //
 // The calls that reach other runs:
 //
+//   - executeChild(workflowType, input, options): a promise of the result of
+//     a child workflow, with started (a promise of its { workflowId, runId }),
+//     signal(name, input) and cancel();
 //   - signalExternal(workflowId, runId, signalName, input, options): a promise
 //     that resolves once Cadence delivered the signal to the run;
 //   - cancelExternal(workflowId, runId, options): a promise that resolves once
@@ -52,8 +55,8 @@ type Executor struct {
 	// decision task's timeout. Zero means defaultTimeout.
 	Timeout time.Duration
 	// OtherDomain says whether a workflow may name a domain other than its
-	// run's, where signalExternal and cancelExternal take one. Nil allows
-	// none. It must be safe for concurrent use.
+	// run's, where executeChild, signalExternal and cancelExternal take
+	// one. Nil allows none. It must be safe for concurrent use.
 	OtherDomain func(domain string) bool
 }
 

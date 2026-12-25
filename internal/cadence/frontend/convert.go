@@ -26,7 +26,10 @@ func historyEvent(ev *apiv1.HistoryEvent) cadence.HistoryEvent {
 	out := cadence.HistoryEvent{ID: ev.GetEventId(), Time: ev.GetEventTime().AsTime(), Type: eventType(ev)}
 	switch a := ev.GetAttributes().(type) {
 	case *apiv1.HistoryEvent_WorkflowExecutionStartedEventAttributes:
-		out.Payload = a.WorkflowExecutionStartedEventAttributes.GetInput().GetData()
+		attrs := a.WorkflowExecutionStartedEventAttributes
+		out.Payload, out.Tasklist = attrs.GetInput().GetData(), attrs.GetTaskList().GetName()
+		out.ExecutionStartToCloseTimeout = attrs.GetExecutionStartToCloseTimeout().AsDuration()
+		out.TaskStartToCloseTimeout = attrs.GetTaskStartToCloseTimeout().AsDuration()
 	case *apiv1.HistoryEvent_WorkflowExecutionSignaledEventAttributes:
 		attrs := a.WorkflowExecutionSignaledEventAttributes
 		out.SignalName, out.Payload = attrs.GetSignalName(), attrs.GetInput().GetData()
@@ -118,8 +121,8 @@ func wireDecision(d cadence.Decision) (*apiv1.Decision, error) {
 			},
 		}}, nil
 	}
-	if wire, ok := wireOtherRunDecision(d); ok {
-		return wire, nil
+	if wire, ok, err := wireOtherRunDecision(d); ok {
+		return wire, err
 	}
 	return nil, fmt.Errorf("a %q decision without its attributes", d.Type)
 }
@@ -127,9 +130,10 @@ func wireDecision(d cadence.Decision) (*apiv1.Decision, error) {
 // scheduleActivity converts the attributes of a ScheduleActivityTask
 // decision. An empty task list is left out: Cadence then uses the workflow's.
 func scheduleActivity(s *cadence.ScheduleActivityTaskDecision) *apiv1.ScheduleActivityTaskDecisionAttributes {
-	attrs := &apiv1.ScheduleActivityTaskDecisionAttributes{
+	return &apiv1.ScheduleActivityTaskDecisionAttributes{
 		ActivityId:             s.ActivityID,
 		ActivityType:           &apiv1.ActivityType{Name: s.ActivityType},
+		TaskList:               optionalTaskList(s.Tasklist),
 		Input:                  payload(s.Input),
 		ScheduleToCloseTimeout: duration(s.ScheduleToCloseTimeout),
 		ScheduleToStartTimeout: duration(s.ScheduleToStartTimeout),
@@ -137,10 +141,15 @@ func scheduleActivity(s *cadence.ScheduleActivityTaskDecision) *apiv1.ScheduleAc
 		HeartbeatTimeout:       duration(s.HeartbeatTimeout),
 		RetryPolicy:            retryPolicy(s.RetryPolicy),
 	}
-	if s.Tasklist != "" {
-		attrs.TaskList = &apiv1.TaskList{Name: s.Tasklist, Kind: apiv1.TaskListKind_TASK_LIST_KIND_NORMAL}
+}
+
+// optionalTaskList is the task list named, or nothing when the name is
+// empty: Cadence then uses the workflow's.
+func optionalTaskList(name string) *apiv1.TaskList {
+	if name == "" {
+		return nil
 	}
-	return attrs
+	return &apiv1.TaskList{Name: name, Kind: apiv1.TaskListKind_TASK_LIST_KIND_NORMAL}
 }
 
 func retryPolicy(p *cadence.RetryPolicy) *apiv1.RetryPolicy {

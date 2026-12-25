@@ -22,10 +22,10 @@ type settle struct {
 // activation is one run of a workflow function over the history of a
 // decision task. The function runs from the start; then the events of the
 // history reach it in their order, each settling the promise of what it ended
-// (an activity, a timer, a wait for a signal, a signal or a cancel request
-// sent to another run), and the function goes on as it did when the event
-// first happened. What it does that the history does not have yet are the
-// decisions of the task.
+// (an activity, a timer, a wait for a signal, a child workflow, a signal or a
+// cancel request sent to another run), and the function goes on as it did
+// when the event first happened. What it does that the history does not have
+// yet are the decisions of the task.
 type activation struct {
 	rt  *goja.Runtime
 	log *replayLog
@@ -46,15 +46,16 @@ type activation struct {
 	// The counters that name what the workflow does, in the order it does
 	// it, so that a replay gives each the name it had.
 	activities, timers, sideEffects int
-	// signalsSent and cancelsSent name the signals and the cancel requests
-	// the workflow sends.
-	signalsSent, cancelsSent int
+	// children, signalsSent and cancelsSent name the child workflows the
+	// workflow starts and the signals and cancel requests it sends.
+	children, signalsSent, cancelsSent int
 
 	// waiting holds the promises that wait for an activity ("act-N") or a
 	// timer ("timer-N") the history has not ended yet; ended holds those
-	// the history ended before the workflow asked for them. The signals and
-	// the cancel requests sent to other runs wait there too ("signal-N",
-	// "cancel-N").
+	// the history ended before the workflow asked for them. The calls to
+	// other runs wait there too: a child ("child-N", and "child-N/started"
+	// for its start), a signal ("signal-N") and a cancel request
+	// ("cancel-N").
 	waiting map[string]settle
 	ended   map[string]cadence.HistoryEvent
 
@@ -101,8 +102,8 @@ func (a *activation) replay() error {
 }
 
 // deliver brings one event to the workflow: the end of an activity or a
-// timer, a signal, or what became of a signal or a cancel request sent to
-// another run. Others say nothing the workflow waits for.
+// timer, a signal, or what became of a child workflow, a signal or a cancel
+// request sent to another run. Others say nothing the workflow waits for.
 func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 	switch {
 	case isActivityOutcome(ev.Type):

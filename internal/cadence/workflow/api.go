@@ -29,6 +29,7 @@ func bindWorkflowAPI(rt *goja.Runtime, a *activation) error {
 		"fail":             a.failWorkflow,
 		"signalExternal":   a.signalExternal,
 		"cancelExternal":   a.cancelExternal,
+		"executeChild":     a.executeChild,
 	} {
 		if err := wf.Set(name, fn); err != nil {
 			return err

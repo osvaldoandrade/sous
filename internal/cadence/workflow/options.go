@@ -80,17 +80,24 @@ func (o activityOptions) decision(id, activityType string, input []byte) cadence
 			d.StartToCloseTimeout = defaultActivityTimeout
 		}
 	}
-	if p := o.RetryPolicy; p != nil {
-		d.RetryPolicy = &cadence.RetryPolicy{
-			InitialInterval:          seconds(p.InitialIntervalSeconds),
-			BackoffCoefficient:       p.BackoffCoefficient,
-			MaximumInterval:          seconds(p.MaximumIntervalSeconds),
-			MaximumAttempts:          p.MaximumAttempts,
-			NonRetriableErrorReasons: p.NonRetriableErrorReasons,
-			ExpirationInterval:       seconds(p.ExpirationIntervalSeconds),
-		}
-	}
+	d.RetryPolicy = o.RetryPolicy.policy()
 	return d
+}
+
+// policy is the retry policy of a decision, or nil when the workflow gave
+// none.
+func (p *retryPolicy) policy() *cadence.RetryPolicy {
+	if p == nil {
+		return nil
+	}
+	return &cadence.RetryPolicy{
+		InitialInterval:          seconds(p.InitialIntervalSeconds),
+		BackoffCoefficient:       p.BackoffCoefficient,
+		MaximumInterval:          seconds(p.MaximumIntervalSeconds),
+		MaximumAttempts:          p.MaximumAttempts,
+		NonRetriableErrorReasons: p.NonRetriableErrorReasons,
+		ExpirationInterval:       seconds(p.ExpirationIntervalSeconds),
+	}
 }
 
 func seconds(s float64) time.Duration {

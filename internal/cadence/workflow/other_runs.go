@@ -9,13 +9,14 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cadence"
 )
 
-// The calls of this file reach other runs: a signal, a cancel request. Each
-// call has a name in the run (signal-N, cancel-N, numbered in the order the
-// workflow makes the calls of its kind), which its decision carries as
-// control. Cadence echoes the control in the Initiated event it records for
-// the decision, and links the events that follow to that Initiated event: so
-// a replay finds the call in the history by its name, does not decide it
-// again, and settles its promise by the events of the Initiated event.
+// The calls of this file and of child.go reach other runs: a child workflow,
+// a signal, a cancel request. Each call has a name in the run (child-N,
+// signal-N, cancel-N, numbered in the order the workflow makes the calls of
+// its kind), which its decision carries as control. Cadence echoes the
+// control in the Initiated event it records for the decision, and links the
+// events that follow to that Initiated event: so a replay finds the call in
+// the history by its name, does not decide it again, and settles its promise
+// by the events of the Initiated event.
 
 // externalOptions are the options of cs.workflow.signalExternal and
 // cs.workflow.cancelExternal, as the workflow writes them.
@@ -106,10 +107,15 @@ func (a *activation) domainOf(api, domain string) string {
 }
 
 // isOtherRunOutcome reports whether an event says what became of a call to
-// another run: the delivery of a signal or a cancel request, or its failure.
+// another run: the start or the end of a child, or the delivery of a signal
+// or a cancel request, or the failure of either.
 func isOtherRunOutcome(t cadence.EventType) bool {
 	switch t {
-	case cadence.EventExternalWorkflowExecutionSignaled, cadence.EventSignalExternalWorkflowExecutionFailed,
+	case cadence.EventStartChildWorkflowExecutionFailed, cadence.EventChildWorkflowExecutionStarted,
+		cadence.EventChildWorkflowExecutionCompleted, cadence.EventChildWorkflowExecutionFailed,
+		cadence.EventChildWorkflowExecutionCanceled, cadence.EventChildWorkflowExecutionTimedOut,
+		cadence.EventChildWorkflowExecutionTerminated,
+		cadence.EventExternalWorkflowExecutionSignaled, cadence.EventSignalExternalWorkflowExecutionFailed,
 		cadence.EventExternalWorkflowExecutionCancelRequested, cadence.EventRequestCancelExternalWorkflowExecutionFailed:
 		return true
 	default:
@@ -117,15 +123,26 @@ func isOtherRunOutcome(t cadence.EventType) bool {
 	}
 }
 
-// endOtherRun settles the promise that the event at i of the history ends:
-// the delivery of a signal or a cancel request, or its failure.
+// endOtherRun settles the promises that the event at i of the history ends:
+// the start of a child (and its result too when it could not start), the
+// result of a child, or the delivery of a signal or a cancel request.
 func (a *activation) endOtherRun(i int, ev cadence.HistoryEvent) error {
 	id, ok := a.log.initiatedBy[ev.InitiatedEventID]
 	if !ok {
 		return nil
 	}
 	a.clock = a.log.clocks[i]
-	return a.end(id, ev)
+	switch ev.Type {
+	case cadence.EventChildWorkflowExecutionStarted:
+		return a.end(startedKey(id), ev)
+	case cadence.EventStartChildWorkflowExecutionFailed:
+		if err := a.end(startedKey(id), ev); err != nil {
+			return err
+		}
+		return a.end(id, ev)
+	default:
+		return a.end(id, ev)
+	}
 }
 
 // otherRunOutcome is how an event about another run settles the promise it
@@ -137,11 +154,21 @@ func (a *activation) otherRunOutcome(ev cadence.HistoryEvent) (value goja.Value,
 		return nil, false, false
 	}
 	switch ev.Type {
+	case cadence.EventChildWorkflowExecutionStarted:
+		started := a.rt.NewObject()
+		_ = started.Set("workflowId", ev.WorkflowID)
+		_ = started.Set("runId", ev.RunID)
+		return started, false, true
+	case cadence.EventChildWorkflowExecutionCompleted:
+		return a.decode(ev.Payload), false, true
+	case cadence.EventExternalWorkflowExecutionSignaled, cadence.EventExternalWorkflowExecutionCancelRequested:
+		return goja.Undefined(), false, true
 	case cadence.EventSignalExternalWorkflowExecutionFailed, cadence.EventRequestCancelExternalWorkflowExecutionFailed:
 		return a.externalError(id, ev), true, true
 	default:
-		// Cadence delivered the signal or the cancel request.
-		return goja.Undefined(), false, true
+		// The child did not complete: it could not start, failed, was
+		// canceled, timed out or was terminated.
+		return a.childError(id, ev), true, true
 	}
 }
 

@@ -21,8 +21,16 @@ const (
 	EventTimerFired                EventType = "TimerFired"
 	EventMarkerRecorded            EventType = "MarkerRecorded"
 
-	// The events of the signals and cancel requests a workflow sends to
-	// other runs.
+	// The events of child workflows, and of the signals and cancel
+	// requests a workflow sends to other runs.
+	EventStartChildWorkflowExecutionInitiated            EventType = "StartChildWorkflowExecutionInitiated"
+	EventStartChildWorkflowExecutionFailed               EventType = "StartChildWorkflowExecutionFailed"
+	EventChildWorkflowExecutionStarted                   EventType = "ChildWorkflowExecutionStarted"
+	EventChildWorkflowExecutionCompleted                 EventType = "ChildWorkflowExecutionCompleted"
+	EventChildWorkflowExecutionFailed                    EventType = "ChildWorkflowExecutionFailed"
+	EventChildWorkflowExecutionCanceled                  EventType = "ChildWorkflowExecutionCanceled"
+	EventChildWorkflowExecutionTimedOut                  EventType = "ChildWorkflowExecutionTimedOut"
+	EventChildWorkflowExecutionTerminated                EventType = "ChildWorkflowExecutionTerminated"
 	EventSignalExternalWorkflowExecutionInitiated        EventType = "SignalExternalWorkflowExecutionInitiated"
 	EventSignalExternalWorkflowExecutionFailed           EventType = "SignalExternalWorkflowExecutionFailed"
 	EventExternalWorkflowExecutionSignaled               EventType = "ExternalWorkflowExecutionSignaled"
@@ -55,31 +63,43 @@ type HistoryEvent struct {
 	// Reason is why an activity failed (ActivityTaskFailed), or which of
 	// its timeouts passed (ActivityTaskTimedOut: START_TO_CLOSE,
 	// SCHEDULE_TO_START, SCHEDULE_TO_CLOSE or HEARTBEAT). For the events of
-	// other runs it is the cause Cadence gives when it could not reach
+	// other runs it is why a child failed (ChildWorkflowExecutionFailed),
+	// which of its timeouts passed (ChildWorkflowExecutionTimedOut), and
+	// the cause Cadence gives when it could not start a child
+	// (StartChildWorkflowExecutionFailed: WORKFLOW_ALREADY_RUNNING) or reach
 	// another run (SignalExternalWorkflowExecutionFailed and
 	// RequestCancelExternalWorkflowExecutionFailed:
 	// UNKNOWN_EXTERNAL_WORKFLOW_EXECUTION or WORKFLOW_ALREADY_COMPLETED).
 	Reason string
 	// Payload is the input of WorkflowExecutionStarted, ActivityTaskScheduled
-	// and WorkflowExecutionSignaled, the result of ActivityTaskCompleted, and
-	// the details of ActivityTaskFailed, ActivityTaskTimedOut,
-	// ActivityTaskCanceled and MarkerRecorded.
+	// and WorkflowExecutionSignaled, the result of ActivityTaskCompleted and
+	// ChildWorkflowExecutionCompleted, and the details of ActivityTaskFailed,
+	// ActivityTaskTimedOut, ActivityTaskCanceled, MarkerRecorded,
+	// ChildWorkflowExecutionFailed and ChildWorkflowExecutionCanceled.
 	Payload []byte
 
-	// Domain, WorkflowID and RunID name the other run of the events of
-	// signals and cancel requests to other runs. RunID is empty when a
-	// signal or a cancel request named no run.
-	Domain     string
-	WorkflowID string
-	RunID      string
+	// Tasklist, ExecutionStartToCloseTimeout and TaskStartToCloseTimeout are
+	// what the run started with: WorkflowExecutionStarted.
+	Tasklist                     string
+	ExecutionStartToCloseTimeout time.Duration
+	TaskStartToCloseTimeout      time.Duration
+	// Domain, WorkflowID, RunID and WorkflowType name the other run of the
+	// events of child workflows and of signals and cancel requests to other
+	// runs. RunID is empty until a child started, and when a signal or a
+	// cancel request named no run; WorkflowType is the child's.
+	Domain       string
+	WorkflowID   string
+	RunID        string
+	WorkflowType string
 	// Control is what the decision of the workflow carried, for it to know
-	// the event as the outcome of its call. The Initiated events of signals
-	// and cancel requests carry it, and so do
-	// ExternalWorkflowExecutionSignaled, SignalExternalWorkflowExecutionFailed
-	// and RequestCancelExternalWorkflowExecutionFailed.
+	// the event as the outcome of its call. The Initiated events of child
+	// workflows, signals and cancel requests carry it, and so do
+	// StartChildWorkflowExecutionFailed, ExternalWorkflowExecutionSignaled,
+	// SignalExternalWorkflowExecutionFailed and
+	// RequestCancelExternalWorkflowExecutionFailed.
 	Control string
-	// InitiatedEventID is the Initiated event that an outcome of a signal or
-	// a cancel request belongs to: every event of those but the Initiated
-	// ones.
+	// InitiatedEventID is the Initiated event that an outcome of a child
+	// workflow, a signal or a cancel request belongs to: every event of
+	// those but the Initiated ones.
 	InitiatedEventID int64
 }

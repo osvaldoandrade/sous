@@ -86,19 +86,70 @@ Returns a promise of the input, decoded from JSON, of the next signal of that na
 
 Throws an error that, when the workflow function ends with it, closes the run as failed, with `reason` and `details` (as JSON). A `catch` that swallows it also swallows the failure.
 
+### `executeChild(workflowType, input, options)`
+
+Starts a child workflow, a run of `workflowType` whose end Cadence reports to this one, and returns a promise of its result: the JSON value it completed with. `input` is sent as JSON. The child may be any Cadence workflow; a Sous workflow is run by the workflow binding of its task list. The children of a run are named `child-0`, `child-1`, ... in the order the function starts them. A replay finds each child in the history by that name and does not start it again; a history that has another workflow type under the name fails the decision task (`workflow: nondeterministic child workflow at child-<n>: ...`).
+
+`options` may hold:
+
+| Option | Meaning |
+|---|---|
+| `workflowId` | The workflow ID of the child. Default: the run ID of the parent and the name of the child, `<runId>-child-<n>`, the same in every replay. |
+| `domain` | The domain of the child. Default: the run's. See [Domains](#domains). |
+| `taskList` | The task list of the child. Default: the run's. |
+| `executionStartToCloseTimeoutSeconds` | How long the child's run may take. Default: the run's. |
+| `taskStartToCloseTimeoutSeconds` | How long each decision task of the child may take. Default: the run's. |
+| `parentClosePolicy` | What becomes of the child when the parent closes first: `"terminate"` (the default), `"requestCancel"` or `"abandon"`. |
+| `workflowIdReusePolicy` | Whether the child may start under the workflow ID of a closed run: `"allowDuplicateFailedOnly"`, `"allowDuplicate"`, `"rejectDuplicate"` or `"terminateIfRunning"`. Default: Cadence's, `allowDuplicateFailedOnly`. |
+| `retryPolicy` | How Cadence retries the child when it fails, written as for an activity. Without it, Cadence does not retry the child. |
+| `cronSchedule` | A cron schedule on which Cadence starts the child again. |
+
+The task list and the timeouts of the run are those it started with, as its `WorkflowExecutionStarted` event has them.
+
+The promise has three more members:
+
+- `started` is a promise of `{ workflowId, runId }`, which resolves when the child started.
+- `signal(name, input)` sends the signal `name`, with `input` as JSON, to the child once it started, and returns a promise that resolves once Cadence delivered it. Cadence delivers it to a child of this workflow only.
+- `cancel()` asks Cadence to cancel the child once it started, and returns a promise that resolves once Cadence recorded the request in the child. The child decides how it ends; when it ends canceled, the promise of its result rejects with the `kind` `"canceled"`.
+
+When the child does not complete, the promise of its result rejects with an `Error` whose message names the child, and which has these properties:
+
+| Property | Value |
+|---|---|
+| `workflowId`, `runId` | The child. `runId` is empty when the child did not start. |
+| `workflowType` | The type started. |
+| `kind` | `"startFailed"`, `"failed"`, `"canceled"`, `"timedOut"` or `"terminated"`. |
+| `reason` | For `startFailed`, Cadence's cause: `"WORKFLOW_ALREADY_RUNNING"` when a run with the child's workflow ID is open. For `failed`, the reason the child failed with: for a Sous child, the reason it gave `cs.workflow.fail`. For `timedOut`, the timeout, `"START_TO_CLOSE"`. For `canceled` and `terminated`, the kind. |
+| `details` | The details, decoded from JSON: what a child that failed gave with its reason, or what a child that ended canceled gave with its cancellation. |
+
+A child that could not start rejects `started`, `signal` and `cancel` with the same `Error`.
+
+```js
+export default async function order(input, ctx) {
+  const payment = cs.workflow.executeChild("PaymentWorkflow", { orderId: input.orderId, amount: input.amount })
+  const { workflowId } = await payment.started
+  await payment.signal("authorize", { by: ctx.workflow_id })
+  try {
+    return { paid: await payment, by: workflowId }
+  } catch (e) {
+    cs.workflow.fail("payment_" + e.kind, { reason: e.reason, details: e.details })
+  }
+}
+```
+
 ### `signalExternal(workflowId, runId, signalName, input, options)`
 
-Sends the signal `signalName`, with `input` as JSON, to another run, and returns a promise that resolves once Cadence delivered it. An empty `runId` names the current run of `workflowId`. `options.domain` names the domain of that run; the default is the run's (see [Domains](#domains)). The signals a run sends are named `signal-0`, `signal-1`, ... in the order the function sends them; a history that has another signal name under the name fails the decision task.
+Sends the signal `signalName`, with `input` as JSON, to another run, and returns a promise that resolves once Cadence delivered it. An empty `runId` names the current run of `workflowId`. `options.domain` names the domain of that run; the default is the run's (see [Domains](#domains)). The signals a run sends are named `signal-0`, `signal-1`, ... in the order the function sends them, the signals of its children included; a history that has another signal name under the name fails the decision task.
 
 When Cadence cannot deliver the signal, the promise rejects with an `Error` that names the run, with the properties `workflowId`, `runId`, `signalName`, `kind` (`"failed"`) and `reason`: Cadence's cause, `"UNKNOWN_EXTERNAL_WORKFLOW_EXECUTION"` for a run that is not there or `"WORKFLOW_ALREADY_COMPLETED"` for one that closed.
 
 ### `cancelExternal(workflowId, runId, options)`
 
-Asks Cadence to cancel another run, and returns a promise that resolves once Cadence recorded the request in that run, which then decides how it ends. An empty `runId` names the current run of `workflowId`, and `options.domain` names its domain, as for `signalExternal`. The cancel requests of a run are named `cancel-0`, `cancel-1`, ...; a history that has another workflow ID under the name fails the decision task. When Cadence cannot deliver the request, the promise rejects with an `Error` that names the run, with the properties `workflowId`, `runId`, `kind` (`"failed"`) and `reason`, Cadence's cause.
+Asks Cadence to cancel another run, and returns a promise that resolves once Cadence recorded the request in that run, which then decides how it ends. An empty `runId` names the current run of `workflowId`, and `options.domain` names its domain, as for `signalExternal`. The cancel requests of a run are named `cancel-0`, `cancel-1`, ..., those of its children included; a history that has another workflow ID under the name fails the decision task. When Cadence cannot deliver the request, the promise rejects with an `Error` that names the run, with the properties `workflowId`, `runId`, `kind` (`"failed"`) and `reason`, Cadence's cause.
 
 ### Domains
 
-Cadence knows no tenants: whoever names a domain may start workflows in it and signal or cancel its runs. So a workflow names no domain other than its run's in `signalExternal` and `cancelExternal`: a call that names another domain throws a `TypeError`. The run's own domain, named or left out, is always allowed.
+Cadence knows no tenants: whoever names a domain may start workflows in it and signal or cancel its runs. So a workflow names no domain other than its run's in `executeChild`, `signalExternal` and `cancelExternal`: a call that names another domain throws a `TypeError`. The run's own domain, named or left out, is always allowed.
 
 ### Returning
 
@@ -170,6 +221,8 @@ When one rejects, `Promise.all` rejects with it. The other activities are not ca
 **Polling.** A loop of an activity and a `sleep` checks an outside system until it is done; every round adds to the history, so bound the number of rounds.
 
 **Saga.** Each step that succeeds registers its compensation; when a later step fails, the workflow runs the compensations in reverse order and fails the run.
+
+**Child workflows.** A part with a life of its own, its own history and its own failures, runs as a child: `await cs.workflow.executeChild("Shipping", order)` waits for it as for an activity, and children started together run at once, as with `Promise.all`. The parent close policy `terminate` keeps a child from outliving its parent.
 
 ## The workflow contract
 
