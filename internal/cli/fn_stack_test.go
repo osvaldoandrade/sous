@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
+	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
 )
 
 // A cs built without the services of a stack says so, and --tenant alone
@@ -486,4 +488,67 @@ func TestFnTestHelpTellsOfTheStack(t *testing.T) {
 			t.Errorf("the help lacks %q:\n%s", want, help)
 		}
 	}
+}
+
+// A function of every runtime reaches the services of the stack as its
+// tenant: the runtimes of the program are built from the wiring of the run.
+func TestFnTestOnAStackRunsEveryRuntime(t *testing.T) {
+	const capabilities = `"limits":{"timeoutMs":5000,"memoryMb":64,"maxConcurrency":1},
+"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","incr"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":[],"timeoutMs":1000}}}`
+	t.Run("cs-wasm", func(t *testing.T) {
+		// A module that adds one to the key with cs_kv_incr, traps unless
+		// the host says it did, and answers nothing.
+		const key = "k:count"
+		module := wasmmod.Module{
+			Imports: []wasmmod.Import{{
+				Name:    "cs_kv_incr",
+				Params:  []wasmmod.ValueType{wasmmod.I32, wasmmod.I32, wasmmod.I64, wasmmod.I32, wasmmod.I32},
+				Results: []wasmmod.ValueType{wasmmod.I32},
+			}},
+			Data: []byte(key),
+			Handle: slices.Concat(
+				wasmmod.I32Const(0), wasmmod.I32Const(int32(len(key))), wasmmod.I64Const(1), wasmmod.I32Const(0), wasmmod.I32Const(1024),
+				wasmmod.Call(0), []byte{0x04, 0x40, 0x00, 0x0b}, wasmmod.ReturnEmpty, // if; unreachable; end
+			),
+		}.Build()
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "manifest.json"), `{"schema":"cs.function.script.v1","runtime":"cs-wasm","entry":"module.wasm","handler":"default",`+capabilities)
+		writeFile(t, filepath.Join(dir, "module.wasm"), string(module))
+		s := newFakeStack(t)
+		h := onStack(t, s)
+		for run := 1; run <= 2; run++ {
+			if r := h.run("fn", "test", dir, "--stack", "sous.yaml", "--tenant", "acme"); r.code != 0 {
+				t.Fatalf("run %d: exit %d:\n%s%s", run, r.code, r.stdout, r.stderr)
+			}
+		}
+		if got := s.key("acme", key); got != "2" {
+			t.Fatalf("after two runs the count of the tenant is %q", got)
+		}
+	})
+	t.Run("cs-python", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 is not installed")
+		}
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "manifest.json"), `{"schema":"cs.function.script.v1","runtime":"cs-python","entry":"function.py","handler":"default",`+capabilities)
+		writeFile(t, filepath.Join(dir, "function.py"), `import cs
+def handler(event, ctx):
+    count = cs.kv.incr("k:count")
+    cs.kv.set("k:by", ctx["tenant"])
+    cs.codeq.publish("jobs.py", {"count": count})
+    return {"statusCode": 200, "body": "%s %s %d" % (ctx["tenant"], ctx["namespace"], count)}
+`)
+		s := newFakeStack(t)
+		r := onStack(t, s).run("fn", "test", dir, "--stack", "sous.yaml", "--tenant", "acme", "-n", "payments", "-o", "json")
+		var res api.InvokeResult
+		if err := json.Unmarshal([]byte(r.stdout), &res); err != nil || r.code != 0 || res.Result == nil || res.Result.Body != "acme payments 1" {
+			t.Fatalf("exit %d, %v:\n%s%s", r.code, err, r.stdout, r.stderr)
+		}
+		if got := s.key("acme", "k:by"); got != `"acme"` {
+			t.Errorf("the key of the tenant holds %q", got)
+		}
+		if _, _, published, late := s.state(); !slices.Equal(published, []string{`acme jobs.py {"count":1}`}) || late != 0 {
+			t.Errorf("the queue received %q, and %d calls came after the services were closed", published, late)
+		}
+	})
 }
