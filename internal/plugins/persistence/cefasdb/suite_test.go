@@ -17,12 +17,14 @@ import (
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/google/uuid"
+	"google.golang.org/grpc"
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb/cefaspb"
 )
 
 // runSuite states what Sous expects of its storage. open returns a new store
@@ -56,6 +58,8 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"a subscription is created once":              testCreateSubscription,
 		"a subscription is replaced as it was read":   testReplaceSubscription,
 		"a replace disables and enables":              testReplaceDisabledSubscription,
+		"a refused write gives up its own claim":      testGiveUpClaims,
+		"a refused write leaves a later claim":        testRefusedWriteAndALaterClaim,
 		"schedules":                                   testSchedules,
 		"a schedule is created once":                  testCreateSchedule,
 		"a schedule is replaced as it was read":       testReplaceSchedule,
@@ -101,6 +105,42 @@ func later(s *Store, d time.Duration) *Store {
 	}
 	db.tablesExist.Store(s.db.tablesExist.Load())
 	return &Store{db: db, limits: s.limits, logger: s.logger}
+}
+
+// crossing is what another request does between two writes of a request:
+// do runs once, before the request's first put of the row under key. With
+// frees, that is its first put that frees the row; without, its first that
+// stores it.
+type crossing struct {
+	key   rowKey
+	frees bool
+	do    func()
+	done  bool
+}
+
+// crossedRPC makes the calls of a store to CefasDB, and before a put runs
+// the crossings it is the moment of.
+type crossedRPC struct {
+	cefaspb.CefasClient
+	crossings []*crossing
+}
+
+func (c *crossedRPC) PutItem(ctx context.Context, in *cefaspb.PutItemRequest, opts ...grpc.CallOption) (*cefaspb.PutItemResponse, error) {
+	_, frees := in.GetItem()[attrExpires]
+	for _, x := range c.crossings {
+		if !x.done && x.frees == frees && in.GetItem()[attrSort].GetS() == x.key.sort {
+			x.done = true
+			x.do()
+		}
+	}
+	return c.CefasClient.PutItem(ctx, in, opts...)
+}
+
+// crossed returns the store as a request whose puts the crossings cross.
+func crossed(s *Store, crossings ...*crossing) *Store {
+	c := later(s, 0)
+	c.db.rpc = &crossedRPC{CefasClient: s.db.rpc, crossings: crossings}
+	return c
 }
 
 // must returns the value of a call that has to succeed. A panic fails the test

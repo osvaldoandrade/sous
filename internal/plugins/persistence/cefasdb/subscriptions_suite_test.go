@@ -52,6 +52,19 @@ func taken(err error) (bool, error) {
 	return false, err
 }
 
+// topicFree reports whether another subscription of the tenant gets the
+// topic from s, and leaves the topic as it found it.
+func topicFree(t *testing.T, s *Store, tenant, topic string) bool {
+	t.Helper()
+	ctx := context.Background()
+	probe := domain.Subscription{Tenant: tenant, Namespace: "default", Name: "probe-" + topic, Topic: topic, Enabled: true}
+	refused := must(taken(s.CreateSubscriptionBinding(ctx, probe)))
+	if !refused {
+		check(t, s.DeleteSubscriptionBinding(ctx, tenant, "default", probe.Name))
+	}
+	return !refused
+}
+
 // A subscription is created where its name is free, and once: of creates of
 // one name at once, one stores its subscription and keeps its topic. The
 // others are told that the name is taken and leave nothing behind: the topic
@@ -115,12 +128,7 @@ func testReplaceSubscription(t *testing.T, a, b *Store) {
 	}
 	free := func(topic string) bool {
 		t.Helper()
-		probe := binding("probe-"+topic, topic)
-		refused := must(taken(b.CreateSubscriptionBinding(ctx, probe)))
-		if !refused {
-			check(t, b.DeleteSubscriptionBinding(ctx, tenant, "default", probe.Name))
-		}
-		return !refused
+		return topicFree(t, b, tenant, topic)
 	}
 	wantNotFound(t, a.ReplaceSubscriptionBinding(ctx, binding("absent", "orders"), binding("absent", "invoices")))
 	if !free("invoices") {
@@ -223,6 +231,110 @@ func testReplaceSubscription(t *testing.T, a, b *Store) {
 	}
 	if !free("raced") {
 		t.Fatal("the topic the replaced subscription left is not free")
+	}
+}
+
+// A change that moves a subscription to another topic is refused, because
+// another request wrote the subscription first. Before it gives up the topic
+// it claimed, a third request moves the subscription to that topic. The claim
+// is then what the stored subscription holds its topic by, and the refused
+// change leaves it.
+func testRefusedWriteAndALaterClaim(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	was := domain.Subscription{Tenant: tenant, Namespace: "default", Name: "orders", Topic: "old", Enabled: true}
+	check(t, a.CreateSubscriptionBinding(ctx, was))
+	edited := was
+	edited.MaxConcurrency = 4
+	moved, there := was, edited
+	moved.Topic, there.Topic = "new", "new"
+
+	refused := crossed(a,
+		&crossing{key: subscriptions.row(tenant, "default", "orders"), do: func() {
+			check(t, b.ReplaceSubscriptionBinding(ctx, was, edited))
+		}},
+		&crossing{key: subscriptionTopics.row(tenant, "new"), frees: true, do: func() {
+			check(t, b.ReplaceSubscriptionBinding(ctx, edited, there))
+		}},
+	)
+	if err := refused.ReplaceSubscriptionBinding(ctx, was, moved); !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("the change of a subscription that was written meanwhile: err = %v, want persistence.ErrNotFound", err)
+	}
+	if stored := must(a.GetSubscriptionBinding(ctx, tenant, "default", "orders")); stored != there {
+		t.Fatalf("stored %+v, want what the third request wrote, %+v", stored, there)
+	}
+	if topicFree(t, b, tenant, "new") || topicFree(t, later(b, 2*topicClaimGrace), tenant, "new") {
+		t.Fatal("the topic of the stored subscription is free for another: the refused change gave up a claim that was not its own")
+	}
+	if !topicFree(t, b, tenant, "old") {
+		t.Fatal("the topic the subscription left is not free")
+	}
+}
+
+// A write whose record the storage refuses gives up the claim it made, and
+// no other. It leaves a claim the subscription had before, which what is
+// stored relies on, and a claim that another write of the subscription wrote
+// after it, which that write relies on for the record it is still to store.
+func testGiveUpClaims(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	binding := func(name, topic string) domain.Subscription {
+		return domain.Subscription{Tenant: tenant, Namespace: "default", Name: name, Topic: topic, Enabled: true}
+	}
+	own := must(a.claimTopic(ctx, binding("orders", "new")))
+	if !own.made {
+		t.Fatal("the claim of a free topic does not count as made")
+	}
+	if topicFree(t, b, tenant, "new") {
+		t.Fatal("a claimed topic is free for another subscription")
+	}
+	check(t, a.giveUp(ctx, own))
+	if !topicFree(t, b, tenant, "new") {
+		t.Fatal("the claim a write made was not given up")
+	}
+
+	// Two writes of one subscription claim one topic, and the storage
+	// refuses the record of the first, which then gives up.
+	first := must(a.claimTopic(ctx, binding("orders", "moved")))
+	second := must(b.claimTopic(ctx, binding("orders", "moved")))
+	if !first.made || second.made {
+		t.Fatalf("the first claim was made = %v, the second, which found it, = %v", first.made, second.made)
+	}
+	check(t, a.giveUp(ctx, first))
+	if topicFree(t, b, tenant, "moved") {
+		t.Fatal("a write gave up the claim that a later write of the subscription relies on")
+	}
+	// The second is refused too: it did not make the claim, and the claim
+	// stops holding by itself.
+	check(t, b.giveUp(ctx, second))
+	if topicFree(t, b, tenant, "moved") {
+		t.Fatal("a write gave up a claim it only renewed")
+	}
+	if !topicFree(t, later(b, 2*topicClaimGrace), tenant, "moved") {
+		t.Fatal("a claim without its subscription holds beyond its grace")
+	}
+
+	// The claim of the subscription as it is stored.
+	check(t, a.CreateSubscriptionBinding(ctx, binding("standing", "kept")))
+	renewed := must(b.claimTopic(ctx, binding("standing", "kept")))
+	if renewed.made {
+		t.Fatal("renewing the claim a subscription has counts as making it")
+	}
+	check(t, b.giveUp(ctx, renewed))
+	if topicFree(t, a, tenant, "kept") || topicFree(t, later(a, 2*topicClaimGrace), tenant, "kept") {
+		t.Fatal("a refused write gave up the claim of the subscription that is stored")
+	}
+
+	// A claim that no longer holds is taken over, which makes it this
+	// write's to give up.
+	check(t, a.CreateSubscriptionBinding(ctx, binding("crashed", "left")))
+	check(t, a.db.remove(ctx, subscriptions.row(tenant, "default", "crashed")))
+	after := later(b, 2*topicClaimGrace)
+	heir := must(after.claimTopic(ctx, binding("heir", "left")))
+	if !heir.made {
+		t.Fatal("taking over a claim that no longer holds does not count as making it")
+	}
+	check(t, after.giveUp(ctx, heir))
+	if !topicFree(t, later(b, 3*topicClaimGrace), tenant, "left") {
+		t.Fatal("the claim a write took over was not given up")
 	}
 }
 
