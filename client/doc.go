@@ -28,9 +28,10 @@
 // A TokenSource gives the bearer token of a call. StaticToken is a fixed
 // token. An APIKeySource exchanges a Tikti API key of the tenant for access
 // tokens, at the token URL of the installation, which GET /v1/auth/provider
-// names, and renews them before they expire. A call answered with 401 asks a
-// TokenRefresher, such as an APIKeySource, for a new token once, and is then
-// sent once more.
+// names, and renews them before they expire. Its AccessToken gives the token
+// with when it expires, for a caller that stores the token or shows how long
+// it lasts. A call answered with 401 asks a TokenRefresher, such as an
+// APIKeySource, for a new token once, and is then sent once more.
 //
 // # Errors
 //
