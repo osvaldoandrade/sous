@@ -80,14 +80,21 @@ func (s *Service) ReconcileOnce(ctx context.Context) error {
 	return failed
 }
 
+// alignTimeout bounds the calls of alignOne, which do not end with the
+// request that makes them.
+const alignTimeout = 10 * time.Second
+
 // alignOne brings the rule of one schedule in line with its record, as
 // ReconcileOnce does for all of them: the queue gets the rule of the record
 // as it is stored now, or loses the rule when there is no record. A create
-// or an update calls it after the queue took its rule and its record was not
-// stored, so that the queue is not left ahead of the records until the next
-// reconciliation. It is best effort: what it cannot do, the reconciliation
-// does.
+// or an update calls it after the queue took its rule and the storage
+// refused its record, so that the queue is not left ahead of the records
+// until the next reconciliation. It does not end with the request: the rule
+// of a request whose caller went away is on the queue all the same. It is
+// best effort: what it cannot do, the reconciliation does.
 func (s *Service) alignOne(ctx context.Context, tenant, namespace, name string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), alignTimeout)
+	defer cancel()
 	rec, err := s.store.GetSchedule(ctx, tenant, namespace, name)
 	switch {
 	case errors.Is(err, domain.ErrNotFound):

@@ -149,7 +149,7 @@ The handlers tell codeQ at once when a schedule is created, updated or deleted. 
 - A schedule on record without a rule on codeQ gets one. A rule whose expression, timezone or paused state differs from the record is corrected.
 - A rule that carries a Sous name and has no record is removed.
 
-This repairs what a failed call left behind: a rule that a delete could not remove, and the rule of a create or an update whose record could not be stored, which those handlers try to undo themselves first. It is also what moves the schedules of an installation that ran the old scheduler: after the upgrade their rules appear on codeQ within a minute of the control plane starting. See [Migrations](Operators-Migrations), section "One server binary, direct invocation and schedules on codeQ".
+This repairs what a failed call left behind: a rule that a delete could not remove, and the rule of a create or an update whose record was not stored. When the storage refuses the record, because the name was taken or the schedule was deleted or changed meanwhile, the handler puts codeQ back in line itself. When the storage fails, the handler leaves the rule, since the record may have been stored all the same, and the reconciliation settles it. It is also what moves the schedules of an installation that ran the old scheduler: after the upgrade their rules appear on codeQ within a minute of the control plane starting. See [Migrations](Operators-Migrations), section "One server binary, direct invocation and schedules on codeQ".
 
 When codeQ cannot be brought in line, the control plane logs one warning (`cannot bring the schedules of the queue in line with the records, retrying`) and tries again at the next round. It logs once more when the rules are in line again.
 

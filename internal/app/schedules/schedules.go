@@ -82,8 +82,13 @@ func New(store Store, queue Queue, trail audit.Trail, logger Logger, now func() 
 // next: it is the judge of the rule, and what it refuses is not stored. The
 // record is stored last, and only while the name is still free: of creates
 // of one name at once, one stores, and the others are refused like any taken
-// name. A create that asked the queue and did not store its record puts the
-// queue back in line with what is stored (alignOne).
+// name, and give the queue the rule of the schedule that was stored back
+// (alignOne).
+//
+// A create whose record the storage failed to answer for leaves its rule on
+// the queue: the record may have been stored all the same. When it was not,
+// the rule has no record: it removes itself at its first tick, and the
+// reconciliation removes it.
 func (s *Service) Create(ctx context.Context, tenant, namespace string, req Request) (domain.Schedule, error) {
 	if err := Validate(&req); err != nil {
 		return domain.Schedule{}, err
@@ -99,12 +104,13 @@ func (s *Service) Create(ctx context.Context, tenant, namespace string, req Requ
 	if err := s.queue.PutRule(ctx, rec); err != nil {
 		return domain.Schedule{}, err
 	}
-	if err := s.store.CreateSchedule(ctx, rec); err != nil {
-		// The queue took the rule of a schedule that was not stored.
+	switch err := s.store.CreateSchedule(ctx, rec); {
+	case errors.Is(err, domain.ErrExists):
+		// Another create took the name after this one found it free, and
+		// the queue took the rules of both.
 		s.alignOne(ctx, tenant, namespace, rec.Name)
-		if errors.Is(err, domain.ErrExists) {
-			return domain.Schedule{}, taken(rec.Name)
-		}
+		return domain.Schedule{}, taken(rec.Name)
+	case err != nil:
 		return domain.Schedule{}, err
 	}
 	s.committed(ctx, "schedule.create", rec)
@@ -127,17 +133,21 @@ const updateAttempts = 8
 // that it is still the one that was read. A schedule that was deleted
 // meanwhile stays deleted, and the update is domain.ErrNotFound; one that
 // another request wrote meanwhile is read again, and the update is made on
-// it. An update that asked the queue and did not store its record puts the
-// queue back in line with what is stored (alignOne), so the rule of a
-// schedule that is gone does not stay behind.
+// it. An update whose record the storage refused, after the queue took its
+// rule, puts the queue back in line with what is stored (alignOne), so the
+// rule of a schedule that is gone does not stay behind.
+//
+// An update whose record the storage failed to answer for leaves its rule
+// on the queue: the record may have been stored all the same. When it was
+// not, the reconciliation gives the queue the rule of the record back.
 func (s *Service) Update(ctx context.Context, tenant, namespace, name string, req Request) (domain.Schedule, error) {
 	req.Name = name
 	if err := Validate(&req); err != nil {
 		return domain.Schedule{}, err
 	}
-	rec, asked, err := s.replace(ctx, tenant, namespace, req)
+	rec, refused, err := s.replace(ctx, tenant, namespace, req)
 	if err != nil {
-		if asked {
+		if refused {
 			s.alignOne(ctx, tenant, namespace, req.Name)
 		}
 		return domain.Schedule{}, err
@@ -148,30 +158,32 @@ func (s *Service) Update(ctx context.Context, tenant, namespace, name string, re
 
 // replace reads the schedule that req names, gives the queue the rule req
 // makes of it and stores the record in place of the one it read, again when
-// another request wrote the schedule in between. It reports whether the
-// queue took a rule from it, whatever became of the record.
+// another request wrote the schedule in between. With an error it reports
+// whether the queue took a rule of the update that is known not to be
+// stored: the storage refused every write of its record. A write that
+// failed without an answer is not known.
 func (s *Service) replace(ctx context.Context, tenant, namespace string, req Request) (domain.Schedule, bool, error) {
-	asked := false
+	refused := false
 	for range updateAttempts {
 		current, err := s.store.GetSchedule(ctx, tenant, namespace, req.Name)
 		if err != nil {
-			return domain.Schedule{}, asked, err
+			return domain.Schedule{}, refused, err
 		}
 		rec := record(tenant, namespace, req)
 		rec.Enabled, rec.CreatedAtMS = current.Enabled, current.CreatedAtMS
 		if err := s.queue.PutRule(ctx, rec); err != nil {
-			return domain.Schedule{}, asked, err
+			return domain.Schedule{}, refused, err
 		}
-		asked = true
 		switch err := s.store.ReplaceSchedule(ctx, current, rec); {
 		case err == nil:
-			return rec, asked, nil
+			return rec, false, nil
 		case !errors.Is(err, domain.ErrNotFound):
-			return domain.Schedule{}, asked, err
+			return domain.Schedule{}, false, err
 		}
 		// Deleted or written since it was read: the next read tells which.
+		refused = true
 	}
-	return domain.Schedule{}, asked, cserrors.New(cserrors.CSStorageCASFailed, "the schedule kept changing while it was updated")
+	return domain.Schedule{}, refused, cserrors.New(cserrors.CSStorageCASFailed, "the schedule kept changing while it was updated")
 }
 
 // record is the schedule that a valid request describes, without its state:

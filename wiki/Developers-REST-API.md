@@ -1315,9 +1315,10 @@ still the one it read:
 - A schedule that another `PUT` changed meanwhile is read again, and the
   update is made on it. Of two `PUT`s at once the last one stored wins, on
   record and on codeQ.
-- When the record cannot be stored, the `PUT` fails and puts the rule of the
-  schedule as it is stored back on codeQ. What it cannot put back, the
-  reconciliation does within a minute.
+- When the storage fails while the record is written, the `PUT` fails and
+  leaves the rule it gave codeQ: the record may have been stored all the
+  same. If it was not, the reconciliation puts the rule of the record back
+  within a minute.
 
 The ticks come by the new rule, the first at its next slot after the change:
 the slot the old rule was waiting for is dropped. A `PUT` that leaves the

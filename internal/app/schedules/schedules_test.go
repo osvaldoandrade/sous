@@ -17,40 +17,72 @@ import (
 	"github.com/osvaldoandrade/sous/internal/scheduler"
 )
 
+// store keeps the schedules of one namespace. Like the storage, it answers
+// no call of a caller that went away.
 type store struct {
 	records map[string]domain.Schedule
 	listErr error
 	// writeErr fails the writes of a record.
 	writeErr error
+	// landsLate makes a write that fails happen all the same, after its
+	// failure was answered: at the next read of a schedule, or when the test
+	// calls land.
+	landsLate bool
+	late      func()
 	// afterRead, when set, runs once after the next read of a schedule by
 	// its name: what another request does between the read of an update and
 	// its write.
 	afterRead func()
 }
 
-func (s *store) ReplaceSchedule(_ context.Context, read, next domain.Schedule) error {
-	if s.writeErr != nil {
-		return s.writeErr
+// fail is what a write answers while writeErr is set. With landsLate, the
+// write it failed is still to happen.
+func (s *store) fail(rec domain.Schedule) error {
+	if s.landsLate {
+		s.late = func() { s.records[rec.Name] = rec }
+		s.afterRead = s.land
 	}
-	if stored, ok := s.records[read.Name]; !ok || !reflect.DeepEqual(stored, read) {
+	return s.writeErr
+}
+
+// land makes the write that failed late happen, once.
+func (s *store) land() {
+	if write := s.late; write != nil {
+		s.late = nil
+		write()
+	}
+}
+
+func (s *store) ReplaceSchedule(ctx context.Context, read, next domain.Schedule) error {
+	switch stored, ok := s.records[read.Name]; {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case s.writeErr != nil:
+		return s.fail(next)
+	case !ok || !reflect.DeepEqual(stored, read):
 		return domain.NotFound("schedule")
 	}
 	s.records[next.Name] = next
 	return nil
 }
 
-func (s *store) CreateSchedule(_ context.Context, rec domain.Schedule) error {
-	if s.writeErr != nil {
-		return s.writeErr
-	}
-	if _, taken := s.records[rec.Name]; taken {
+func (s *store) CreateSchedule(ctx context.Context, rec domain.Schedule) error {
+	switch _, taken := s.records[rec.Name]; {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case s.writeErr != nil:
+		return s.fail(rec)
+	case taken:
 		return domain.Exists("schedule already exists")
 	}
 	s.records[rec.Name] = rec
 	return nil
 }
 
-func (s *store) GetSchedule(_ context.Context, _, _, name string) (domain.Schedule, error) {
+func (s *store) GetSchedule(ctx context.Context, _, _, name string) (domain.Schedule, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.Schedule{}, err
+	}
 	rec, ok := s.records[name]
 	if cross := s.afterRead; cross != nil {
 		s.afterRead = nil
@@ -62,7 +94,10 @@ func (s *store) GetSchedule(_ context.Context, _, _, name string) (domain.Schedu
 	return rec, nil
 }
 
-func (s *store) DeleteSchedule(_ context.Context, _, _, name string) error {
+func (s *store) DeleteSchedule(ctx context.Context, _, _, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, ok := s.records[name]; !ok {
 		return domain.NotFound("schedule")
 	}
@@ -70,7 +105,10 @@ func (s *store) DeleteSchedule(_ context.Context, _, _, name string) error {
 	return nil
 }
 
-func (s *store) ListAllSchedules(context.Context) ([]domain.Schedule, error) {
+func (s *store) ListAllSchedules(ctx context.Context) ([]domain.Schedule, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var out []domain.Schedule
 	for _, rec := range s.records {
 		out = append(out, rec)
@@ -78,6 +116,8 @@ func (s *store) ListAllSchedules(context.Context) ([]domain.Schedule, error) {
 	return out, s.listErr
 }
 
+// queue keeps the rules of the schedules. Like the queue, it answers no call
+// of a caller that went away.
 type queue struct {
 	rules  map[string]scheduler.Rule
 	calls  []string
@@ -87,7 +127,10 @@ type queue struct {
 	onPut func()
 }
 
-func (q *queue) PutRule(_ context.Context, rec domain.Schedule) error {
+func (q *queue) PutRule(ctx context.Context, rec domain.Schedule) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if cross := q.onPut; cross != nil {
 		q.onPut = nil
 		cross()
@@ -101,7 +144,10 @@ func (q *queue) PutRule(_ context.Context, rec domain.Schedule) error {
 	return nil
 }
 
-func (q *queue) DeleteRule(_ context.Context, name string) error {
+func (q *queue) DeleteRule(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	q.calls = append(q.calls, "delete "+name)
 	if q.refuse != nil {
 		return q.refuse
@@ -110,7 +156,10 @@ func (q *queue) DeleteRule(_ context.Context, name string) error {
 	return nil
 }
 
-func (q *queue) Rules(context.Context) ([]scheduler.Rule, error) {
+func (q *queue) Rules(ctx context.Context) ([]scheduler.Rule, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if q.refuse != nil {
 		return nil, q.refuse
 	}
@@ -255,46 +304,46 @@ func TestCreateThatLosesTheNameLeavesTheRuleOfTheScheduleThatHasIt(t *testing.T)
 	}
 }
 
-// The queue took the rule and the storage did not take the record: the
-// create fails, and the rule goes at once, since there is no schedule for
-// its ticks.
-func TestCreateThatCannotStoreLeavesNoRule(t *testing.T) {
+// The queue took the rule and the storage failed to answer for the record:
+// the create fails and leaves the rule where it is, since the record may
+// have been stored all the same. When it was not, the rule has no record,
+// and the reconciliation removes it.
+func TestCreateThatCannotStoreLeavesItsRuleToTheReconciliation(t *testing.T) {
 	f := newFixture()
 	f.store.writeErr = cserrors.New(cserrors.CSStorageWriteFailed, "down")
 	if _, err := f.svc.Create(t.Context(), "acme", "default", nightly); !errors.Is(err, f.store.writeErr) {
 		t.Fatalf("Create = %v, want the failure of the storage", err)
 	}
-	if len(f.queue.rules) != 0 || len(f.store.records) != 0 || len(f.trail.changes) != 0 {
-		t.Fatalf("the queue holds %v, the storage %v, the audit %v", f.queue.rules, f.store.records, f.trail.changes)
+	if got, want := f.queue.took(), []string{"put nightly"}; !slices.Equal(got, want) {
+		t.Fatalf("the queue was asked %v, want %v", got, want)
 	}
-	if said := f.log.said(); len(said) != 0 {
-		t.Fatalf("logged %v", said)
+	if len(f.queue.rules) != 1 || len(f.store.records) != 0 || len(f.trail.changes) != 0 || len(f.log.said()) != 0 {
+		t.Fatalf("the queue holds %v, the storage %v, the audit %v, the log %v", f.queue.rules, f.store.records, f.trail.changes, f.log.said())
 	}
-}
-
-// When the queue cannot be told either, the create says so once in the log,
-// and the reconciliation removes the rule.
-func TestTheReconciliationRemovesTheRuleOfACreateThatWasNotStored(t *testing.T) {
-	f := newFixture()
-	f.store.writeErr = cserrors.New(cserrors.CSStorageWriteFailed, "down")
-	rule := scheduler.RuleOf(domain.Schedule{Tenant: "acme", Namespace: "default", Name: "nightly", Kind: KindCron, Cron: "0 3 * * *", TZ: "UTC", Enabled: true})
-	refusing := &refusesAfterTheFirstPut{queue: f.queue, err: cserrors.New(cserrors.CSCodeQUnavailable, "down")}
-	svc := New(f.store, refusing, f.trail, f.log, nil)
-	if _, err := svc.Create(t.Context(), "acme", "default", nightly); !errors.Is(err, f.store.writeErr) {
-		t.Fatalf("Create = %v, want the failure of the storage", err)
-	}
-	if r := f.queue.rules[rule.Name]; r != rule {
-		t.Fatalf("the rule on the queue = %+v, want the one the create left, %+v", r, rule)
-	}
-	if said := f.log.said(); len(said) != 1 || !strings.HasPrefix(said[0], "warn the queue does not follow the record of a schedule yet") {
-		t.Fatalf("logged %v", said)
-	}
-	refusing.err = nil
-	if err := svc.ReconcileOnce(t.Context()); err != nil {
+	if err := f.svc.ReconcileOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.queue.rules) != 0 {
 		t.Fatalf("after the reconciliation the queue holds %v", f.queue.rules)
+	}
+}
+
+// A write that failed for its caller may still happen. The create then left
+// a schedule with its rule: it must not have taken the rule away meanwhile.
+func TestCreateWhoseRecordIsStoredAfterAllKeepsItsRule(t *testing.T) {
+	f := newFixture()
+	f.store.writeErr, f.store.landsLate = cserrors.New(cserrors.CSStorageUnavailable, "no answer in time"), true
+	if _, err := f.svc.Create(t.Context(), "acme", "default", nightly); !errors.Is(err, f.store.writeErr) {
+		t.Fatalf("Create = %v, want the failure of the storage", err)
+	}
+	f.store.land()
+	rec, stored := f.store.records["nightly"]
+	if !stored || f.rule() != scheduler.RuleOf(rec) {
+		t.Fatalf("stored %+v (%v); the queue has %+v, want the rule of the record", rec, stored, f.queue.rules)
+	}
+	f.queue.took()
+	if err := f.svc.ReconcileOnce(t.Context()); err != nil || len(f.queue.took()) != 0 {
+		t.Fatalf("the reconciliation found the queue out of line (%v)", err)
 	}
 }
 
@@ -429,47 +478,49 @@ func TestUpdateRefusesWhatCreateRefuses(t *testing.T) {
 	}
 }
 
-// The queue took the new rule and the storage did not take the record: the
-// update fails, and the queue gets the rule of the record back at once.
-func TestUpdateThatCannotStoreLeavesTheRuleOfTheRecord(t *testing.T) {
+// The queue took the new rule and the storage failed to answer for the
+// record: the update fails and leaves the rule where it is, since the record
+// may have been stored all the same. When it was not, the reconciliation
+// gives the queue the rule of the record back.
+func TestUpdateThatCannotStoreLeavesItsRuleToTheReconciliation(t *testing.T) {
 	f := newFixture()
 	before := f.stored(true)
 	f.store.writeErr = cserrors.New(cserrors.CSStorageWriteFailed, "down")
 	if _, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, f.store.writeErr) {
 		t.Fatalf("Update = %v, want the failure of the storage", err)
 	}
-	if got, want := f.queue.took(), []string{"put nightly", "put nightly"}; !slices.Equal(got, want) {
+	if got, want := f.queue.took(), []string{"put nightly"}; !slices.Equal(got, want) {
 		t.Fatalf("the queue was asked %v, want %v", got, want)
 	}
-	if !reflect.DeepEqual(f.store.records["nightly"], before) || f.rule() != scheduler.RuleOf(before) || len(f.trail.changes) != 0 {
-		t.Fatalf("stored %+v, the queue has %+v, audited %+v", f.store.records["nightly"], f.rule(), f.trail.changes)
+	if r := f.rule(); r.Rule != "@every 30s" || !reflect.DeepEqual(f.store.records["nightly"], before) || len(f.trail.changes) != 0 || len(f.log.said()) != 0 {
+		t.Fatalf("the queue has %+v, the storage %+v, the audit %v, the log %v", r, f.store.records["nightly"], f.trail.changes, f.log.said())
 	}
-}
-
-// When the queue cannot be given the rule of the record back, it keeps the
-// rule of the update that was not stored until the reconciliation, which
-// follows the record.
-func TestTheReconciliationUndoesTheRuleOfAnUpdateThatWasNotStored(t *testing.T) {
-	f := newFixture()
-	before := f.stored(true)
-	f.store.writeErr = cserrors.New(cserrors.CSStorageWriteFailed, "down")
-	refusing := &refusesAfterTheFirstPut{queue: f.queue, err: cserrors.New(cserrors.CSCodeQUnavailable, "down")}
-	svc := New(f.store, refusing, f.trail, f.log, nil)
-	if _, err := svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, f.store.writeErr) {
-		t.Fatalf("Update = %v, want the failure of the storage", err)
-	}
-	if r := f.rule(); r.Rule != "@every 30s" {
-		t.Fatalf("the rule on the queue = %+v, want the one the update left", r)
-	}
-	if said := f.log.said(); len(said) != 1 || !strings.HasPrefix(said[0], "warn the queue does not follow the record of a schedule yet") {
-		t.Fatalf("logged %v", said)
-	}
-	refusing.err = nil
-	if err := svc.ReconcileOnce(t.Context()); err != nil {
+	if err := f.svc.ReconcileOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if f.rule() != scheduler.RuleOf(before) {
 		t.Fatalf("after the reconciliation the queue has %+v, want the rule of the record, %+v", f.rule(), scheduler.RuleOf(before))
+	}
+}
+
+// A write that failed for its caller may still happen. The update then left
+// the schedule with its new rule: it must not have put the old one back
+// meanwhile.
+func TestUpdateWhoseRecordIsStoredAfterAllKeepsItsRule(t *testing.T) {
+	f := newFixture()
+	f.stored(true)
+	f.store.writeErr, f.store.landsLate = cserrors.New(cserrors.CSStorageUnavailable, "no answer in time"), true
+	if _, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, f.store.writeErr) {
+		t.Fatalf("Update = %v, want the failure of the storage", err)
+	}
+	f.store.land()
+	rec := f.store.records["nightly"]
+	if rec.EverySeconds != 30 || f.rule() != scheduler.RuleOf(rec) {
+		t.Fatalf("stored %+v; the queue has %+v, want the rule of the record", rec, f.rule())
+	}
+	f.queue.took()
+	if err := f.svc.ReconcileOnce(t.Context()); err != nil || len(f.queue.took()) != 0 {
+		t.Fatalf("the reconciliation found the queue out of line (%v)", err)
 	}
 }
 
@@ -497,6 +548,34 @@ func TestUpdateDoesNotUndoADeleteThatCrossesIt(t *testing.T) {
 	}
 	if len(f.trail.changes) != 1 || f.trail.changes[0].Action != "schedule.delete" {
 		t.Fatalf("audited %+v", f.trail.changes)
+	}
+}
+
+// The caller of an update goes away once the storage refused the record of
+// a schedule that was deleted meanwhile. The rule the update gave the queue
+// goes all the same: putting the queue back in line does not end with the
+// request.
+func TestUpdateRemovesItsRuleAlsoWhenItsCallerWentAway(t *testing.T) {
+	f := newFixture()
+	f.stored(true)
+	ctx, gone := context.WithCancel(t.Context())
+	defer gone()
+	f.store.afterRead = func() {
+		if err := f.svc.Delete(t.Context(), "acme", "default", "nightly"); err != nil {
+			t.Errorf("the delete that crosses: %v", err)
+		}
+		// The update reads the schedule again after its write was refused:
+		// its caller is gone from then on.
+		f.store.afterRead = gone
+	}
+	if _, err := f.svc.Update(ctx, "acme", "default", "nightly", often); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the update crossed by a delete = %v, want domain.ErrNotFound", err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("the caller did not go away")
+	}
+	if len(f.queue.rules) != 0 || len(f.log.said()) != 0 {
+		t.Fatalf("the queue holds %v for a schedule that is gone; logged %v", f.queue.rules, f.log.said())
 	}
 }
 
