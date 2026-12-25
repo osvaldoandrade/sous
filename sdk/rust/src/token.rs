@@ -417,9 +417,10 @@ impl ApiKey {
 
     /// How long before its expiry a token is renewed, instead of a fifth of
     /// its lifetime, a minute at most. It is never more than half the token's
-    /// lifetime, so that a token serves half of it at least.
+    /// lifetime, so that a token serves half of it at least. A time of 0 is
+    /// the default, as in the Go and TypeScript sources.
     pub fn with_renew_before(mut self, renew_before: Duration) -> Self {
-        self.renew_before = Some(renew_before);
+        self.renew_before = (!renew_before.is_zero()).then_some(renew_before);
         self
     }
 
@@ -772,18 +773,20 @@ mod tests {
 
     /// A token is renewed a fifth of its lifetime before it expires, a
     /// minute at most, as in the Go SDK. A time given with
-    /// `with_renew_before` is held to half the lifetime.
+    /// `with_renew_before` is held to half the lifetime, and a time of 0 is
+    /// the default, as in Go and TypeScript.
     #[tokio::test]
     async fn a_token_is_renewed_a_fifth_of_its_lifetime_before_it_expires_a_minute_at_most() {
         // The lifetime, the time given, and how long before its expiry the
         // token is renewed, in seconds.
-        let want: [(u64, Option<u64>, u64); 6] = [
+        let want: [(u64, Option<u64>, u64); 7] = [
             (100, None, 20),
             (300, None, 60),
             (3600, None, 60),
             (5, None, 1),
             (100, Some(10), 10),
             (100, Some(90), 50),
+            (100, Some(0), 20),
         ];
         let mut got = Vec::new();
         for (lifetime, renew_before, _) in want {
