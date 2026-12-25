@@ -36,9 +36,11 @@ pub struct VersionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
     /// The capabilities of the manifest, which the runtime enforces: kv,
-    /// codeq and http in the shape of the manifest's, and invoke, the
-    /// functions the function may call, when it lists any. A publish may
-    /// leave them out; the server refuses others than the manifest's.
+    /// codeq and http in the shape of the manifest's, invoke, the functions
+    /// the function may call, when it lists any, and cadence, the Cadence
+    /// domains whose workflows it may start and talk to, when it lists any.
+    /// A publish may leave them out; the server refuses others than the
+    /// manifest's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<serde_json::Map<String, serde_json::Value>>,
     /// The roles that may run the version, by trigger.

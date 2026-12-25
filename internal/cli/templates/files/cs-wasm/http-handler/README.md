@@ -38,6 +38,7 @@ AssemblyScript, C or Zig. The module exports `memory`, `cs_alloc(size)`,
 the whole ABI in C: the host functions (`cs_log_write`, `cs_kv_get2`,
 `cs_kv_set`, `cs_kv_del`, `cs_kv_incr`, `cs_kv_set_if`, `cs_codeq_publish`,
 `cs_http_fetch2`, `cs_env_get`, `cs_env_list`, `cs_invoke`,
-`cs_cadence_heartbeat`, `cs_last_error`, `cs_fail`), their statuses and the
-exports. See
+`cs_cadence_heartbeat`, the calls that start and talk to workflows from
+`cs_cadence_start_workflow` to `cs_cadence_workflow_result`, `cs_last_error`,
+`cs_fail`, `cs_fail_last`), their statuses and the exports. See
 https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-WebAssembly.

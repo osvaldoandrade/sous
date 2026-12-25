@@ -136,9 +136,10 @@ func reachable(from, to string) string {
 			return "a use case reaches the domain, other use cases and the pure packages alone, and no plugin or role"
 		}
 	case under(from, "cmd/cs-cli"):
-		// cs fn test --stack gives a function the storage and the queue of
-		// an installation through the adapters the invoker uses, which are
-		// in internal/hostservices so that cs does not carry a role for them.
+		// cs fn test --stack gives a function the storage, the queue and the
+		// Cadence of an installation through the adapters the invoker uses,
+		// which are in internal/hostservices so that cs does not carry a
+		// role for them.
 		if under(to, "internal/roles") {
 			return "the command line links no role of the server: what it shares with one is in a package of its own"
 		}
@@ -303,6 +304,7 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/roles/control", "internal/plugins/messaging"},
 		{"cmd/cs-cli", "internal/hostservices"},
 		{"cmd/cs-cli", "internal/plugins/messaging/codeq"},
+		{"cmd/cs-cli", "internal/cadence/frontend"},
 		{"cmd/cs-server", "internal/roles/invoker"},
 	} {
 		if why := reachable(tc.from, tc.to); why != "" {

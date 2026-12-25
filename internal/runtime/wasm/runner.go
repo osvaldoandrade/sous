@@ -41,6 +41,9 @@ type Runner struct {
 	// cadence records the heartbeats of the modules that run as Cadence
 	// activities. Nil records none: a heartbeat then fails.
 	cadence rt.CadenceProvider
+	// workflows serves the calls of the modules to the workflow API of
+	// Cadence.
+	workflows rt.CadenceWorkflows
 	// modules compiles the modules of functions once.
 	modules *modules
 	// bundles keeps open the bundles the runner was given.
@@ -71,6 +74,7 @@ func New(w rt.Wiring) *Runner {
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
 		invoker:             w.Invoker,
 		cadence:             w.Cadence,
+		workflows:           w.Workflows,
 		modules:             newModules(w.Code),
 		bundles:             w.Bundles,
 	}
@@ -134,6 +138,7 @@ func (r *Runner) services() rt.Services {
 		KV:          r.kv,
 		CodeQ:       r.codeq,
 		Cadence:     r.cadence,
+		Workflows:   r.workflows,
 		HTTP:        r.httpClient,
 		DenyPrivate: r.allowPrivateIPCheck,
 		MaxLogBytes: r.maxLogBytes,

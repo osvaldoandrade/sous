@@ -117,9 +117,10 @@ type Alias struct {
 // durability, the logs and the sampling it leaves out taken from m: the
 // configuration a version is published, stored and signed with. The
 // capabilities of a manifest have invoke only when the manifest lists
-// functions under it, so that the configuration of one that lists none has
-// the form it had before functions could call functions, and the signatures
-// made then still verify.
+// functions under it, and cadence only when it lists domains under it, so
+// that the configuration of one that lists neither has the form it had
+// before functions could call functions or Cadence, and the signatures made
+// then still verify.
 func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
 	if c.Durability == "" {
 		c.Durability = m.Durability
@@ -147,9 +148,10 @@ func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
 
 // Config returns the capabilities in the shape a version's configuration has
 // them: kv with prefixes and ops, codeq with publish_topics, http with
-// allow_hosts and timeout_ms, and invoke with functions only when it lists
-// any. They are the capabilities a runtime applies, read from the manifest
-// in the bundle; the configuration repeats them.
+// allow_hosts and timeout_ms, invoke with functions only when it lists any,
+// and cadence with domains only when it lists any. They are the capabilities
+// a runtime applies, read from the manifest in the bundle; the configuration
+// repeats them.
 func (c ManifestCapabilities) Config() map[string]any {
 	caps := map[string]any{
 		"kv":    map[string]any{"prefixes": c.KV.Prefixes, "ops": c.KV.Ops},
@@ -158,6 +160,9 @@ func (c ManifestCapabilities) Config() map[string]any {
 	}
 	if c.Invoke != nil && len(c.Invoke.Functions) > 0 {
 		caps["invoke"] = map[string]any{"functions": c.Invoke.Functions}
+	}
+	if c.Cadence != nil && len(c.Cadence.Domains) > 0 {
+		caps["cadence"] = map[string]any{"domains": c.Cadence.Domains}
 	}
 	return caps
 }

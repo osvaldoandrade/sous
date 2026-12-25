@@ -1,6 +1,8 @@
 package wasm
 
 import (
+	"context"
+
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 )
@@ -20,6 +22,15 @@ const (
 	exportInvoke           = "cs_invoke"
 	exportFailLast         = "cs_fail_last"
 	exportCadenceHeartbeat = "cs_cadence_heartbeat"
+
+	exportStartWorkflow           = "cs_cadence_start_workflow"
+	exportSignalWorkflow          = "cs_cadence_signal_workflow"
+	exportSignalWithStartWorkflow = "cs_cadence_signal_with_start_workflow"
+	exportQueryWorkflow           = "cs_cadence_query_workflow"
+	exportCancelWorkflow          = "cs_cadence_cancel_workflow"
+	exportTerminateWorkflow       = "cs_cadence_terminate_workflow"
+	exportDescribeWorkflow        = "cs_cadence_describe_workflow"
+	exportWorkflowResult          = "cs_cadence_workflow_result"
 )
 
 // statusImports are the names of the imports exportStatusImports installs.
@@ -27,6 +38,8 @@ func statusImports() []string {
 	return []string{
 		exportKVGet2, exportHTTPFetch2, exportLastError, exportEnvGet, exportEnvList, exportKVIncr, exportKVSetIf,
 		exportFail, exportInvoke, exportFailLast, exportCadenceHeartbeat,
+		exportStartWorkflow, exportSignalWorkflow, exportSignalWithStartWorkflow, exportQueryWorkflow,
+		exportCancelWorkflow, exportTerminateWorkflow, exportDescribeWorkflow, exportWorkflowResult,
 	}
 }
 
@@ -96,4 +109,28 @@ func exportStatusImports(builder wazero.HostModuleBuilder) {
 		WithParameterNames("details_ptr", "details_len").
 		WithResultNames("status").
 		Export(exportCadenceHeartbeat)
+
+	// The calls of the workflow API of Cadence: the request, and the buffer
+	// of the answer of those that answer.
+	for name, method := range map[string]func(*hostBridge, context.Context, api.Module, []uint64){
+		exportStartWorkflow: (*hostBridge).startWorkflow, exportSignalWithStartWorkflow: (*hostBridge).signalWithStartWorkflow,
+		exportQueryWorkflow: (*hostBridge).queryWorkflow, exportDescribeWorkflow: (*hostBridge).describeWorkflow,
+		exportWorkflowResult: (*hostBridge).workflowResult,
+	} {
+		builder.NewFunctionBuilder().
+			WithGoModuleFunction(served(method), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
+			WithParameterNames("req_ptr", "req_len", "out").
+			WithResultNames("status").
+			Export(name)
+	}
+	for name, method := range map[string]func(*hostBridge, context.Context, api.Module, []uint64){
+		exportSignalWorkflow: (*hostBridge).signalWorkflow, exportCancelWorkflow: (*hostBridge).cancelWorkflow,
+		exportTerminateWorkflow: (*hostBridge).terminateWorkflow,
+	} {
+		builder.NewFunctionBuilder().
+			WithGoModuleFunction(served(method), []api.ValueType{i32, i32}, []api.ValueType{i32}).
+			WithParameterNames("req_ptr", "req_len").
+			WithResultNames("status").
+			Export(name)
+	}
 }

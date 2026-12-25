@@ -7,6 +7,7 @@ Types for functions written for cs-js, the JavaScript runtime of [Sous](https://
 - the context `CsContext`, whose `trigger` narrows its `source` by its `type`;
 - the response, `CsResponse`;
 - `CsError`;
+- the members and the answers of the calls that start and talk to Cadence workflows: `CsWorkflowStart`, `CsWorkflowRef`, `CsWorkflowRetryPolicy`, `CsWorkflowRun`, `CsWorkflowDescription`;
 - the helpers `atob`, `btoa`, `TextEncoder`, `TextDecoder`, `Uint8Array.fromBase64` and `toBase64`;
 - the global `cs`.
 

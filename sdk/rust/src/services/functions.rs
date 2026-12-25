@@ -158,8 +158,8 @@ impl Functions {
     ///    (also when none is named), `cs-python` and `cs-wasm`. It reads each
     ///    capability it sends by its type, as the Go and TypeScript deploys
     ///    do: `kv.prefixes`, `kv.ops`, `codeq.publishTopics`,
-    ///    `http.allowHosts` and `invoke.functions` are lists of strings, and
-    ///    `http.timeoutMs` a whole number. One of another type, a list with
+    ///    `http.allowHosts`, `invoke.functions` and `cadence.domains` are
+    ///    lists of strings, and `http.timeoutMs` a whole number. One of another type, a list with
     ///    a null item, or a group or `capabilities` that is not an object
     ///    ends the deploy with [`Error::Manifest`], naming it, before it
     ///    sends anything. Null counts as left out, and the capabilities it
@@ -380,8 +380,9 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
 /// {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts",
 /// "timeout_ms"}}`. A list the manifest leaves out is `null` and a timeout
 /// 0, as the server reads them. `"invoke": {"functions"}` is there only when
-/// the manifest lists functions under it, so that a manifest without it
-/// keeps the configuration, and the signature, it had.
+/// the manifest lists functions under it, and `"cadence": {"domains"}` only
+/// when it lists domains under it, so that a manifest without them keeps the
+/// configuration, and the signature, it had.
 fn manifest_capabilities(capabilities: &ManifestCapabilities) -> Map<String, Value> {
     let list = |list: &Option<Vec<String>>| list.clone().map_or(Value::Null, Value::from);
     let mut map = Map::new();
@@ -412,6 +413,13 @@ fn manifest_capabilities(capabilities: &ManifestCapabilities) -> Map<String, Val
             "invoke".into(),
             serde_json::json!({ "functions": functions }),
         );
+    }
+    if let Some(domains) = capabilities
+        .cadence_domains
+        .as_ref()
+        .filter(|domains| !domains.is_empty())
+    {
+        map.insert("cadence".into(), serde_json::json!({ "domains": domains }));
     }
     map
 }
@@ -625,6 +633,7 @@ struct ManifestCapabilities {
     http_allow_hosts: Option<Vec<String>>,
     http_timeout_ms: Option<i64>,
     invoke_functions: Option<Vec<String>>,
+    cadence_domains: Option<Vec<String>>,
 }
 
 /// A group of the capabilities of a manifest, by its name.
@@ -656,11 +665,12 @@ impl ManifestCapabilities {
                 kind(other)
             )),
         };
-        let (kv, codeq, http, invoke) = (
+        let (kv, codeq, http, invoke, cadence) = (
             group("kv")?,
             group("codeq")?,
             group("http")?,
             group("invoke")?,
+            group("cadence")?,
         );
         Ok(ManifestCapabilities {
             kv_prefixes: strings(kv, "prefixes")?,
@@ -669,6 +679,7 @@ impl ManifestCapabilities {
             http_allow_hosts: strings(http, "allowHosts")?,
             http_timeout_ms: whole_number(http, "timeoutMs")?,
             invoke_functions: strings(invoke, "functions")?,
+            cadence_domains: strings(cadence, "domains")?,
         })
     }
 }
@@ -1100,6 +1111,30 @@ mod tests {
         assert_eq!(with(Value::Null), None);
     }
 
+    #[test]
+    fn the_cadence_domains_of_a_manifest_are_there_only_when_listed() {
+        let with = |cadence: Value| {
+            let capabilities =
+                serde_json::json!({"kv": {"prefixes": [], "ops": []}, "cadence": cadence});
+            let full = full_config(
+                VersionConfig::default(),
+                &bundle(ManifestLimits::default(), Some(capabilities)),
+            );
+            full.capabilities
+                .expect("capabilities")
+                .get("cadence")
+                .cloned()
+        };
+        assert_eq!(
+            with(serde_json::json!({"domains": ["orders", "billing"]})),
+            Some(serde_json::json!({"domains": ["orders", "billing"]}))
+        );
+        assert_eq!(with(serde_json::json!({"domains": []})), None);
+        assert_eq!(with(serde_json::json!({"domains": null})), None);
+        assert_eq!(with(serde_json::json!({})), None);
+        assert_eq!(with(Value::Null), None);
+    }
+
     /// The reason a capability is refused names it, and says what it is.
     #[test]
     fn a_capability_of_another_type_is_refused_by_its_name() {
@@ -1121,6 +1156,18 @@ mod tests {
         assert_eq!(
             refused(serde_json::json!({"invoke": true})),
             "capabilities.invoke is not an object, but a boolean"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"cadence": ["orders"]})),
+            "capabilities.cadence is not an object, but a list"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"cadence": {"domains": "orders"}})),
+            "capabilities.cadence.domains is not a list of strings, but a string"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"cadence": {"domains": ["orders", null]}})),
+            "capabilities.cadence.domains is not a list of strings: its item 1 is null"
         );
         assert_eq!(
             refused(serde_json::json!("all")),

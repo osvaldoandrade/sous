@@ -363,6 +363,18 @@ func TestDeployRefusesWhatItCannotPublish(t *testing.T) {
 			check: func(err error) bool { return err != nil && strings.Contains(err.Error(), "null") },
 		},
 		{
+			name: "a null among the Cadence domains", files: map[string]string{"manifest.json": `{"capabilities":{"cadence":{"domains":["orders",null]}}}`, "function.js": "x"},
+			check: func(err error) bool { return err != nil && strings.Contains(err.Error(), "null") },
+		},
+		{
+			name: "Cadence domains that are not a list", files: map[string]string{"manifest.json": `{"capabilities":{"cadence":{"domains":"orders"}}}`, "function.js": "x"},
+			check: func(err error) bool { var kind *json.UnmarshalTypeError; return errors.As(err, &kind) },
+		},
+		{
+			name: "a Cadence that is not an object", files: map[string]string{"manifest.json": `{"capabilities":{"cadence":["orders"]}}`, "function.js": "x"},
+			check: func(err error) bool { var kind *json.UnmarshalTypeError; return errors.As(err, &kind) },
+		},
+		{
 			name: "an unknown runtime", files: map[string]string{"manifest.json": `{"runtime":"cs-cobol"}`},
 			check: func(err error) bool { return errors.Is(err, ErrInvalidArgument) },
 		},
@@ -775,5 +787,43 @@ func TestDeployDoesNotPublishWhatItCouldNotSign(t *testing.T) {
 	})
 	if !errors.Is(err, noKey) || len(p.published) != 0 {
 		t.Fatalf("error %v, %d publishes", err, len(p.published))
+	}
+}
+
+// The Cadence domains a manifest lets its function use are in the
+// capabilities the publish takes from it, and so in what a signature covers:
+// what Deploy signs is what the server verifies, with them and without them.
+// A manifest that lists none publishes the capabilities it published before.
+func TestDeploySignsTheCadenceDomainsOfAManifest(t *testing.T) {
+	pair := signing.Generate()
+	manifest := func(cadence string) string {
+		return `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},` +
+			`"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":[],"timeoutMs":1500}` + cadence + `}}`
+	}
+	for _, tc := range []struct {
+		name, cadence string
+		want          any
+	}{
+		{"none", ``, nil},
+		{"null", `,"cadence":null`, nil},
+		{"null domains", `,"cadence":{"domains":null}`, nil},
+		{"an empty list", `,"cadence":{"domains":[]}`, nil},
+		{"two domains", `,"cadence":{"domains":["orders","billing"]}`, map[string]any{"domains": []any{"orders", "billing"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			files := map[string]string{"manifest.json": manifest(tc.cadence), "function.js": "export default () => ({statusCode: 200})"}
+			_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{Sign: Ed25519Signer("kid_test", pair.Private)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sent map[string]any
+			raw, _ := json.Marshal(p.published[0].Config.Capabilities)
+			_ = json.Unmarshal(raw, &sent)
+			if got, named := sent["cadence"]; !reflect.DeepEqual(got, tc.want) || named != (tc.want != nil) {
+				t.Fatalf("published capabilities.cadence %#v, want %#v", got, tc.want)
+			}
+		})
 	}
 }

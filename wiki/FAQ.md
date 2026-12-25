@@ -130,7 +130,11 @@ someone asked to cancel the run, and completes, fails or cancels the run.
 It also starts child workflows, signals other runs and asks Cadence to
 cancel them, and continues the run as new. Activities can send heartbeats
 and learn of their cancellation. A workflow written with a Cadence client
-library can also call Sous functions as activities.
+library can also call Sous functions as activities. And any function,
+under any trigger, can be a client of Cadence: it starts workflows of the
+domains of its tenant, signals, queries, cancels and terminates their
+runs, and waits for their results
+([Workflow Clients](Programming-Model-Workflow-Clients)).
 
 Search attributes and local activities are not implemented. [Programming Model: Workflows](Programming-Model-Workflows)
 describes what exists, and [Building a Workflow](Tutorial-Building-a-Workflow)

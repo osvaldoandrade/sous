@@ -152,7 +152,22 @@ var variants = map[string]func(m map[string]any){
 	"invoke a bad namespace": func(m map[string]any) {
 		caps(m)["invoke"] = map[string]any{"functions": []any{"Billing/charge"}}
 	},
-	"invoke 65 functions":     func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": repeat("fn", 65)} },
+	"invoke 65 functions": func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": repeat("fn", 65)} },
+	"cadence domains": func(m map[string]any) {
+		caps(m)["cadence"] = map[string]any{"domains": []any{"orders", "billing"}}
+	},
+	"cadence no domain":       func(m map[string]any) { caps(m)["cadence"] = map[string]any{"domains": []any{}} },
+	"cadence without domains": func(m map[string]any) { caps(m)["cadence"] = map[string]any{} },
+	"cadence domains null":    func(m map[string]any) { caps(m)["cadence"] = map[string]any{"domains": nil} },
+	"cadence empty domain":    func(m map[string]any) { caps(m)["cadence"] = map[string]any{"domains": []any{""}} },
+	"cadence blank domain":    func(m map[string]any) { caps(m)["cadence"] = map[string]any{"domains": []any{" \t"}} },
+	"cadence long domain": func(m map[string]any) {
+		caps(m)["cadence"] = map[string]any{"domains": []any{strings.Repeat("d", 257)}}
+	},
+	"cadence 64 domains":      func(m map[string]any) { caps(m)["cadence"] = map[string]any{"domains": repeat("d", 64)} },
+	"cadence 65 domains":      func(m map[string]any) { caps(m)["cadence"] = map[string]any{"domains": repeat("d", 65)} },
+	"cadence domain number":   func(m map[string]any) { caps(m)["cadence"] = map[string]any{"domains": []any{7}} },
+	"cadence not object":      func(m map[string]any) { caps(m)["cadence"] = []any{"orders"} },
 	"workflow":                func(m map[string]any) { m["cadence"] = map[string]any{"kind": "workflow"} },
 	"cadence without kind":    func(m map[string]any) { m["cadence"] = map[string]any{} },
 	"capabilities not object": func(m map[string]any) { m["capabilities"] = "all" },

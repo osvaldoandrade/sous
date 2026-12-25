@@ -4,8 +4,8 @@
 //  1. the request: a draft ID and a configuration within the limits;
 //  2. the draft: not expired, and its files still the ones uploaded. A
 //     draft that a publish consumed answers with the version it became;
-//  3. the manifest: parsed and valid, and the capabilities the request
-//     names, if any, its own;
+//  3. the manifest: parsed and valid, the capabilities the request names,
+//     if any, its own, and the Cadence domains it names the tenant's;
 //  4. determinism: a workflow calls no API that breaks replay;
 //  5. imports: frozen into the bundle, which must still fit the size cap;
 //  6. configuration: what the request leaves out comes from the manifest,
@@ -113,7 +113,7 @@ type Signed struct {
 	Config domain.VersionConfig
 }
 
-// Options are the limits and the clock of a publish.
+// Options are the limits, the clock and the Cadence domains of a publish.
 type Options struct {
 	// MaxBundleBytes is the largest bundle a version may have, imports
 	// included.
@@ -123,6 +123,10 @@ type Options struct {
 	DraftTTL time.Duration
 	// Now tells the time; time.Now when nil.
 	Now func() time.Time
+	// CadenceDomains are the Cadence domains of each tenant, the only ones
+	// the manifest of a version of the tenant may name. Nil gives no tenant
+	// any.
+	CadenceDomains domain.CadenceDomains
 }
 
 // Service publishes drafts.
@@ -187,6 +191,9 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 		return Result{}, err
 	}
 	if err := checkCapabilities(req.Config.Capabilities, manifest); err != nil {
+		return Result{}, err
+	}
+	if err := checkCadenceDomains(id.Tenant, manifest, s.opts.CadenceDomains); err != nil {
 		return Result{}, err
 	}
 	if err := checkDeterminism(manifest, files); err != nil {

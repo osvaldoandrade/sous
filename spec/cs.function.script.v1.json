@@ -95,6 +95,18 @@
               "maxItems": 64
             }
           }
+        },
+        "cadence": {
+          "type": "object",
+          "description": "The Cadence domains whose workflows the function may start, signal, query, cancel, terminate, describe and read the results of, with cs.cadence.startWorkflow and the calls beside it. Each must be a domain of the tenant, which an operator gives it in cs_cadence_poller.tenant_domains: the control plane refuses a publish that names another with CS_AUTHZ_DENIED, and the invoker refuses a call to another with CS_RUNTIME_CAPABILITY_DENIED. Without it the function may use none.",
+          "required": ["domains"],
+          "properties": {
+            "domains": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+              "maxItems": 64
+            }
+          }
         }
       }
     },

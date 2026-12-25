@@ -20,6 +20,7 @@ type Runner struct {
 	kv                  KVProvider
 	codeq               CodeQProvider
 	cadence             CadenceProvider
+	workflows           CadenceWorkflows
 	httpClient          *http.Client
 	maxResultBytes      int
 	maxErrorBytes       int
@@ -54,6 +55,7 @@ func New(w Wiring, runtimes *Registry) *Runner {
 		kv:                  w.KV,
 		codeq:               w.CodeQ,
 		cadence:             w.Cadence,
+		workflows:           w.Workflows,
 		httpClient:          w.HTTPClient,
 		maxResultBytes:      w.MaxResultBytes,
 		maxErrorBytes:       w.MaxErrorBytes,
@@ -116,6 +118,7 @@ func (r *Runner) services() Services {
 		KV:          r.kv,
 		CodeQ:       r.codeq,
 		Cadence:     r.cadence,
+		Workflows:   r.workflows,
 		HTTP:        r.httpClient,
 		DenyPrivate: r.allowPrivateIPCheck,
 		MaxLogBytes: r.maxLogBytes,
@@ -299,7 +302,7 @@ func (r *Runner) bindSurface(ctx context.Context, rt *goja.Runtime, call *jsCall
 		func() error { return bindKV(ctx, rt, csObj, h, call.json) },
 		func() error { return bindCodeQ(ctx, rt, csObj, h) },
 		func() error { return bindHTTP(ctx, rt, csObj, h) },
-		func() error { return bindCadence(ctx, rt, csObj, h) },
+		func() error { return bindCadence(ctx, rt, csObj, h, call.json) },
 		func() error { return bindEnv(rt, csObj, h) },
 		func() error { return bindInvoke(ctx, rt, csObj, h, call.json) },
 		func() error { return rt.Set("cs", csObj) },

@@ -1,10 +1,10 @@
 // Package localrun runs a function on this machine, as cs fn test does: on
 // the runtime its manifest names, with the limits and the capability checks
 // of the platform. Offline it has none of the services of the platform: a
-// call to cs.kv, cs.codeq or cs.http fails with an error that says so. On a
-// stack, a Wiring of the services of an installation makes them work, for
-// the tenant the run names. Either way it runs one function: cs.invoke
-// fails.
+// call to cs.kv, cs.codeq, cs.http or the workflow API of Cadence fails with
+// an error that says so. On a stack, a Wiring of the services of an
+// installation makes them work, for the tenant the run names. Either way it
+// runs one function: cs.invoke fails.
 package localrun
 
 import (
@@ -90,17 +90,17 @@ func New(assemble runtime.Assembler, w runtime.Wiring, now func() time.Time) *Ru
 }
 
 // Offline returns a runner whose functions cannot reach the services of the
-// platform: their calls to cs.kv, cs.codeq and cs.http fail, each with an
-// error that says why.
+// platform: their calls to cs.kv, cs.codeq, cs.http and the workflow API of
+// Cadence fail, each with an error that says why.
 func Offline(assemble runtime.Assembler, now func() time.Time) *Runner {
 	return New(assemble, OfflineWiring(), now)
 }
 
 // OnStack returns a runner whose functions reach the services of a Sous
-// installation through w: their keys and their messages go where w says, as
-// the tenant of each run, and their requests leave this machine. The runner
-// still runs one function: a call of cs.invoke fails with ErrNoInvoke,
-// whatever w wires.
+// installation through w: their keys, their messages and their calls to
+// Cadence go where w says, as the tenant of each run, and their requests
+// leave this machine. The runner still runs one function: a call of
+// cs.invoke fails with ErrNoInvoke, whatever w wires.
 func OnStack(assemble runtime.Assembler, w runtime.Wiring, now func() time.Time) *Runner {
 	w.Invoker = noInvoker{}
 	return New(assemble, w, now)
@@ -119,6 +119,7 @@ func OfflineWiring() runtime.Wiring {
 	return runtime.Wiring{
 		KV:         offlineKV{},
 		CodeQ:      offlineCodeQ{},
+		Workflows:  offlineWorkflows{},
 		Invoker:    noInvoker{},
 		HTTPClient: &http.Client{Transport: offlineTransport{}},
 		// Nothing is dialed offline: the check of the addresses a request

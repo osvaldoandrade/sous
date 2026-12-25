@@ -84,7 +84,7 @@ func TestTheCorpusCoversTheThreeRuntimes(t *testing.T) {
 	for _, name := range []string{
 		"response-json", "response-empty", "response-http", "log-emission", "function-error",
 		"kv-incr", "kv-set-if", "env-secrets", "capability-refused", "capability-denied", "timeout",
-		"heartbeat-refused",
+		"heartbeat-refused", "workflow-domain-refused", "workflow-unreachable",
 	} {
 		if !all[name] {
 			t.Errorf("%s has no function in each of the three runtimes", name)

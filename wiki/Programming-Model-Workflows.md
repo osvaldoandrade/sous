@@ -360,6 +360,7 @@ A new run takes the version the binding names when it starts: a new start, or a 
 
 - [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows): the workflow binding, the decision loop and its failure answers.
 - [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities): activity bindings, heartbeats and cancellation.
+- [Workflow Clients](Programming-Model-Workflow-Clients): starting a workflow, and talking to its runs, from a function.
 - [Sample App: Cadence Workflow](Sample-Apps-Cadence-Workflow): a workflow with parallel activities, a timer and a signal.
 - [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow): a workflow from scratch on a local Cadence.
 - [Determinism Linter](Development-Tools-Determinism-Linter): the publish-time check.

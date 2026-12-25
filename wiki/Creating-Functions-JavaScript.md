@@ -289,7 +289,7 @@ Authors should not log secret material. The runner replaces every value of the v
 
 ### cs.cadence
 
-Cadence-aware affordances of an activity. Two methods are bound on the runtime the invoker runs (`bind_cadence.go`).
+Cadence-aware affordances. The runtime the invoker runs binds two methods for activities (`bind_cadence.go`), and eight that start and talk to workflows (`bind_workflows.go`).
 
 ```js
 cs.cadence.heartbeat({ done: 40, total: 100 });   // a Cadence activity only
@@ -297,6 +297,16 @@ cs.cadence.scheduleActivity(type, input);         // always throws: workflows on
 ```
 
 `heartbeat(details)` records `details`, as JSON, as the progress of the Cadence activity the function runs as (`RecordActivityTaskHeartbeat`), and returns `undefined`. The invoker records it, at most `cs_cadence_poller.heartbeat.max_per_second` times a second for one activity; a call that comes sooner returns at once. A heartbeat keeps an activity with a heartbeat timeout alive. Once the workflow requested the cancellation of the activity, the call throws an error with the code `CS_CADENCE_CANCELED`; a function that does not catch it, or throws it again, ends canceled. A heartbeat that cannot be recorded throws `CS_CADENCE_HEARTBEAT_FAILED`. Under any trigger other than `cadence` (HTTP, API, schedule, subscription), the call throws `CS_RUNTIME_CAPABILITY_DENIED`. See [Heartbeats](Event-Sources-Cadence-Activities#heartbeats).
+
+```js
+const run = cs.cadence.startWorkflow({ domain: "orders", workflowId: "order-7", workflowType: "OrderFlow", taskList: "orders",
+  input: { total: 7 }, executionStartToCloseTimeoutSeconds: 3600 });   // {workflowId, runId}
+cs.cadence.signalWorkflow({ domain: "orders", workflowId: "order-7", signalName: "paid", input: { amount: 7 } });
+const state = cs.cadence.queryWorkflow({ domain: "orders", workflowId: "order-7", queryType: "state" });
+const result = cs.cadence.workflowResult({ domain: "orders", workflowId: "order-7", runId: run.runId, timeoutMs: 2000 });
+```
+
+`startWorkflow`, `signalWorkflow`, `signalWithStartWorkflow`, `queryWorkflow`, `cancelWorkflow`, `terminateWorkflow`, `describeWorkflow` and `workflowResult` each take one object, with the members the [host contract](Reference-Host-Contract#host-calls) names, and act on the workflows of a domain that the manifest lists in `capabilities.cadence.domains` and that is one of the tenant's. They work under any trigger. A domain the manifest does not list throws `CS_RUNTIME_CAPABILITY_DENIED`; what Cadence refuses or fails throws its own code, such as `CS_ALREADY_EXISTS` for a workflow ID an open run holds, or `CS_RUNTIME_TIMEOUT` for a result still not there when the wait ends. See [Workflow Clients](Programming-Model-Workflow-Clients).
 
 `scheduleActivity` always throws `CS_RUNTIME_CAPABILITY_DENIED` here: scheduling is for workflows, which run in the workflow executor (`internal/cadence/workflow`) with their own API, `cs.workflow`, where `cs.cadence.scheduleActivity` is another name of `cs.workflow.scheduleActivity`. See [Programming Model: Workflows](Programming-Model-Workflows).
 
@@ -401,6 +411,7 @@ The semantics are default-deny. A capability namespace that is absent from the m
 | `cs.http.fetch`  | `CS_RUNTIME_CAPABILITY_DENIED`    | Host not in `http.allowHosts`, or host resolves to a private IP.          |
 | `cs.http.fetch`  | `CS_EGRESS_DENIED`         | Host blocked by the tenant-level EgressPolicy (operator-controlled).      |
 | `cs.cadence.*`   | `CS_RUNTIME_CAPABILITY_DENIED`    | `heartbeat` outside a cadence trigger, or `scheduleActivity` in activity. |
+| `cs.cadence.*`   | `CS_RUNTIME_CAPABILITY_DENIED`    | A call to a workflow whose domain is not in `cadence.domains`, or is not the tenant's. |
 | `cs.invoke`      | `CS_RUNTIME_CAPABILITY_DENIED`    | Function not in `invoke.functions`, or the manifest has no `invoke`.      |
 
 Each denial is raised through `cserrors.New(code, message)` and surfaces in goja as a JavaScript `Error` whose `message` carries the code prefix. The runner's error classification block (in `Runner.Execute`) maps the prefix back onto `ExecutionOutput.ResolvedCode`, which the invoker carries in the `InvocationResult.error` envelope — see [Error Codes](Reference-Error-Codes) for the full mapping. Authors who want to handle a denial in user code rather than fail the activation can wrap the call in `try` / `catch`:

@@ -188,11 +188,95 @@ class env:
 
 
 class cadence:
-    """The Cadence activity the invocation runs, if it runs one."""
+    """The Cadence activity the invocation runs, if it runs one, and the
+    workflows of the domains of capabilities.cadence.domains of the manifest,
+    which must be domains of the tenant. Members of a call keep the names of
+    the host contract in what a call answers: workflowId, runId."""
 
     @staticmethod
     def heartbeat(details=None):
         _call("cadence.heartbeat", {"details": details})
+
+    @staticmethod
+    def start_workflow(domain, workflow_id, workflow_type, task_list, input=None, *,
+                       execution_start_to_close_timeout_seconds, task_start_to_close_timeout_seconds=0,
+                       workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None):
+        """Starts a run of a workflow and returns it, {"workflowId", "runId"}."""
+        return _call("cadence.startWorkflow", _start(
+            domain, workflow_id, workflow_type, task_list, input, execution_start_to_close_timeout_seconds,
+            task_start_to_close_timeout_seconds, workflow_id_reuse_policy, retry_policy, cron_schedule, memo))
+
+    @staticmethod
+    def signal_workflow(domain, workflow_id, signal_name, input=None, *, run_id=None):
+        """Sends a signal to the run run_id names, or to the open run of
+        workflow_id."""
+        _call("cadence.signalWorkflow", _run(domain, workflow_id, run_id, signalName=signal_name, input=input))
+
+    @staticmethod
+    def signal_with_start_workflow(domain, workflow_id, workflow_type, task_list, signal_name, signal_input=None, *,
+                                   input=None, execution_start_to_close_timeout_seconds,
+                                   task_start_to_close_timeout_seconds=0, workflow_id_reuse_policy=None,
+                                   retry_policy=None, cron_schedule=None, memo=None):
+        """Sends a signal to the open run of workflow_id, which it starts first
+        when the ID has none, and returns the run the signal went to."""
+        args = _start(domain, workflow_id, workflow_type, task_list, input, execution_start_to_close_timeout_seconds,
+                      task_start_to_close_timeout_seconds, workflow_id_reuse_policy, retry_policy, cron_schedule, memo)
+        args["signalName"] = signal_name
+        args["signalInput"] = signal_input
+        return _call("cadence.signalWithStartWorkflow", args)
+
+    @staticmethod
+    def query_workflow(domain, workflow_id, query_type, args=None, *, run_id=None):
+        """Asks a run a query and returns what the workflow answered, decoded
+        from JSON, or None."""
+        return _call("cadence.queryWorkflow", _run(domain, workflow_id, run_id, queryType=query_type, args=args))
+
+    @staticmethod
+    def cancel_workflow(domain, workflow_id, *, run_id=None, cause=None):
+        """Asks a run to cancel itself; asking twice is no failure."""
+        _call("cadence.cancelWorkflow", _run(domain, workflow_id, run_id, cause=cause))
+
+    @staticmethod
+    def terminate_workflow(domain, workflow_id, *, run_id=None, reason=None, details=None):
+        """Ends a run at once."""
+        _call("cadence.terminateWorkflow", _run(domain, workflow_id, run_id, reason=reason, details=details))
+
+    @staticmethod
+    def describe_workflow(domain, workflow_id, *, run_id=None):
+        """What Cadence knows of a run: workflowId, runId, workflowType,
+        taskList, status, closeStatus, startTimeMs, closeTimeMs and memo."""
+        return _call("cadence.describeWorkflow", _run(domain, workflow_id, run_id))
+
+    @staticmethod
+    def workflow_result(domain, workflow_id, *, run_id=None, timeout_ms=0):
+        """Waits until a run closes, timeout_ms at the most, and returns what
+        it completed with, decoded from JSON, or None."""
+        return _call("cadence.workflowResult", _run(domain, workflow_id, run_id, timeoutMs=timeout_ms))
+
+
+def _start(domain, workflow_id, workflow_type, task_list, input, timeout, task_timeout, policy, retry_policy, cron, memo):
+    """The members of a start of a workflow, as the host contract names them,
+    without those left out."""
+    args = {"domain": domain, "workflowId": workflow_id, "workflowType": workflow_type, "taskList": task_list,
+            "input": input, "executionStartToCloseTimeoutSeconds": timeout,
+            "taskStartToCloseTimeoutSeconds": task_timeout}
+    for name, value in (("workflowIdReusePolicy", policy), ("retryPolicy", retry_policy), ("cronSchedule", cron),
+                        ("memo", memo)):
+        if value is not None:
+            args[name] = value
+    return args
+
+
+def _run(domain, workflow_id, run_id, **members):
+    """The members of a call to a run, as the host contract names them,
+    without those left out."""
+    args = {"domain": domain, "workflowId": workflow_id}
+    if run_id is not None:
+        args["runId"] = run_id
+    for name, value in members.items():
+        if value is not None:
+            args[name] = value
+    return args
 
 
 class InvokeResponse(dict):
@@ -244,5 +328,14 @@ class Response(dict):
     pass
 
 
+class WorkflowRun(dict):
+    pass
+
+
+class WorkflowDescription(dict):
+    pass
+
+
 __all__ = ["CapabilityDenied", "Context", "CsError", "FetchResponse", "HostError", "InvokeResponse", "Principal", "Ref",
-           "Response", "Trigger", "cadence", "codeq", "env", "handler", "http", "invoke", "kv", "log"]
+           "Response", "Trigger", "WorkflowDescription", "WorkflowRun", "cadence", "codeq", "env", "handler", "http", "invoke",
+           "kv", "log"]

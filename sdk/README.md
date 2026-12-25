@@ -226,7 +226,7 @@ The creation and the publish are `POST`s, which the client repeats only with a k
 The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with the server's defaults filled in.
 - A `timeout_ms`, `memory_mb` or `max_concurrency` left at 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency` of the manifest.
 - A `durability`, a `logs` setting or a `sampling` policy left out takes the manifest's; the `sampling` of the manifest, in camelCase, becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`. The signature covers the sampling, with every member, when there is a policy.
-- Capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
+- Capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`, with `"invoke": {"functions"}` when the manifest lists functions under `capabilities.invoke`, and `"cadence": {"domains"}` when it lists domains under `capabilities.cadence`: a manifest that lists none has the configuration, and the signature, it had before. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
 ## Signing
 

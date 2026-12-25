@@ -69,7 +69,8 @@ const (
 	StatusOK int32 = 0
 	// StatusNone: the call succeeded with nothing to answer: the key has no
 	// value, the version has no such secret, the condition of cs_kv_set_if
-	// did not hold and nothing was written, or no call failed yet.
+	// did not hold and nothing was written, a workflow answered a query or
+	// completed with nothing, or no call failed yet.
 	StatusNone int32 = 1
 	// StatusErrInvalidArg: an argument the host cannot take: bytes out of
 	// the memory of the module, a result the module has no room for, or

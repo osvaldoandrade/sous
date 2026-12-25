@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -42,18 +43,51 @@ func (p plainServices) InvokeFunction(context.Context, domain.InvocationRequest,
 
 func (p plainServices) RoundTrip(*http.Request) (*http.Response, error) { return nil, p.err }
 
+func (p plainServices) StartWorkflow(context.Context, string, domain.WorkflowStart) (domain.WorkflowRun, error) {
+	return domain.WorkflowRun{}, p.err
+}
+
+func (p plainServices) SignalWorkflow(context.Context, string, domain.WorkflowSignal) error {
+	return p.err
+}
+
+func (p plainServices) SignalWithStartWorkflow(context.Context, string, domain.WorkflowSignalWithStart) (domain.WorkflowRun, error) {
+	return domain.WorkflowRun{}, p.err
+}
+
+func (p plainServices) QueryWorkflow(context.Context, string, domain.WorkflowQuery) ([]byte, error) {
+	return nil, p.err
+}
+
+func (p plainServices) CancelWorkflow(context.Context, string, domain.WorkflowCancel) error {
+	return p.err
+}
+
+func (p plainServices) TerminateWorkflow(context.Context, string, domain.WorkflowTerminate) error {
+	return p.err
+}
+
+func (p plainServices) DescribeWorkflow(context.Context, string, domain.WorkflowRef) (domain.WorkflowDescription, error) {
+	return domain.WorkflowDescription{}, p.err
+}
+
+func (p plainServices) WorkflowResult(context.Context, string, domain.WorkflowRef, time.Duration) ([]byte, error) {
+	return nil, p.err
+}
+
 // plainHost is the host of a Cadence activity that may make every call, and
 // whose services fail with err.
 func plainHost(ctx context.Context, err error) *Host {
 	p := plainServices{err: err}
 	caps := domain.ManifestCapabilities{
-		KV:     domain.ManifestKVCaps{Prefixes: []string{"k:"}, Ops: domain.KVOps},
-		CodeQ:  domain.ManifestCodeQCaps{PublishTopics: []string{"jobs"}},
-		HTTP:   domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
-		Invoke: &domain.ManifestInvokeCaps{Functions: []string{"charge"}},
+		KV:      domain.ManifestKVCaps{Prefixes: []string{"k:"}, Ops: domain.KVOps},
+		CodeQ:   domain.ManifestCodeQCaps{PublishTopics: []string{"jobs"}},
+		HTTP:    domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
+		Invoke:  &domain.ManifestInvokeCaps{Functions: []string{"charge"}},
+		Cadence: &domain.ManifestCadenceCaps{Domains: []string{"orders"}},
 	}
 	request := domain.InvocationRequest{Tenant: "t1", Namespace: "default", Trigger: domain.Trigger{Type: "cadence"}, CadenceTaskToken: []byte("token")}
-	return NewHost(ctx, Services{KV: p, CodeQ: p, Cadence: p, Invoker: p, HTTP: &http.Client{Transport: p}}, caps, request)
+	return NewHost(ctx, Services{KV: p, CodeQ: p, Cadence: p, Workflows: p, Invoker: p, HTTP: &http.Client{Transport: p}}, caps, request)
 }
 
 // hostCalls makes each call of h that reaches a service, by the name of the
@@ -64,10 +98,21 @@ func hostCalls(ctx context.Context, h *Host) map[string]error {
 	_, setIf := h.KVSetIf(ctx, "k:a", "1", domain.KVCondition{Absent: true}, 0)
 	_, fetch := h.Fetch(ctx, FetchRequest{URL: "http://example.com/"})
 	_, invoke := h.Invoke(ctx, InvokeRequest{Ref: "charge"})
+	ref := domain.WorkflowRef{Domain: "orders", WorkflowID: "order-7"}
+	start := domain.WorkflowStart{Domain: "orders", WorkflowID: "order-7", WorkflowType: "T", TaskList: "tl", ExecutionStartToCloseTimeoutSeconds: 60}
+	_, started := h.StartWorkflow(ctx, start)
+	_, signaledWithStart := h.SignalWithStartWorkflow(ctx, domain.WorkflowSignalWithStart{WorkflowStart: start, SignalName: "s"})
+	_, queried := h.QueryWorkflow(ctx, domain.WorkflowQuery{WorkflowRef: ref, QueryType: "q"})
+	_, described := h.DescribeWorkflow(ctx, ref)
+	_, result := h.WorkflowResult(ctx, WorkflowResultRequest{WorkflowRef: ref})
 	return map[string]error{
 		"kv.get": get, "kv.set": h.KVSet(ctx, "k:a", "1", 0), "kv.del": h.KVDel(ctx, "k:a"), "kv.incr": incr, "kv.setIf": setIf,
 		"codeq.publish": h.Publish(ctx, "jobs", map[string]any{}), "http.fetch": fetch,
 		"cadence.heartbeat": h.Heartbeat(ctx, nil), "invoke": invoke,
+		"cadence.startWorkflow": started, "cadence.signalWorkflow": h.SignalWorkflow(ctx, domain.WorkflowSignal{WorkflowRef: ref, SignalName: "s"}),
+		"cadence.signalWithStartWorkflow": signaledWithStart, "cadence.queryWorkflow": queried,
+		"cadence.cancelWorkflow": h.CancelWorkflow(ctx, domain.WorkflowCancel{WorkflowRef: ref}), "cadence.terminateWorkflow": h.TerminateWorkflow(ctx, domain.WorkflowTerminate{WorkflowRef: ref}),
+		"cadence.describeWorkflow": described, "cadence.workflowResult": result,
 	}
 }
 
@@ -81,6 +126,10 @@ func TestAHostCallFailsWithTheCodeOfItsCall(t *testing.T) {
 		"kv.incr": cserrors.CSStorageWriteFailed, "kv.setIf": cserrors.CSStorageWriteFailed,
 		"codeq.publish": cserrors.CSCodeQPublishFailed, "http.fetch": cserrors.CSHTTPFetchFailed,
 		"cadence.heartbeat": cserrors.CSCadenceHBFailed, "invoke": cserrors.CSInvokerUnavailable,
+		"cadence.startWorkflow": cserrors.CSCadenceUnavailable, "cadence.signalWorkflow": cserrors.CSCadenceUnavailable,
+		"cadence.signalWithStartWorkflow": cserrors.CSCadenceUnavailable, "cadence.queryWorkflow": cserrors.CSCadenceUnavailable,
+		"cadence.cancelWorkflow": cserrors.CSCadenceUnavailable, "cadence.terminateWorkflow": cserrors.CSCadenceUnavailable,
+		"cadence.describeWorkflow": cserrors.CSCadenceUnavailable, "cadence.workflowResult": cserrors.CSCadenceUnavailable,
 	}
 	for call, err := range hostCalls(t.Context(), plainHost(t.Context(), errDriver)) {
 		if code := HostErrorCode(err); code != want[call] || !errors.Is(err, errDriver) {

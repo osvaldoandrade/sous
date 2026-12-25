@@ -38,6 +38,12 @@ func HostCallErrorCodes() map[cserrors.Code]bool {
 		cserrors.CSSignatureInvalid:    false,
 		cserrors.CSSecretNotFound:      false,
 		cserrors.CSSecretUnavailable:   true,
+		// What the calls of the workflow API of Cadence fail with, besides
+		// CS_NOT_FOUND and CS_RUNTIME_TIMEOUT.
+		cserrors.CSAlreadyExists:         false,
+		cserrors.CSCadenceUnavailable:    true,
+		cserrors.CSCadenceQueryFailed:    false,
+		cserrors.CSCadenceWorkflowFailed: false,
 	}
 }
 

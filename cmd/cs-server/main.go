@@ -26,6 +26,7 @@ import (
 	"syscall"
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
+	"github.com/osvaldoandrade/sous/internal/cadence/frontend"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -119,7 +120,7 @@ func run(configPath, rolesFlag string) error {
 	if deps.Installation, err = invoke.NewInstallation(cfg, newAuthN); err != nil {
 		return err
 	}
-	cadenceFrontend, err := newCadence(cfg)
+	cadenceFrontend, err := frontend.NewFromConfig(cfg)
 	if err != nil {
 		return err
 	}
@@ -127,6 +128,7 @@ func run(configPath, rolesFlag string) error {
 		defer closeOnExit("the cadence frontend", cadenceFrontend)
 		deps.Cadence = cadenceFrontend
 		deps.CadenceHeartbeats = cadence.NewHeartbeats(cadenceFrontend, cfg.CSCadencePoller.Heartbeat.MaxPerSecond, nil)
+		deps.CadenceWorkflows = cadenceFrontend
 	}
 
 	// The roles that have a caller waiting run functions on the invoker of

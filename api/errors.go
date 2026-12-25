@@ -101,6 +101,16 @@ const (
 	// CodeCadenceCanceled: a heartbeat of an activity found that the
 	// workflow asked to cancel it. 500.
 	CodeCadenceCanceled ErrorCode = "CS_CADENCE_CANCELED"
+	// CodeCadenceUnavailable: a call of a function to the workflow API of
+	// Cadence found Cadence out of reach, or Cadence failed it without a
+	// reason of its own. 503.
+	CodeCadenceUnavailable ErrorCode = "CS_CADENCE_UNAVAILABLE"
+	// CodeCadenceQueryFailed: the workflow a function queried answered the
+	// query with a failure. 500.
+	CodeCadenceQueryFailed ErrorCode = "CS_CADENCE_QUERY_FAILED"
+	// CodeCadenceWorkflowFailed: the run whose result a function read closed
+	// without one: it failed, timed out, was canceled or was terminated. 500.
+	CodeCadenceWorkflowFailed ErrorCode = "CS_CADENCE_WORKFLOW_FAILED"
 	// CodeSchedulerStateWriteFailed: the state of a schedule could not be
 	// written. 500.
 	CodeSchedulerStateWriteFailed ErrorCode = "CS_SCHEDULER_STATE_WRITE_FAILED"

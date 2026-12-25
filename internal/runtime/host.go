@@ -18,6 +18,10 @@ type Services struct {
 	// Cadence records the heartbeats of activities. Nil makes a heartbeat
 	// fail.
 	Cadence CadenceProvider
+	// Workflows starts and talks to the workflows of the Cadence domains of
+	// the tenant (cs.cadence.startWorkflow and the calls beside it). Nil
+	// makes such a call fail with CS_CADENCE_UNAVAILABLE.
+	Workflows CadenceWorkflows
 	// HTTP sends the requests of functions. It checks the addresses it
 	// dials itself (see egress.NewHTTPClient).
 	HTTP *http.Client

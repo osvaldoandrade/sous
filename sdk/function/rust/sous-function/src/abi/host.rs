@@ -74,6 +74,15 @@ pub(crate) trait Host {
     fn cadence_heartbeat(&mut self, _details: &[u8]) -> Result<(), Failure> {
         Err(unavailable())
     }
+    /// A call of the workflow API of Cadence, by the name of its import,
+    /// with its request; what it answers, for a call that answers.
+    fn cadence_workflow(
+        &mut self,
+        _import: &str,
+        _request: &[u8],
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        Err(unavailable())
+    }
 }
 
 /// The failure of a call where no host runs the module.
@@ -270,6 +279,96 @@ pub(crate) unsafe fn cs_cadence_heartbeat(details: *const u8, details_len: u32) 
     // SAFETY: as the import.
     let answer = with_host(|h| unsafe { h.cadence_heartbeat(bytes(details, details_len)) });
     status(answer, |()| CS_OK)
+}
+
+/// A stand-in of a call of the workflow API that answers in out.
+unsafe fn workflow_answer(
+    import: &str,
+    request: *const u8,
+    request_len: u32,
+    out: *mut CsBuf,
+) -> i32 {
+    // SAFETY: as the import.
+    unsafe {
+        maybe(
+            out,
+            with_host(|h| h.cadence_workflow(import, bytes(request, request_len))),
+        )
+    }
+}
+
+/// A stand-in of a call of the workflow API that answers nothing.
+unsafe fn workflow_done(import: &str, request: *const u8, request_len: u32) -> i32 {
+    // SAFETY: as the import.
+    let answer = with_host(|h| unsafe { h.cadence_workflow(import, bytes(request, request_len)) });
+    status(answer, |_| CS_OK)
+}
+
+pub(crate) unsafe fn cs_cadence_start_workflow(
+    request: *const u8,
+    request_len: u32,
+    out: *mut CsBuf,
+) -> i32 {
+    // SAFETY: as the import.
+    unsafe { workflow_answer("cs_cadence_start_workflow", request, request_len, out) }
+}
+
+pub(crate) unsafe fn cs_cadence_signal_workflow(request: *const u8, request_len: u32) -> i32 {
+    // SAFETY: as the import.
+    unsafe { workflow_done("cs_cadence_signal_workflow", request, request_len) }
+}
+
+pub(crate) unsafe fn cs_cadence_signal_with_start_workflow(
+    request: *const u8,
+    request_len: u32,
+    out: *mut CsBuf,
+) -> i32 {
+    // SAFETY: as the import.
+    unsafe {
+        workflow_answer(
+            "cs_cadence_signal_with_start_workflow",
+            request,
+            request_len,
+            out,
+        )
+    }
+}
+
+pub(crate) unsafe fn cs_cadence_query_workflow(
+    request: *const u8,
+    request_len: u32,
+    out: *mut CsBuf,
+) -> i32 {
+    // SAFETY: as the import.
+    unsafe { workflow_answer("cs_cadence_query_workflow", request, request_len, out) }
+}
+
+pub(crate) unsafe fn cs_cadence_cancel_workflow(request: *const u8, request_len: u32) -> i32 {
+    // SAFETY: as the import.
+    unsafe { workflow_done("cs_cadence_cancel_workflow", request, request_len) }
+}
+
+pub(crate) unsafe fn cs_cadence_terminate_workflow(request: *const u8, request_len: u32) -> i32 {
+    // SAFETY: as the import.
+    unsafe { workflow_done("cs_cadence_terminate_workflow", request, request_len) }
+}
+
+pub(crate) unsafe fn cs_cadence_describe_workflow(
+    request: *const u8,
+    request_len: u32,
+    out: *mut CsBuf,
+) -> i32 {
+    // SAFETY: as the import.
+    unsafe { workflow_answer("cs_cadence_describe_workflow", request, request_len, out) }
+}
+
+pub(crate) unsafe fn cs_cadence_workflow_result(
+    request: *const u8,
+    request_len: u32,
+    out: *mut CsBuf,
+) -> i32 {
+    // SAFETY: as the import.
+    unsafe { workflow_answer("cs_cadence_workflow_result", request, request_len, out) }
 }
 
 pub(crate) unsafe fn cs_last_error(out: *mut CsBuf) -> i32 {

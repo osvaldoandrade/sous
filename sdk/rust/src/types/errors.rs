@@ -86,6 +86,14 @@ string_enum! {
         CadenceHeartbeatFailed = "CS_CADENCE_HEARTBEAT_FAILED",
         /// `CS_CADENCE_CANCELED`. 500.
         CadenceCanceled = "CS_CADENCE_CANCELED",
+        /// `CS_CADENCE_UNAVAILABLE`: a call of a function to the workflow API
+        /// of Cadence found it out of reach, or it failed the call. 503.
+        CadenceUnavailable = "CS_CADENCE_UNAVAILABLE",
+        /// `CS_CADENCE_QUERY_FAILED`: a workflow answered a query with a
+        /// failure. 500.
+        CadenceQueryFailed = "CS_CADENCE_QUERY_FAILED",
+        /// `CS_CADENCE_WORKFLOW_FAILED`: a run closed without a result. 500.
+        CadenceWorkflowFailed = "CS_CADENCE_WORKFLOW_FAILED",
         /// `CS_SCHEDULER_STATE_WRITE_FAILED`. 500.
         SchedulerStateWriteFailed = "CS_SCHEDULER_STATE_WRITE_FAILED",
         /// `CS_RUNTIME_UNSUPPORTED`. 400.

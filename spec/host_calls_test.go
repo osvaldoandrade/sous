@@ -243,16 +243,17 @@ func TestTheLimitsOfTheHostCallsAreTheCodes(t *testing.T) {
 	_, doc := loadHostContract(t)
 	kvLimits := section(t, doc, "kv", "limits")
 	for what, pair := range map[string][2]float64{
-		"log maxLogBytes":                 {calls["log"].Limits["maxLogBytes"], runtime.DefaultMaxLogBytes},
-		"http.fetch maxResponseBodyBytes": {calls["http.fetch"].Limits["maxResponseBodyBytes"], egress.MaxResponseBodyBytes},
-		"http.fetch maxRedirects":         {calls["http.fetch"].Limits["maxRedirects"], egress.MaxRedirects},
-		"http.fetch maxTimeoutMs":         {calls["http.fetch"].Limits["maxTimeoutMs"], httpTimeout},
-		"kv maxPrefixes":                  {kvLimits["maxPrefixes"].(float64), prefixes},
-		"kv maxInteger":                   {kvLimits["maxInteger"].(float64), domain.MaxKVInteger},
-		"kv.incr maxInteger":              {calls["kv.incr"].Limits["maxInteger"], domain.MaxKVInteger},
-		"invoke maxEventBytes":            {calls["invoke"].Limits["maxEventBytes"], runtime.MaxInvokeEventBytes},
-		"invoke defaultMaxDepth":          {calls["invoke"].Limits["defaultMaxDepth"], config.DefaultInvokeDepth},
-		"invoke maxDepth":                 {calls["invoke"].Limits["maxDepth"], config.MaxInvokeDepth},
+		"log maxLogBytes":                  {calls["log"].Limits["maxLogBytes"], runtime.DefaultMaxLogBytes},
+		"http.fetch maxResponseBodyBytes":  {calls["http.fetch"].Limits["maxResponseBodyBytes"], egress.MaxResponseBodyBytes},
+		"http.fetch maxRedirects":          {calls["http.fetch"].Limits["maxRedirects"], egress.MaxRedirects},
+		"http.fetch maxTimeoutMs":          {calls["http.fetch"].Limits["maxTimeoutMs"], httpTimeout},
+		"kv maxPrefixes":                   {kvLimits["maxPrefixes"].(float64), prefixes},
+		"kv maxInteger":                    {kvLimits["maxInteger"].(float64), domain.MaxKVInteger},
+		"kv.incr maxInteger":               {calls["kv.incr"].Limits["maxInteger"], domain.MaxKVInteger},
+		"invoke maxEventBytes":             {calls["invoke"].Limits["maxEventBytes"], runtime.MaxInvokeEventBytes},
+		"invoke defaultMaxDepth":           {calls["invoke"].Limits["defaultMaxDepth"], config.DefaultInvokeDepth},
+		"invoke maxDepth":                  {calls["invoke"].Limits["maxDepth"], config.MaxInvokeDepth},
+		"cadence.workflowResult reserveMs": {calls["cadence.workflowResult"].Limits["reserveMs"], float64(runtime.WorkflowResultReserve.Milliseconds())},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s: the contract says %v, the code %v", what, pair[0], pair[1])

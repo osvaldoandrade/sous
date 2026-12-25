@@ -84,8 +84,23 @@ const (
 	CSCadenceHBFailed   Code = "CS_CADENCE_HEARTBEAT_FAILED"
 	// CSCadenceCanceled is what a heartbeat of an activity throws when the
 	// workflow requested the activity's cancellation.
-	CSCadenceCanceled     Code = "CS_CADENCE_CANCELED"
-	CSSchedulerStateWrite Code = "CS_SCHEDULER_STATE_WRITE_FAILED"
+	CSCadenceCanceled Code = "CS_CADENCE_CANCELED"
+	// CSCadenceUnavailable is what a call of a function to the workflow API
+	// of Cadence (cs.cadence.startWorkflow and the calls beside it) fails
+	// with when Cadence could not be reached, or failed the call without a
+	// reason of its own: it did not answer in time, was too busy, or failed.
+	// Making the call again may succeed.
+	CSCadenceUnavailable Code = "CS_CADENCE_UNAVAILABLE"
+	// CSCadenceQueryFailed is what cs.cadence.queryWorkflow fails with when
+	// the workflow answered the query with a failure: its handler failed, or
+	// it has no handler of that query type.
+	CSCadenceQueryFailed Code = "CS_CADENCE_QUERY_FAILED"
+	// CSCadenceWorkflowFailed is what cs.cadence.workflowResult fails with
+	// when the run closed without a result: it failed, timed out, was
+	// canceled or was terminated. The message says which, with what Cadence
+	// recorded.
+	CSCadenceWorkflowFailed Code = "CS_CADENCE_WORKFLOW_FAILED"
+	CSSchedulerStateWrite   Code = "CS_SCHEDULER_STATE_WRITE_FAILED"
 	// CSRuntimeUnsupported is returned when a manifest declares a runtime
 	// that has no registered handler in the control plane. Carries HTTP 400
 	// semantics. See wiki/Developers-REST-API.md and wiki/Creating-Functions-JavaScript.md.

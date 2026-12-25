@@ -44,6 +44,9 @@ func TestStatusCodeMappings(t *testing.T) {
 		{cserrors.CSNotFound, 404},
 		{cserrors.CSInternal, 500},
 		{cserrors.CSCodeQUnavailable, 503},
+		{cserrors.CSCadenceUnavailable, 503},
+		{cserrors.CSCadenceQueryFailed, 500},
+		{cserrors.CSCadenceWorkflowFailed, 500},
 	}
 	for _, tc := range tests {
 		if got := StatusCode(tc.code); got != tc.want {
