@@ -1,3 +1,4 @@
+import { textOf } from "../bytes.js";
 import type { List, PublishVersionRequest, Version, VersionPublished } from "../models.js";
 import type { PageOptions, RequestOptions, WriteOptions } from "../options.js";
 import { eachItem, pageQuery } from "../pages.js";
@@ -75,8 +76,6 @@ export class VersionsService extends Service {
       signal: options.signal,
       requestId: options.requestId,
     };
-    return options.as === "bytes"
-      ? this.transport.receive(call, async (response) => new Uint8Array(await response.arrayBuffer()))
-      : this.transport.receive(call, (response) => response.text());
+    return options.as === "bytes" ? this.transport.receive(call, (body) => body) : this.transport.receive(call, (body) => textOf(body));
   }
 }

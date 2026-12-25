@@ -3,6 +3,11 @@ export function bytesOf(content: Uint8Array | string): Uint8Array {
   return typeof content === "string" ? new TextEncoder().encode(content) : content;
 }
 
+/** The text of bytes in UTF-8, as Response.text() reads a body. */
+export function textOf(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes);
+}
+
 /** Standard base64 of bytes, without Buffer, so that it runs anywhere. */
 export function toBase64(bytes: Uint8Array): string {
   let binary = "";

@@ -1,5 +1,7 @@
-import { SousError, SousNetworkError, apiErrorFromBody, parseEnvelope, parseRetryAfter, type SousApiError } from "./errors.js";
+import { textOf } from "./bytes.js";
+import { AnswerTooLargeError, SousError, SousNetworkError, apiErrorFromBody, parseEnvelope, parseRetryAfter, type SousApiError } from "./errors.js";
 import { parseJson } from "./json.js";
+import { linesOf } from "./lines.js";
 import { backoff, retryableMethod, retryableStatus, sleep, type ResolvedRetryPolicy } from "./retry.js";
 import type { TokenSource } from "./tokens.js";
 
@@ -11,6 +13,10 @@ export type HeaderMap = Headers | Readonly<Record<string, string>>;
 
 /** A value of the query of a request; undefined leaves the parameter out. */
 export type QueryValue = string | number | boolean | undefined;
+
+// The most bytes of an answer the client reads itself, as the Go SDK reads
+// them: a longer one is an AnswerTooLargeError.
+const maxAnswerBytes = 32 * 1024 * 1024;
 
 /** What every call of a client shares. */
 export interface TransportConfig {
@@ -69,29 +75,33 @@ export class Transport {
   }
 
   /**
-   * Sends a call and reads its answer in 2xx with read; an answer outside
-   * 2xx is thrown as its SousApiError. A body that breaks off while it is
-   * read, that of an error too, is a SousNetworkError, and a call that may be
-   * repeated is then sent again, as after a network failure before any
-   * answer.
+   * Sends a call, reads the whole body of its answer in 2xx, and gives it to
+   * convert; an answer outside 2xx is thrown as its SousApiError. A body that
+   * breaks off while it is read, that of an error too, is a SousNetworkError,
+   * and a call that may be repeated is then sent again, as after a network
+   * failure before any answer. A body longer than the client reads is an
+   * AnswerTooLargeError, which no attempt follows.
    */
-  async receive<T>(call: Call, read: (response: Response) => Promise<T>): Promise<T> {
+  async receive<T>(call: Call, convert: (body: Uint8Array, response: Response) => T): Promise<T> {
     const attempts = this.attempts(call);
     for (;;) {
       const response = await attempts.success();
+      let body: Uint8Array;
       try {
-        return await attempts.read(() => read(response));
+        body = await attempts.whole(response);
       } catch (error) {
         await attempts.again(error);
+        continue;
       }
+      return convert(body, response);
     }
   }
 
   /** Sends a call and reads its JSON answer. */
   async json<T>(call: Call): Promise<T> {
-    const { status, text } = await this.receive({ accept: "application/json", ...call }, async (response) => ({
+    const { status, text } = await this.receive({ accept: "application/json", ...call }, (body, response) => ({
       status: response.status,
-      text: await response.text(),
+      text: textOf(body),
     }));
     const value = parseJson(text);
     if (value === undefined) {
@@ -100,9 +110,9 @@ export class Transport {
     return value as T;
   }
 
-  /** Sends a call whose answer has no body of interest, such as a delete. */
+  /** Sends a call whose answer has no body of interest, such as a delete: the body of an answer in 2xx is not read. */
   async empty(call: Call): Promise<void> {
-    await this.receive(call, discard);
+    await discard(await this.attempts(call).success());
   }
 
   /** The URL of a call. */
@@ -118,7 +128,9 @@ export class Transport {
  * The attempts of one call, as many as the retry policy allows. A call that
  * may be repeated is sent again after an attempt that got no complete
  * answer: none at all, or one whose body broke off while it was read. It is
- * sent again after 429 or 503 too, and never after another status. A call
+ * sent again after 429 or 503 too, and never after another status, nor after
+ * an answer longer than the client reads, which the same request would get
+ * again. A call
  * answered with 401 asks the token source for a new token once, then is sent
  * once more, on top of its attempts. Through the gateway, only its own
  * errors count for 401, 429 and 503 (see envelopeError): any other answer is
@@ -219,30 +231,45 @@ export class Attempts {
       if (response.ok) {
         return response;
       }
-      let text: string;
+      let body: Uint8Array;
       try {
-        text = await this.read(() => response.text());
+        body = await this.whole(response);
       } catch (error) {
         await this.again(error);
         continue;
       }
-      throw apiErrorFromBody(response, text);
+      throw apiErrorFromBody(response, textOf(body));
     }
   }
 
   /**
-   * Reads the body of an answer with read. A body that breaks off is a
-   * SousNetworkError, unless the call was ended, which rejects with the
-   * reason of its signal.
+   * The whole body of an answer, of maxAnswerBytes at most: a longer one is
+   * not read past them, and is an AnswerTooLargeError. A body that breaks
+   * off is a SousNetworkError.
    */
-  async read<T>(read: () => Promise<T>): Promise<T> {
+  async whole(response: Response): Promise<Uint8Array> {
+    let body: Uint8Array | undefined;
     try {
-      return await read();
+      body = await readBounded(response, maxAnswerBytes);
     } catch (error) {
-      if (this.#call.signal?.aborted === true || error instanceof SousError) {
-        throw error;
-      }
-      throw new SousNetworkError(this.#method, this.#url, error);
+      throw this.#broken(error);
+    }
+    if (body === undefined) {
+      throw new AnswerTooLargeError(this.#method, this.#url, maxAnswerBytes);
+    }
+    return body;
+  }
+
+  /**
+   * The lines of the body of an answer, as they arrive, of maxAnswerBytes in
+   * all at most, as whole reads them: past them, an AnswerTooLargeError, and
+   * a body that breaks off is a SousNetworkError.
+   */
+  async *lines(response: Response): AsyncGenerator<string, void, undefined> {
+    try {
+      yield* linesOf(response.body, maxAnswerBytes, () => new AnswerTooLargeError(this.#method, this.#url, maxAnswerBytes));
+    } catch (error) {
+      throw this.#broken(error);
     }
   }
 
@@ -261,10 +288,53 @@ export class Attempts {
     this.#token = undefined;
   }
 
+  /**
+   * The error of a read of a body that failed: a SousNetworkError for a body
+   * that broke off. A call that was ended rejects with the reason of its
+   * signal, and a SousError, such as an AnswerTooLargeError, is the SDK's own.
+   */
+  #broken(error: unknown): unknown {
+    return this.#call.signal?.aborted === true || error instanceof SousError ? error : new SousNetworkError(this.#method, this.#url, error);
+  }
+
   /** Whether an answer is the server's own, and not that of a function through the gateway. */
   async #own(response: Response): Promise<boolean> {
     return !this.#gateway || (this.#method !== "HEAD" && (await envelopeError(response)) !== undefined);
   }
+}
+
+/**
+ * The whole body of an answer, or undefined when it holds more than limit
+ * bytes: then the rest is not read.
+ */
+async function readBounded(response: Response, limit: number): Promise<Uint8Array | undefined> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) {
+    return new Uint8Array();
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.byteLength;
+    if (size > limit) {
+      // Not waited for: the cancel of a copy of a body, as envelopeError
+      // reads, ends only once the body itself is read, by its caller.
+      reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return body;
 }
 
 /** The headers of an attempt of a call. */
@@ -298,7 +368,8 @@ function headersOf(
 
 /**
  * The error of an answer of the gateway that is the gateway's own, read from
- * a copy of its body, or undefined when the answer is the function's. The
+ * a copy of its body, of which the client reads 32 MiB at most, or undefined
+ * when the answer is the function's. The
  * gateway marks the answers of functions with X-CS-Answer-From. An answer
  * without the mark, as every answer of a gateway older than it, is the
  * gateway's only with a status of 400 or more, a JSON content type and the
@@ -310,10 +381,13 @@ export async function envelopeError(response: Response): Promise<SousApiError | 
   if (response.status < 400 || response.headers.get("x-cs-answer-from") === "function" || !isJson(response.headers.get("content-type"))) {
     return undefined;
   }
-  const text = await response
-    .clone()
-    .text()
-    .catch(() => "");
+  // An answer that breaks off, or that is longer than the client reads, is
+  // no error of the gateway's: those are short.
+  const body = await readBounded(response.clone(), maxAnswerBytes).catch(() => undefined);
+  if (body === undefined) {
+    return undefined;
+  }
+  const text = textOf(body);
   const envelope = parseEnvelope(text);
   if (envelope === undefined || !envelope.code.startsWith("CS_")) {
     return undefined;

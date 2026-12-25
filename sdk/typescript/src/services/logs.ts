@@ -1,7 +1,6 @@
 import { firstPauseMs, heldAtLeastMs, holdFor, isPending, longestPauseMs } from "../awaiting.js";
-import { SousApiError, SousError, SousNetworkError } from "../errors.js";
+import { SousApiError, SousError } from "../errors.js";
 import { isRecord, parseJson } from "../json.js";
-import { linesOf } from "../lines.js";
 import type { ActivationLogs, LogEntry, LogTrailer } from "../models.js";
 import type { PageOptions, RequestOptions } from "../options.js";
 import { pageQuery } from "../pages.js";
@@ -146,7 +145,8 @@ export class LogsService extends Service {
    * The entries of one NDJSON page of the log, as they arrive. It returns the
    * trailer of the page and how many entries it held. A page whose answer
    * breaks off is read again, as the retry policy allows: the attempt after
-   * it yields the entries after the last one yielded.
+   * it yields the entries after the last one yielded. A page longer than the
+   * client reads, 32 MiB, ends the read with an AnswerTooLargeError.
    */
   async *#page(
     activationId: string,
@@ -171,7 +171,7 @@ export class LogsService extends Service {
     for (;;) {
       const response = await attempts.success();
       try {
-        for await (const line of linesOf(response.body)) {
+        for await (const line of attempts.lines(response)) {
           const value = parseJson(line);
           if (isTrailer(value)) {
             return { trailer: value, entries };
@@ -190,10 +190,8 @@ export class LogsService extends Service {
           yield value;
         }
       } catch (error) {
-        if (error instanceof SousError || signal?.aborted === true) {
-          throw error;
-        }
-        await attempts.again(new SousNetworkError("GET", this.transport.url(call), error));
+        // Only a body that broke off, a SousNetworkError, is read again.
+        await attempts.again(error);
         continue;
       }
       // The answer ended whole, without its trailer.

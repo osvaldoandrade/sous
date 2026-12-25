@@ -76,6 +76,27 @@ export class SousNetworkError extends SousError {
 }
 
 /**
+ * An answer larger than the client reads, 32 MiB, as in the Go SDK: the
+ * call ends at the bound, without reading the rest, and is not sent again,
+ * since the same request would get the same answer. The `Response` that
+ * `invocations.http` returns, which its caller reads, has no such bound.
+ */
+export class AnswerTooLargeError extends SousError {
+  override name = "AnswerTooLargeError";
+  readonly method: string;
+  readonly url: string;
+  /** The most bytes of an answer the client reads. */
+  readonly limit: number;
+
+  constructor(method: string, url: string, limit: number) {
+    super(`${method} ${url}: the answer is larger than the client reads: more than ${limit} bytes`);
+    this.method = method;
+    this.url = url;
+    this.limit = limit;
+  }
+}
+
+/**
  * A call that names the tenant, made by a client that has none. Nothing was
  * sent: `withTenant` gives the client its tenant.
  */
