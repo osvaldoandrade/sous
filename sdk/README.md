@@ -29,7 +29,7 @@ One client holds the following options. Each language spells them its own way: `
 | `Tenant` | the tenant of every call that names one | none: empty until `WithTenant` |
 | `Namespace` | the namespace of namespaced calls | `default` |
 | `TokenSource` | where the bearer token comes from | none: calls go without a token |
-| HTTP client | an injected HTTP client (`*http.Client`, `fetch`, `reqwest::Client`) | a client of the SDK's own, never a process-wide default |
+| HTTP client | an injected HTTP client (`*http.Client`, `fetch`, `reqwest::Client`) | in Go and Rust a client of the SDK's own, never a process-wide default; in TypeScript the global `fetch`, as it is when the client is made |
 | `Retry` | the retry policy below | 3 attempts |
 | `UserAgent` | prefixed to `sous-go/<v>`, `sous-ts/<v>` or `sous-rust/<v>` | the SDK's own |
 
@@ -73,7 +73,7 @@ A call answered with 401 asks the source for a new token once, then retries the 
 
 ## Errors
 
-Every answer outside 2xx becomes one typed error. Its fields come from the error envelope `{"error":{code,message,request_id,details}}`:
+Every answer outside 2xx becomes one typed error. Its fields come from the error envelope `{"error":{code,message,request_id,details,violations}}`:
 
 | Field | Go `*client.APIError` | TypeScript `SousApiError` | Rust `Error::Api` |
 |---|---|---|---|
@@ -83,6 +83,7 @@ Every answer outside 2xx becomes one typed error. Its fields come from the error
 | request id | `RequestID` | `requestId` | `request_id` |
 | `Retry-After` | `RetryAfter` (`time.Duration`) | `retryAfter` (ms) | `retry_after` (`Option<Duration>`) |
 | per-field details | `Details` | `details` | `details` |
+| the call sites that break the replay of a workflow, for `CS_WORKFLOW_NON_DETERMINISTIC` | `Violations` | `violations` | `violations` |
 
 An answer that is not an envelope, such as a proxy's HTML, still becomes this error, with code `CS_INTERNAL` and the start of the body as the message. Network failures stay the language's own error, wrapped.
 
@@ -101,7 +102,7 @@ The call options take a key: `client.IdempotencyKey(k)` in Go, `{ idempotencyKey
 
 A call is retried on:
 - a network failure before any answer;
-- 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter. `Retry-After` is a number of seconds or an HTTP date; one of 0, or of a time that has passed, counts as absent.
+- 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter. `Retry-After` is a number of seconds or an HTTP date; one of 0, or of a time that has passed, counts as absent. One that asks for more than the longest wait of the policy, 30 s by default, is not waited for: the call ends at once with that answer as its error, `Retry-After` included, and the caller decides.
 
 Through the gateway, only the gateway's own 429 and 503 count. Any other answer is the function's, whatever its status, and is returned as it is. The same rule decides which answers of the gateway are errors, and which 401 renews the token:
 - an answer with the header `X-CS-Answer-From: function` is the function's, also when its body is in the error envelope;
@@ -225,6 +226,44 @@ Each SDK ships two helpers for the callback, spelled in each language's case:
 - `Ed25519Signer(kid, key)` returns a signing callback. The key is the 64-byte private key that `SigningKeys.Rotate` returns, or its 32-byte seed.
 
 Each SDK's tests pin the wiki's example: its canonical bytes, its digest, its payload and its header.
+
+## Where the SDKs differ
+
+The three follow this design. They differ in what follows, some of it for the language and some of it for now; a change here is a change to the design.
+
+Retries and errors:
+- Go repeats a call that may be repeated after any attempt that gave it no answer to keep, also one whose body broke off or was longer than it reads; TypeScript and Rust only when no answer came.
+- A wait that would end after the deadline of the caller's context is not started in Go, which returns the error at once; TypeScript and Rust wait until the caller ends the call.
+- A policy of 0 attempts is the default of 3 in Go, 1 attempt in Rust and a `RangeError` in TypeScript.
+- An `Idempotency-Key` given to `SigningKeys.Rotate` is dropped by Go and sent by Rust; in TypeScript the method takes none.
+- A `Retry-After` of more than a day is given as a day by Go, and whole by TypeScript and Rust.
+- A `Retry-After` that is neither digits nor an HTTP date is read as the parser of each SDK reads it: `+3` is three seconds in Go and Rust, and TypeScript takes any date its engine reads.
+- The message of an answer that is not an envelope is the first 256 bytes of its body in Go and the first 512 in TypeScript and Rust.
+- Go (`client.RequestID`) and Rust (`.request_id`) have a call option that sends `X-Request-Id`; TypeScript has none.
+- With an HTTP client the caller gave, a call follows redirects as that client does in Go and Rust; in TypeScript it follows none.
+
+Tokens:
+- The API-key source renews a token a fifth of its lifetime before it expires, a minute at most, in Go; a minute before, a fifth of the lifetime at most, in TypeScript; a minute before, half of the lifetime at most, in Rust.
+- While a token that is still valid is renewed, TypeScript gives callers the valid one; Go and Rust make them wait for the exchange.
+- The lifetime of a token counts from the start of its exchange in TypeScript, and from its answer in Go and Rust.
+- Each request of an exchange ends after 15 s in TypeScript and Rust; in Go the context of the call alone bounds it.
+- Go and TypeScript ask the source for the token before each attempt of a call, Rust once for the call. Rust's source has no clock option.
+- When the renewal after a 401 fails, Go returns the 401 and the error of the source together; TypeScript and Rust the error of the source alone.
+- Only Go names the SDK in the `User-Agent` of the requests of the source.
+- The source takes an HTTP client of the caller in Go and a `fetch` in TypeScript; in Rust it takes the builder of a client, since a `reqwest::Client` that is built cannot be held to no redirects.
+- TypeScript ships `readApiKeyFile` in `@osvaldoandrade/sous/node`, which reads a key from a file; Go and Rust read no file.
+- `WithTenant` with an empty tenant throws in TypeScript; in Go and Rust it gives a client without a tenant.
+
+Lists, logs and waits:
+- After the activation has ended, `Logs.Follow` reads the log again before it ends; how many times, and how far apart, differs in each SDK.
+- Rust always sends a `limit` with a page of a log, 100 lines when the caller names none; Go and TypeScript send one only when the caller does.
+- `Activations.Get` takes a wait in TypeScript and Rust; in Go only `Invocations.Wait` waits, and only Go fits the hold to the deadline of the caller.
+- `Invocations.HTTP` returns a `Response` that streams in TypeScript, which also refuses a body with `GET` or `HEAD`; Go and Rust read the answer whole.
+
+Deploy:
+- A function is missing, and is created, on the code `CS_NOT_FOUND` in Go and on the status 404 in TypeScript and Rust.
+- A symbolic link whose target is an absolute path is refused by Go also when it leads inside the directory; TypeScript and Rust follow it there.
+- A member of the manifest of another type than its own, other than `name`, is an error in Go and Rust; TypeScript reads it as absent.
 
 ## Versions
 
