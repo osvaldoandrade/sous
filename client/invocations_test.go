@@ -149,8 +149,8 @@ func TestHTTPWithoutAPathOrAMethod(t *testing.T) {
 	}
 }
 
-// An error envelope came from the gateway; any other answer, whatever its
-// status, is the function's.
+// An error envelope in JSON came from the gateway; any other answer, whatever
+// its status, is the function's.
 func TestHTTPTellsTheGatewayFromTheFunction(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -167,6 +167,7 @@ func TestHTTPTellsTheGatewayFromTheFunction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			control, _ := gateway(t, func(w http.ResponseWriter, _ request) {
+				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
@@ -205,6 +206,57 @@ func TestHTTPReadsAMarkedAnswerAsTheFunctions(t *testing.T) {
 			}
 			if n := tokens.refreshes.Load(); n != 0 {
 				t.Errorf("the token was renewed %d times", n)
+			}
+		})
+	}
+}
+
+// Without the mark, as from a gateway older than it, an answer is the
+// gateway's own error only with a status of 400 or more, a JSON content type
+// and an envelope whose code starts with CS_. Any other answer is the
+// function's: it is no error, and no reason to renew a token or to send the
+// request again.
+func TestHTTPReadsAnUnmarkedAnswerAsTheGatewaysOnlyInItsEnvelope(t *testing.T) {
+	const envelope = `{"error":{"code":"CS_AUTHN_EXPIRED_TOKEN","message":"expired"}}`
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		gateways    bool
+	}{
+		{"the envelope of the gateway", 401, "application/json", envelope, true},
+		{"with a charset", 401, "application/json; charset=utf-8", envelope, true},
+		{"a JSON type by its suffix, in any case", 401, "Application/Problem+JSON", envelope, true},
+		{"the envelope as text", 401, "text/plain; charset=utf-8", envelope, false},
+		{"the envelope without a content type", 401, "", envelope, false},
+		{"a status below 400", 302, "application/json", envelope, false},
+		{"a code that is not of Sous", 401, "application/json", `{"error":{"code":"MINE","message":"my own"}}`, false},
+		{"a body that is no envelope", 401, "application/json", `{"error":"log in to this app"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens := &refresher{}
+			h := newHarness(t, func(w http.ResponseWriter, _ request) {
+				// A nil value keeps the server from guessing the type.
+				w.Header()["Content-Type"] = nil
+				if tc.contentType != "" {
+					w.Header().Set("Content-Type", tc.contentType)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}, func(o *Options) { o.TokenSource = tokens })
+			resp, err := h.c.Invocations.HTTP(context.Background(), WebRequest{Function: "fn", Ref: "prod", Method: http.MethodPost})
+			requests, refreshes := len(h.requests()), tokens.refreshes.Load()
+			if tc.gateways {
+				// The gateway's own 401 renews the token once, and the
+				// request is sent once more.
+				if ErrorCodeOf(err) != api.CodeAuthnExpiredToken || StatusOf(err) != tc.status || requests != 2 || refreshes != 1 {
+					t.Fatalf("%+v, %v after %d requests and %d renewals", resp, err, requests, refreshes)
+				}
+				return
+			}
+			if err != nil || resp.StatusCode != tc.status || string(resp.Body) != tc.body || requests != 1 || refreshes != 0 {
+				t.Fatalf("%+v, %v after %d requests and %d renewals", resp, err, requests, refreshes)
 			}
 		})
 	}
@@ -262,6 +314,8 @@ func TestHTTPRetriesOnlyWhatCannotRunTwice(t *testing.T) {
 					_, _ = w.Write([]byte("done"))
 					return
 				}
+				// The gateway answers its own errors in JSON.
+				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))

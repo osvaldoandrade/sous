@@ -158,7 +158,9 @@ type WebResponse struct {
 //
 // The gateway marks the answers of functions (api.HeaderAnswerFrom), so a
 // function may answer in the error envelope of Sous. Without the mark, as from
-// a gateway older than it, an answer in the error envelope is the gateway's.
+// a gateway older than it, an answer is the gateway's only with a status of
+// 400 or more, a JSON content type and an error envelope whose code starts
+// with CS_. An answer of the function never renews a token.
 //
 // A request with an Idempotency-Key runs the function once, so the client
 // may repeat it, whatever its method. Without a key only a GET or a HEAD is

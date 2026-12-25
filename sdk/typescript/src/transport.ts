@@ -205,14 +205,17 @@ export class Transport {
 }
 
 /**
- * The error of an answer of the gateway outside 2xx that is the gateway's own,
- * read from a copy of its body, or undefined when the answer is the
- * function's: the gateway marked it so with X-CS-Answer-From, or it does not
- * hold the error envelope of Sous. A gateway older than the mark leaves only
- * the envelope to go by.
+ * The error of an answer of the gateway that is the gateway's own, read from
+ * a copy of its body, or undefined when the answer is the function's. The
+ * gateway marks the answers of functions with X-CS-Answer-From. An answer
+ * without the mark, as every answer of a gateway older than it, is the
+ * gateway's only with a status of 400 or more, a JSON content type and the
+ * error envelope with a code that starts with CS_: a function may answer
+ * anything else, and its answer is never an error, a reason to renew a token
+ * or a reason to send the request again.
  */
 export async function envelopeError(response: Response): Promise<SousApiError | undefined> {
-  if (response.ok || response.headers.get("x-cs-answer-from") === "function" || !(response.headers.get("content-type") ?? "").includes("json")) {
+  if (response.status < 400 || response.headers.get("x-cs-answer-from") === "function" || !isJson(response.headers.get("content-type"))) {
     return undefined;
   }
   const text = await response
@@ -220,10 +223,16 @@ export async function envelopeError(response: Response): Promise<SousApiError | 
     .text()
     .catch(() => "");
   const envelope = parseEnvelope(text);
-  if (envelope === undefined || !/^CS_[A-Z0-9_]+$/.test(envelope.code)) {
+  if (envelope === undefined || !envelope.code.startsWith("CS_")) {
     return undefined;
   }
   return apiErrorFromBody(response, text);
+}
+
+/** Whether a Content-Type names JSON: application/json, or a type that ends in +json, whatever its case and its parameters. */
+function isJson(contentType: string | null): boolean {
+  const mediaType = (contentType ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return mediaType === "application/json" || mediaType.endsWith("+json");
 }
 
 /** Lets go of the body of an answer that is not read. */

@@ -267,23 +267,50 @@ fn message_of(status: u16, body: &[u8]) -> String {
     text.to_owned()
 }
 
-/// Whether an answer of the gateway outside 2xx is the gateway's own error and
-/// not the function's answer. The gateway marks the answers of functions with
-/// `X-CS-Answer-From: function`; without the mark, as from a gateway older than
-/// it, an answer in the error envelope is the gateway's.
-pub(crate) fn is_gateway_error(headers: &HeaderMap, body: &[u8]) -> bool {
-    !is_marked_as_function(headers) && is_envelope(body)
+/// Whether an answer of the gateway is the gateway's own error and not the
+/// function's answer. The gateway marks the answers of functions with
+/// `X-CS-Answer-From: function`. An answer without the mark, as every answer
+/// of a gateway older than it, is the gateway's only with a status of 400 or
+/// more, a JSON content type and the error envelope with a code that starts
+/// with `CS_`: a function may answer anything else, and its answer is never
+/// an error, a reason to renew a token or a reason to send the request again.
+pub(crate) fn is_gateway_error(status: u16, headers: &HeaderMap, body: &[u8]) -> bool {
+    may_be_gateway_error(status, headers) && is_envelope(body)
+}
+
+/// What the status and the headers of an answer of the gateway say of
+/// [`is_gateway_error`], before its body is read.
+pub(crate) fn may_be_gateway_error(status: u16, headers: &HeaderMap) -> bool {
+    status >= 400 && !is_marked_as_function(headers) && is_json(headers)
 }
 
 /// Whether the gateway marked an answer as the function's.
-pub(crate) fn is_marked_as_function(headers: &HeaderMap) -> bool {
+fn is_marked_as_function(headers: &HeaderMap) -> bool {
     headers
         .get("x-cs-answer-from")
         .is_some_and(|v| v.as_bytes() == b"function")
 }
 
+/// Whether the `Content-Type` of an answer names JSON: `application/json`, or
+/// a type that ends in `+json`, whatever its case and its parameters.
+fn is_json(headers: &HeaderMap) -> bool {
+    let Some(value) = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media_type = value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json" || media_type.ends_with("+json")
+}
+
 /// Whether a body is an error envelope of the API: an object `error` with a
-/// `code`.
+/// `code` that starts with `CS_`.
 fn is_envelope(body: &[u8]) -> bool {
     #[derive(Deserialize)]
     struct Envelope {
@@ -293,7 +320,7 @@ fn is_envelope(body: &[u8]) -> bool {
     struct Code {
         code: String,
     }
-    serde_json::from_slice::<Envelope>(body).is_ok_and(|e| !e.error.code.is_empty())
+    serde_json::from_slice::<Envelope>(body).is_ok_and(|e| e.error.code.starts_with("CS_"))
 }
 
 /// The `Retry-After` of an answer, in whole seconds as the API sends it.

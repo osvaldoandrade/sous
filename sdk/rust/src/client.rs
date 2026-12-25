@@ -244,48 +244,52 @@ impl Client {
                 }
                 Ok(answer) => {
                     let status = answer.status();
-                    // What the gateway marked as the function's is its answer.
-                    if request.gateway && crate::error::is_marked_as_function(answer.headers()) {
-                        return Ok(answer);
-                    }
-                    if status == StatusCode::UNAUTHORIZED && !renewed {
-                        if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
-                            renewed = true;
-                            if let Some(fresh) = source.renew(rejected).await? {
-                                token = Some(fresh);
-                                continue;
-                            }
-                        }
-                    }
-                    // The answer to a HEAD through the gateway has no body,
-                    // so its 429 or 503 may be the function's: it is not
-                    // repeated.
-                    let head_through_gateway = request.gateway && request.method == Method::HEAD;
-                    if matches!(
+                    let unauthorized = status == StatusCode::UNAUTHORIZED;
+                    let unavailable = matches!(
                         status,
                         StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-                    ) && repeatable
-                        && !head_through_gateway
-                        && attempt < policy.max_attempts()
-                    {
-                        let Some(wait) =
-                            policy.wait_after(crate::error::retry_after(answer.headers()), attempt)
-                        else {
+                    );
+                    if !unauthorized && !unavailable {
+                        return Ok(answer);
+                    }
+                    // Through the gateway only its own error asks for a new
+                    // token or for another attempt: any other answer is the
+                    // function's, and is returned as it is. The answer to a
+                    // HEAD has no body to tell the two apart, so it is the
+                    // function's.
+                    let answer = if request.gateway {
+                        if !crate::error::may_be_gateway_error(status.as_u16(), answer.headers()) {
                             return Ok(answer);
-                        };
-                        // Through the gateway only its own error counts: any
-                        // other answer is the function's, returned as it is.
-                        if request.gateway {
-                            let (answer, own_error) = buffer(answer).await?;
-                            if !own_error {
-                                return Ok(answer);
-                            }
-                        } else {
-                            drop(answer);
                         }
-                        sleep(wait).await;
-                        attempt += 1;
-                        continue;
+                        let (answer, own_error) = buffer(answer).await?;
+                        if !own_error {
+                            return Ok(answer);
+                        }
+                        answer
+                    } else {
+                        answer
+                    };
+                    if unauthorized {
+                        if !renewed {
+                            if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
+                                renewed = true;
+                                if let Some(fresh) = source.renew(rejected).await? {
+                                    token = Some(fresh);
+                                    continue;
+                                }
+                            }
+                        }
+                        return Ok(answer);
+                    }
+                    if repeatable && attempt < policy.max_attempts() {
+                        if let Some(wait) =
+                            policy.wait_after(crate::error::retry_after(answer.headers()), attempt)
+                        {
+                            drop(answer);
+                            sleep(wait).await;
+                            attempt += 1;
+                            continue;
+                        }
                     }
                     return Ok(answer);
                 }
@@ -346,7 +350,7 @@ async fn buffer(answer: reqwest::Response) -> Result<(reqwest::Response, bool)> 
     let version = answer.version();
     let headers = answer.headers().clone();
     let body = answer.bytes().await?;
-    let own_error = crate::error::is_gateway_error(&headers, &body);
+    let own_error = crate::error::is_gateway_error(status.as_u16(), &headers, &body);
     let mut rebuilt = http::Response::new(body);
     *rebuilt.status_mut() = status;
     *rebuilt.version_mut() = version;

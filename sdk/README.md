@@ -97,7 +97,9 @@ A call is retried on:
 
 Through the gateway, only the gateway's own 429 and 503 count. Any other answer is the function's, whatever its status, and is returned as it is. The same rule decides which answers of the gateway are errors, and which 401 renews the token:
 - an answer with the header `X-CS-Answer-From: function` is the function's, also when its body is in the error envelope;
-- without the header, an answer in the error envelope is the gateway's own error, and any other is the function's. Gateways older than the header send it on no answer.
+- without the header, an answer is the gateway's own error only when its status is 400 or more, its content type is JSON (`application/json`, or a type that ends in `+json`) and its body is the error envelope with a code that starts with `CS_`. Any other is the function's. Gateways older than the header send it on no answer.
+
+An answer of the function is never an error of the call, never renews a token and is never a reason to send the request again. The answer to a `HEAD` has no body to tell the two apart: through the gateway it is the function's, so a `HEAD` is retried after a network failure alone.
 
 It is never retried on 500 or 504: 504 means the function itself ran out of time.
 
