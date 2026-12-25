@@ -101,7 +101,7 @@ The call options take a key: `client.IdempotencyKey(k)` in Go, `{ idempotencyKey
 
 A call is retried on:
 - a network failure before any answer;
-- 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter.
+- 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter. `Retry-After` is a number of seconds or an HTTP date; one of 0, or of a time that has passed, counts as absent.
 
 Through the gateway, only the gateway's own 429 and 503 count. Any other answer is the function's, whatever its status, and is returned as it is. The same rule decides which answers of the gateway are errors, and which 401 renews the token:
 - an answer with the header `X-CS-Answer-From: function` is the function's, also when its body is in the error envelope;

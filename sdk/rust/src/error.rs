@@ -1,6 +1,6 @@
 //! The error of every call.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use reqwest::header::HeaderMap;
@@ -323,10 +323,30 @@ fn is_envelope(body: &[u8]) -> bool {
     serde_json::from_slice::<Envelope>(body).is_ok_and(|e| e.error.code.starts_with("CS_"))
 }
 
-/// The `Retry-After` of an answer, in whole seconds as the API sends it.
+/// The wait the `Retry-After` of an answer asks for: a number of seconds, as
+/// the API sends it, or an HTTP date, as a proxy in front of it may. `None`
+/// without the header, for one that is neither, and for a wait of 0 or a date
+/// that has passed, which ask for no wait of their own: a call then waits the
+/// backoff of its policy.
 pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    value.trim().parse::<u64>().ok().map(Duration::from_secs)
+    retry_after_at(headers, SystemTime::now())
+}
+
+/// [`retry_after`] at the time `now`.
+fn retry_after_at(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let wait = match value.parse::<u64>() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(_) => httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(now)
+            .ok()?,
+    };
+    (!wait.is_zero()).then_some(wait)
 }
 
 #[cfg(test)]
@@ -397,6 +417,36 @@ mod tests {
             Error::Api { message, .. } => assert!(message.len() <= MESSAGE_PREFIX_BYTES),
             other => panic!("not an API error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn retry_after_is_seconds_or_a_date_and_zero_is_none() {
+        // Mon, 21 Dec 2026 10:00:00 GMT.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        for (header, want) in [
+            ("3", Some(Duration::from_secs(3))),
+            (" 30 ", Some(Duration::from_secs(30))),
+            (
+                "Mon, 21 Dec 2026 10:00:02 GMT",
+                Some(Duration::from_secs(2)),
+            ),
+            // The forms of a date that HTTP once had.
+            (
+                "Monday, 21-Dec-26 10:01:00 GMT",
+                Some(Duration::from_secs(60)),
+            ),
+            ("Mon Dec 21 10:00:05 2026", Some(Duration::from_secs(5))),
+            ("0", None),
+            ("Mon, 21 Dec 2026 10:00:00 GMT", None),
+            ("Mon, 21 Dec 2026 09:59:00 GMT", None),
+            ("soon", None),
+            ("-1", None),
+            ("1.5", None),
+        ] {
+            let got = retry_after_at(&headers(&[("retry-after", header)]), now);
+            assert_eq!(got, want, "Retry-After: {header}");
+        }
+        assert_eq!(retry_after_at(&HeaderMap::new(), now), None);
     }
 
     #[test]
