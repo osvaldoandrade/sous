@@ -29,6 +29,9 @@ var moduleSource string
 // made.
 type interpreterRun struct {
 	memoryMB int
+	// fileBytes is how large a file it writes may grow: its memory, or the
+	// quota of its scratch directory when that is less (limitsSource).
+	fileBytes int64
 	// cpuSeconds is the limit of processor time of the process, and
 	// allowance what the invocation it serves now may use of it: all of it,
 	// unless the interpreter is kept (kept.go).
@@ -61,7 +64,7 @@ type interpreterRun struct {
 // (cs_runtime.py), which installs the module cs (cs_module.py) and serves
 // the requests. See runSource.
 func interpreter(ctx context.Context, python3, dir string, run *interpreterRun, stdout, stderr io.Writer, bridgeFiles []*os.File) *exec.Cmd {
-	bootstrap := closeInheritedSource() + limitsSource(run.memoryMB, run.cpuSeconds)
+	bootstrap := closeInheritedSource() + limitsSource(run.memoryMB, run.cpuSeconds, run.fileBytes)
 	if run.closeProc {
 		bootstrap += closeProcSource()
 	}

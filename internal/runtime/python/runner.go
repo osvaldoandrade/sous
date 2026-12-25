@@ -263,6 +263,7 @@ func (r *Runner) interpreterFor(ctx context.Context, key, python3 string, files 
 	}
 	run := &interpreterRun{
 		memoryMB:   memoryMB,
+		fileBytes:  min(int64(memoryMB)<<20, r.scratch),
 		cpuSeconds: allowance,
 		allowance:  allowance,
 		// On Linux an interpreter in namespaces of its own is out of sight

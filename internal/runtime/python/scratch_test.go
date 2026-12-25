@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -175,5 +176,39 @@ func TestTheMeasureOfAScratchDirectoryFollowsNoLinkOutOfIt(t *testing.T) {
 		if got := write(t, r, code, n+1, event); got.Runs != n+1 {
 			t.Fatalf("invocation %d = %+v: an interpreter with a link to 4 MB outside its scratch directory was not kept", n+1, got)
 		}
+	}
+}
+
+// No file a function writes grows beyond what its scratch directory may hold,
+// in namespaces of its own or not: the write that would pass it fails with
+// EFBIG, as one that would pass the memory of the function does.
+func TestAFileIsAtMostAsLargeAsTheScratchMayHold(t *testing.T) {
+	skipIfNoPython3(t)
+	grows := `
+import os, tempfile
+def handler(event, ctx):
+    path = os.path.join(tempfile.gettempdir(), "large")
+    try:
+        with open(path, "wb") as f:
+            for _ in range(4):
+                f.write(bytes(1 << 20))
+        return "wrote %d" % os.path.getsize(path)
+    except OSError as e:
+        return "stopped at %d: errno %d" % (os.path.getsize(path), e.errno)
+`
+	kinds := map[string]bool{"as the user of the server": false}
+	if isolation() == nil {
+		kinds["in namespaces of its own"] = true
+	}
+	for name, isolate := range kinds {
+		t.Run(name, func(t *testing.T) {
+			// 2 MB of scratch, and 64 MB of memory.
+			out := scratchRunner(t, 2, isolate, false).Execute(t.Context(), buildPyBundle(t, defaultManifest(), grows), defaultInvocation(10*time.Second))
+			var got string
+			body(t, out, &got)
+			if want := fmt.Sprintf("stopped at %d: %s", 2*mib, errno(syscall.EFBIG)); got != want {
+				t.Fatalf("a function that writes a file of 4 MB with 2 MB of scratch: %s, want %s", got, want)
+			}
+		})
 	}
 }
