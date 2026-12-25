@@ -95,7 +95,6 @@ func TestTheInvokerGivesFunctionsTheWorkflowsOfTheirTenant(t *testing.T) {
 		cfg.Plugins.Messaging.CodeQ.Credential = "key"
 		cfg.Plugins.Messaging.CodeQ.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
 		cfg.CSInvokerPool.Isolation.Mode = config.IsolationNone
-		cfg.CSCadencePoller.TenantDomains = domain.CadenceDomains{"acme": {"orders"}, "globex": {"shipping"}}
 		installation, err := invoke.NewInstallation(cfg, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -103,6 +102,7 @@ func TestTheInvokerGivesFunctionsTheWorkflowsOfTheirTenant(t *testing.T) {
 		var wiring runtime.Wiring
 		deps := roles.Deps{
 			Config: cfg, Store: &testutil.FakePersistence{}, Broker: &testutil.FakeMessaging{}, Secrets: secretsmemory.New(nil), Installation: installation,
+			CadenceDomains: domain.CadenceDomains{"acme": {"orders"}, "globex": {"shipping"}},
 			Runtimes: func(w runtime.Wiring) *runtime.Registry {
 				wiring = w
 				return testRuntimes(w)

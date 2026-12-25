@@ -167,7 +167,7 @@ func functionWorkflows(deps roles.Deps) runtime.CadenceWorkflows {
 	if deps.CadenceWorkflows == nil {
 		return nil
 	}
-	return hostservices.NewWorkflows(deps.CadenceWorkflows, deps.Config.CSCadencePoller.TenantDomains)
+	return hostservices.NewWorkflows(deps.CadenceWorkflows, deps.CadenceDomains)
 }
 
 // openBundles returns where the runtimes keep what they read from the bundles

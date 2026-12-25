@@ -36,7 +36,7 @@ func (s *server) publishService(r *http.Request) *publish.Service {
 		publish.Options{
 			MaxBundleBytes: limits.MaxBundleBytes,
 			DraftTTL:       time.Duration(limits.DraftTTLSeconds) * time.Second,
-			CadenceDomains: s.cfg.CSCadencePoller.TenantDomains,
+			CadenceDomains: s.cadenceDomains,
 		},
 	)
 }

@@ -51,7 +51,7 @@ func TestPublishChecksTheCadenceDomainsOfTheConfiguration(t *testing.T) {
 				MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 			}
 			s := newControlServer(store, &testutil.FakeMessaging{})
-			s.cfg.CSCadencePoller.TenantDomains = domain.CadenceDomains{"t_abc123": {"orders"}, "t_other": {"shipping"}}
+			s.cadenceDomains = domain.CadenceDomains{"t_abc123": {"orders"}, "t_other": {"shipping"}}
 			w := httptest.NewRecorder()
 			s.publishVersion(w, controlRequest(http.MethodPost, "/publish", `{"draft_id":"drf_1"}`, map[string]string{
 				"tenant": "t_abc123", "namespace": "ns1", "name": "starter",
