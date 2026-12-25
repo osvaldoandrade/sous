@@ -40,6 +40,8 @@ export interface Call {
   readonly idempotencyKey?: string | undefined;
   /** Never sends the call twice, even with an Idempotency-Key: a rotation of a signing key. */
   readonly noRetry?: boolean;
+  /** The X-Request-Id of every request of the call. */
+  readonly requestId?: string | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -67,6 +69,7 @@ export class Transport {
     const body = call.json !== undefined ? JSON.stringify(call.json) : call.body;
     const gateway = call.gateway === true;
     const idempotencyKey = keyOf(call);
+    const requestId = requestIdOf(call);
     const retryable = call.noRetry !== true && retryableMethod(method, idempotencyKey !== undefined, gateway);
     const ownAnswer = async (response: Response): Promise<boolean> =>
       !gateway || (method !== "HEAD" && (await envelopeError(response)) !== undefined);
@@ -81,7 +84,7 @@ export class Transport {
       if (source !== undefined && token === undefined) {
         token = await source.token({ signal });
       }
-      const headers = this.#headers(call, token, idempotencyKey);
+      const headers = this.#headers(call, token, idempotencyKey, requestId);
       let response: Response;
       try {
         response = await this.config.fetch(url, {
@@ -185,7 +188,7 @@ export class Transport {
     return search === "" ? base + call.path : `${base}${call.path}?${search}`;
   }
 
-  #headers(call: Call, token: string | undefined, idempotencyKey: string | undefined): Headers {
+  #headers(call: Call, token: string | undefined, idempotencyKey: string | undefined, requestId: string | undefined): Headers {
     const headers = new Headers(call.headers);
     headers.set("user-agent", this.config.userAgent);
     if (call.accept !== undefined && !headers.has("accept")) {
@@ -200,6 +203,9 @@ export class Transport {
     }
     if (idempotencyKey !== undefined) {
       headers.set("idempotency-key", idempotencyKey);
+    }
+    if (requestId !== undefined) {
+      headers.set("x-request-id", requestId);
     }
     return headers;
   }
@@ -247,6 +253,23 @@ export async function discard(response: Response): Promise<void> {
  */
 function keyOf(call: Call): string | undefined {
   return call.idempotencyKey?.trim() === "" ? undefined : call.idempotencyKey;
+}
+
+/**
+ * The X-Request-Id of a call, or undefined for an empty or blank one, which
+ * the server takes for none. One that a header cannot hold is refused, as
+ * the Rust SDK refuses it: anything but visible ASCII, spaces and tabs,
+ * which fetch would send as other bytes or not at all.
+ */
+function requestIdOf(call: Call): string | undefined {
+  const id = call.requestId;
+  if (id === undefined || /^[ \t]*$/.test(id)) {
+    return undefined;
+  }
+  if (!/^[\t\x20-\x7e]*$/.test(id)) {
+    throw new TypeError(`the requestId ${JSON.stringify(id)} holds characters that a header cannot: only visible ASCII, spaces and tabs`);
+  }
+  return id;
 }
 
 /**

@@ -42,6 +42,7 @@ export class InvocationsService extends Service {
       json: { ...request, mode: "sync" },
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -56,6 +57,7 @@ export class InvocationsService extends Service {
       json: { ...request, mode: "async" },
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -65,8 +67,8 @@ export class InvocationsService extends Service {
    * running). The signal ends the wait.
    */
   async wait(activationId: string, options: RequestOptions = {}): Promise<Activation> {
-    const { signal } = options;
-    return untilFinal(() => this.#activations.get(activationId, { wait: holdFor, signal }), signal);
+    const { signal, requestId } = options;
+    return untilFinal(() => this.#activations.get(activationId, { wait: holdFor, signal, requestId }), signal);
   }
 
   /**
@@ -97,6 +99,7 @@ export class InvocationsService extends Service {
       body: options.body,
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
     if (response.ok) {
       return response;

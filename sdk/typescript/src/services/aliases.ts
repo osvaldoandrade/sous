@@ -14,6 +14,7 @@ export class AliasesService extends Service {
       json: { version },
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -23,6 +24,7 @@ export class AliasesService extends Service {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions/${name}/aliases/${alias}`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -38,6 +40,7 @@ export class AliasesService extends Service {
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions/${name}/aliases`,
       query: pageQuery(options),
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -47,6 +50,7 @@ export class AliasesService extends Service {
       method: "DELETE",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions/${name}/aliases/${alias}`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 }

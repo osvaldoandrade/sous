@@ -28,6 +28,7 @@ export class AuditService extends Service {
       path: path`/v1/tenants/${this.tenant}/audit`,
       query: { since: filter.since, actor: filter.actor, action: filter.action, ...pageQuery(filter) },
       signal: filter.signal,
+      requestId: filter.requestId,
     });
   }
 }

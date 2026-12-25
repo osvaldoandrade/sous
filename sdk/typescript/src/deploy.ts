@@ -98,7 +98,8 @@ export async function deployFunction(
   source: FunctionSource,
   options: DeployOptions,
 ): Promise<DeployResult> {
-  const { signal } = options;
+  // Each step carries the signal and the request id of the deploy.
+  const { signal, requestId } = options;
   const manifestContent = source.files[manifestFile];
   if (manifestContent === undefined) {
     throw new SousError(`the files of a function must hold ${manifestFile}`);
@@ -129,14 +130,14 @@ export async function deployFunction(
   let record: FunctionRecord;
   let created = false;
   try {
-    record = (await services.functions.get(name, { signal })).function;
+    record = (await services.functions.get(name, { signal, requestId })).function;
   } catch (error) {
     // A missing function is told by its code: a 404 with another, such as
     // that of a server without the route, says nothing of the function.
     if (!(error instanceof SousApiError && error.code === "CS_NOT_FOUND")) {
       throw error;
     }
-    record = await services.functions.create({ name, runtime, entry, handler: "default" }, { signal, idempotencyKey: createKey });
+    record = await services.functions.create({ name, runtime, entry, handler: "default" }, { signal, requestId, idempotencyKey: createKey });
     created = true;
   }
   // The record of a function keeps the runtime it was created with, and the
@@ -148,7 +149,7 @@ export async function deployFunction(
     throw new SousError(`function ${name} runs on ${existing}, and its manifest names ${runtime}`);
   }
 
-  const draft = await services.functions.uploadDraft(name, { files: source.files }, { signal });
+  const draft = await services.functions.uploadDraft(name, { files: source.files }, { signal, requestId });
   // The signature covers this configuration, which the publish sends whole.
   const config = deployConfig(manifest, options.config);
   const signature =
@@ -158,10 +159,10 @@ export async function deployFunction(
   const version = await services.versions.publish(
     name,
     { draft_id: draft.draft_id, config },
-    { signal, signature, idempotencyKey: publishKey },
+    { signal, requestId, signature, idempotencyKey: publishKey },
   );
   const alias =
-    options.alias === undefined ? undefined : await services.aliases.set(name, options.alias, version.version, { signal });
+    options.alias === undefined ? undefined : await services.aliases.set(name, options.alias, version.version, { signal, requestId });
   return { function: record, created, draft, version, alias };
 }
 

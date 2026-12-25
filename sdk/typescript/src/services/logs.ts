@@ -51,6 +51,7 @@ export class LogsService extends Service {
       path: path`/v1/tenants/${this.tenant}/activations/${activationId}/logs`,
       query: pageQuery(options),
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -115,7 +116,7 @@ export class LogsService extends Service {
         await sleep(settle, signal);
         continue;
       }
-      final = await this.#ended(activationId, read, signal);
+      final = await this.#ended(activationId, read, options);
       // A server that answered at once, without holding the read, is not
       // asked again at once.
       if (final || Date.now() - started >= heldAtLeastMs) {
@@ -130,9 +131,9 @@ export class LogsService extends Service {
    * Whether the activation ended, read at once. One that is not on record
    * has not, when the follower already read lines of its log.
    */
-  async #ended(activationId: string, read: boolean, signal: AbortSignal | undefined): Promise<boolean> {
+  async #ended(activationId: string, read: boolean, options: LogReadOptions): Promise<boolean> {
     try {
-      return !isPending((await this.#activations.get(activationId, { signal })).status);
+      return !isPending((await this.#activations.get(activationId, { signal: options.signal, requestId: options.requestId })).status);
     } catch (error) {
       if (read && error instanceof SousApiError && error.code === "CS_NOT_FOUND") {
         return false;
@@ -158,6 +159,7 @@ export class LogsService extends Service {
       query: { format: "ndjson", wait, cursor, limit: options.limit },
       accept: "application/x-ndjson",
       signal,
+      requestId: options.requestId,
     };
     const response = await this.transport.request(call);
     let entries = 0;

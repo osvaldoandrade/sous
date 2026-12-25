@@ -11,6 +11,7 @@ export class EgressService extends Service {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/egress-policy`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -22,6 +23,7 @@ export class EgressService extends Service {
       json: policy,
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 }

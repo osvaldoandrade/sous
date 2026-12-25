@@ -58,11 +58,13 @@ const login = new SousClient({ baseUrl: "http://localhost:8080", tokenSource });
 const sous = login.withTenant((await login.auth.whoami()).tenant);
 ```
 
-Every method takes a last argument of options with a `signal`, an `AbortSignal` that ends the call, its retries and its waits:
+Every method takes a last argument of options with a `signal`, an `AbortSignal` that ends the call, its retries and its waits, and a `requestId`, the `X-Request-Id` of the call, which the server writes in its log and in the `requestId` of an error, as `client.RequestID` of the Go SDK and `.request_id` of the Rust SDK send it:
 
 ```ts
-const fn = await sous.functions.get("hello", { signal: AbortSignal.timeout(5_000) });
+const fn = await sous.functions.get("hello", { signal: AbortSignal.timeout(5_000), requestId: "release-42" });
 ```
+
+Every request of the call carries the `requestId`: each attempt, and each page that a list or a log reads. Without one, or with an empty one, the server makes one. One that a header cannot hold, anything but visible ASCII, spaces and tabs, is a `TypeError`, before anything is sent.
 
 The services are `health`, `info`, `auth`, `namespaces`, `functions`, `versions`, `aliases`, `invocations`, `activations`, `logs`, `schedules`, `workers`, `subscriptions`, `egress`, `audit` and `signingKeys`. Their methods are those of the table in [`sdk/README.md`](../README.md#services-and-methods), in camelCase: `sous.signingKeys.rotate()`, `sous.versions.sbom(...)`.
 

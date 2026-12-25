@@ -48,6 +48,7 @@ export class ActivationsService extends Service {
         ...pageQuery(filter),
       },
       signal: filter.signal,
+      requestId: filter.requestId,
     });
   }
 
@@ -58,6 +59,7 @@ export class ActivationsService extends Service {
       path: path`/v1/tenants/${this.tenant}/activations/${activationId}`,
       query: { wait: options.wait },
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -67,6 +69,7 @@ export class ActivationsService extends Service {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/activations/${activationId}/tree`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 }

@@ -54,6 +54,7 @@ export class FunctionsService extends Service {
       json: request,
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -69,6 +70,7 @@ export class FunctionsService extends Service {
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions`,
       query: pageQuery(options),
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -79,6 +81,7 @@ export class FunctionsService extends Service {
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions/${name}`,
       query: { include_deleted: options.includeDeleted === true ? "true" : undefined },
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -88,6 +91,7 @@ export class FunctionsService extends Service {
       method: "DELETE",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions/${name}`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -105,6 +109,7 @@ export class FunctionsService extends Service {
         headers: { "content-type": draft.format === "tar" ? "application/x-tar" : "application/gzip" },
         idempotencyKey: options.idempotencyKey,
         signal: options.signal,
+        requestId: options.requestId,
       });
     }
     const files: Record<string, string> = {};
@@ -117,6 +122,7 @@ export class FunctionsService extends Service {
       json: { files },
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 

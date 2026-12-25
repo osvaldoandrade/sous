@@ -33,6 +33,7 @@ export class VersionsService extends Service {
       headers: options.signature === undefined ? undefined : { "x-cs-signature": options.signature },
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -48,6 +49,7 @@ export class VersionsService extends Service {
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions/${name}/versions`,
       query: pageQuery(options),
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -57,6 +59,7 @@ export class VersionsService extends Service {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions/${name}/versions/${version}`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -70,6 +73,7 @@ export class VersionsService extends Service {
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/functions/${name}/versions/${version}/sbom`,
       accept: "application/vnd.cyclonedx+json",
       signal: options.signal,
+      requestId: options.requestId,
     };
     const response = await this.transport.request(call);
     return options.as === "bytes" ? this.transport.bytes(call, response) : this.transport.text(call, response);

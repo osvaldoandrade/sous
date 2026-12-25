@@ -6,6 +6,6 @@ import { Service } from "./service.js";
 export class InfoService extends Service {
   /** `GET /v1/info` (getInfo): the release, the API version, limits and features. Needs no token. */
   async get(options: RequestOptions = {}): Promise<Info> {
-    return this.transport.json({ method: "GET", path: "/v1/info", anonymous: true, signal: options.signal });
+    return this.transport.json({ method: "GET", path: "/v1/info", anonymous: true, signal: options.signal, requestId: options.requestId });
   }
 }
