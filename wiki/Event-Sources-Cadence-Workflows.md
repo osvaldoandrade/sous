@@ -131,7 +131,7 @@ A cancel request only asks: the run that gets it has a `WorkflowExecutionCancelR
 
 ### Domains
 
-Cadence knows no tenants: whoever names a domain may start workflows in it and signal or cancel its runs. So a workflow names no domain other than its run's in `executeChild`, `signalExternal` and `cancelExternal`: a call that names another domain throws a `TypeError`, `executeChild: the domain "<domain>" is not one this workflow may use`, which fails the decision task unless the function catches it.
+Cadence knows no tenants. A workflow may name a domain other than its run's, in `executeChild`, `signalExternal` and `cancelExternal`, only when the tenant of its binding owns that domain, by `cs_cadence_poller.tenant_domains` (see the [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). A call that names another domain throws a `TypeError`: `executeChild: the domain "<domain>" is not one this workflow may use`, which fails the decision task unless the function catches it. A tenant that the configuration leaves out reaches the domain of its runs alone.
 
 ## Continue as new
 
@@ -155,7 +155,7 @@ A run that cannot decide fails its decision task: the poller answers `RespondDec
 
 - the function throws, or its promise rejects, with anything other than what `cs.workflow.fail` or `cs.workflow.continueAsNew` throws; an activity failure that the function does not catch is such a rejection;
 - the history contradicts the code: at an activity ID, the history has another activity type than the one the function schedules there;
-- the history contradicts the code at a child workflow, a signal or a cancel request (see [Calls to other runs](#calls-to-other-runs)), or the function names a domain other than its run's (see [Domains](#domains)) and does not catch the `TypeError`;
+- the history contradicts the code at a child workflow, a signal or a cancel request (see [Calls to other runs](#calls-to-other-runs)), or the function names a domain its tenant does not own (see [Domains](#domains)) and does not catch the `TypeError`;
 - the function makes more than 10,000 calls of the workflow API in one run, or runs for more than 5 seconds;
 - the source does not load, has no default export, or returns a value that cannot be encoded as JSON;
 - the workflow type is not in `activity_map`, the function is deleted, the version does not resolve or does not allow the poller (`role_missing`), the bundle does not verify, or its manifest does not say it is a workflow.
