@@ -18,8 +18,9 @@ import (
 // trailer.
 var errNoTrailer = errors.New("the log stream ended before its trailer")
 
-// followGraceReads is how many empty pages Follow reads, at growing pauses,
-// once the activation ended: its log is stored with its end or right after it.
+// followGraceReads is how many more times Follow reads a log, once the
+// activation ended, after a page without a line: minPollPause apart, then
+// twice as long each time. Its log is stored with its end or right after it.
 const followGraceReads = 3
 
 // LogsService reads and follows the logs of the activations of the client's
@@ -101,8 +102,10 @@ func (s *LogsService) List(ctx context.Context, activationID string, opts ListOp
 // read of the log asks the server to hold its answer until there is a line
 // (?wait=), so that the lines of a function whose log is live come as they
 // are written; after a page without one, the activation is read to learn
-// whether it ended. An error is yielded last, the error of ctx included when
-// it ends first.
+// whether it ended. Once it did, its log, which is stored with its end or
+// right after it, is read again at once, and after a page without a line
+// three more times at most, 100, 200 and 400 ms apart. An error is yielded
+// last, the error of ctx included when it ends first.
 func (s *LogsService) Follow(ctx context.Context, activationID string, opts ListOptions) iter.Seq2[api.LogEntry, error] {
 	return func(yield func(api.LogEntry, error) bool) {
 		fail := func(err error) { yield(api.LogEntry{}, err) }
@@ -165,7 +168,8 @@ type follower struct {
 // held the read until its wait was over, and the activation is read to learn
 // whether it ended. A server that answered at once is not asked again at
 // once. Once the activation ended, its log is stored with its end or right
-// after it: a few more empty pages, at growing pauses, end the follow.
+// after it: it is read again three more times at most, 100, 200 and 400 ms
+// apart, counted from the end whatever lines come between.
 func (f *follower) afterEmptyPage(ctx context.Context, started time.Time) error {
 	c := f.s.c
 	if f.ended {
@@ -174,7 +178,7 @@ func (f *follower) afterEmptyPage(ctx context.Context, started time.Time) error 
 			f.done = true
 			return nil
 		}
-		return f.wait(ctx)
+		return f.sleep(ctx, minPollPause<<(f.emptyAfterEnd-1))
 	}
 	activation, err := c.Activations.wait(ctx, f.activationID, 0, nil)
 	switch {
@@ -194,10 +198,18 @@ func (f *follower) afterEmptyPage(ctx context.Context, started time.Time) error 
 
 // wait pauses before the next read, and doubles the pause up to its bound.
 func (f *follower) wait(ctx context.Context) error {
-	if err := f.s.c.t.sleep(ctx, f.pause); err != nil {
-		return fmt.Errorf("sous: follow the log of %s: %w", f.activationID, err)
+	if err := f.sleep(ctx, f.pause); err != nil {
+		return err
 	}
 	f.pause = min(2*f.pause, maxPollPause)
+	return nil
+}
+
+// sleep pauses for d before the next read.
+func (f *follower) sleep(ctx context.Context, d time.Duration) error {
+	if err := f.s.c.t.sleep(ctx, d); err != nil {
+		return fmt.Errorf("sous: follow the log of %s: %w", f.activationID, err)
+	}
 	return nil
 }
 
