@@ -37,6 +37,24 @@ pub(crate) fn user_agent(own: Option<&str>) -> Result<HeaderValue> {
     })
 }
 
+/// The header that names a call in the logs of the server.
+const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+
+/// The `X-Request-Id` of the request id `id`: none for an id that is empty
+/// or only white space, as in the Go and TypeScript SDKs, and
+/// [`Error::InvalidArgument`] for one with a character other than visible
+/// ASCII, a space or a tab, which a header cannot hold.
+pub(crate) fn request_id_header(id: &str) -> Result<Option<HeaderValue>> {
+    if id.trim().is_empty() {
+        return Ok(None);
+    }
+    HeaderValue::from_str(id).map(Some).map_err(|_| {
+        Error::InvalidArgument(format!(
+            "the request id {id:?} holds characters a header cannot"
+        ))
+    })
+}
+
 /// The namespace of namespaced calls when none is given.
 pub const DEFAULT_NAMESPACE: &str = "default";
 
@@ -562,9 +580,21 @@ impl<T> Call<T> {
     }
 
     /// Sends `X-Request-Id`, which the server logs the call under and echoes in
-    /// its errors.
-    pub fn request_id(self, id: impl AsRef<str>) -> Self {
-        self.header("x-request-id", id.as_ref())
+    /// its errors. An id that is empty or only white space sends none. One
+    /// with a character other than visible ASCII, a space or a tab, which a
+    /// header cannot hold, fails the call with [`Error::InvalidArgument`]
+    /// before anything is sent.
+    pub fn request_id(mut self, id: impl AsRef<str>) -> Self {
+        match request_id_header(id.as_ref()) {
+            Ok(Some(value)) => {
+                if let Ok(request) = &mut self.request {
+                    request.headers.insert(X_REQUEST_ID, value);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => self.request = Err(err),
+        }
+        self
     }
 
     /// Makes the call fail with `err` when it is awaited.

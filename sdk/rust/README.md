@@ -102,6 +102,8 @@ let function = client
 # }
 ```
 
+`request_id` sends `X-Request-Id`, which the server logs the call under: an id that is empty or only white space sends none, and one with a character other than visible ASCII, a space or a tab fails the call with `Error::InvalidArgument` before anything is sent.
+
 Dropping the future cancels the call; wrap it in `tokio::time::timeout` to bound it.
 
 ## Errors
