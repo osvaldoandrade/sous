@@ -34,7 +34,7 @@ Production deployments scrape stdout through a node-level collector (fluent-bit,
 
 ## Metrics
 
-Every listener of the server serves a Prometheus endpoint at `/metrics`: `cs_control.http.addr`, `cs_http_gateway.http.addr`, `cs_invoker_pool.http.addr`, and `:8084` for the Cadence poller. The endpoint is unauthenticated; operators put it behind a NetworkPolicy or a service mesh allowlist. The measurements are in `internal/observability/metrics.go`.
+Every listener of the server serves a Prometheus endpoint at `/metrics`: `cs_control.http.addr`, `cs_http_gateway.http.addr`, `cs_invoker_pool.http.addr`, and `cs_cadence_poller.http.addr` (`:8084` when left out) for the Cadence poller. The endpoint is unauthenticated; operators put it behind a NetworkPolicy or a service mesh allowlist. The measurements are in `internal/observability/metrics.go`.
 
 ### Scrape each process once
 

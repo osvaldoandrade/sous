@@ -38,6 +38,7 @@ func validConfigForTests() Config {
 	cfg.CSControl.HTTP.Addr = ":8080"
 	cfg.CSHTTPGateway.HTTP.Addr = ":8081"
 	cfg.CSInvokerPool.HTTP.Addr = ":8082"
+	cfg.CSCadencePoller.HTTP.Addr = ":8084"
 	cfg.CSControl.Limits.MaxBundleBytes = 1024
 	cfg.CSControl.Limits.DraftTTLSeconds = 60
 	cfg.CSControl.Limits.ActTTLSeconds = 120
@@ -67,6 +68,7 @@ func TestValidateBranches(t *testing.T) {
 		{"missing cs_control addr", func(c *Config) { c.CSControl.HTTP.Addr = "" }, "cs_control.http.addr is required"},
 		{"missing cs_http_gateway addr", func(c *Config) { c.CSHTTPGateway.HTTP.Addr = "" }, "cs_http_gateway.http.addr is required"},
 		{"missing cs_invoker_pool addr", func(c *Config) { c.CSInvokerPool.HTTP.Addr = "" }, "cs_invoker_pool.http.addr is required"},
+		{"missing cs_cadence_poller addr", func(c *Config) { c.CSCadencePoller.HTTP.Addr = "" }, "cs_cadence_poller.http.addr is required"},
 		{"negative cs_control write timeout", func(c *Config) { c.CSControl.HTTP.WriteTimeoutMS = -1 }, "cs_control.http.write_timeout_ms must not be negative"},
 		{"negative cs_http_gateway read timeout", func(c *Config) { c.CSHTTPGateway.HTTP.ReadTimeoutMS = -1 }, "cs_http_gateway.http.read_timeout_ms must not be negative"},
 		{"negative cs_http_gateway idle timeout", func(c *Config) { c.CSHTTPGateway.HTTP.IdleTimeoutMS = -1 }, "cs_http_gateway.http.idle_timeout_ms must not be negative"},

@@ -39,13 +39,19 @@ type cadenceTest struct {
 }
 
 // withCadence runs the installation with the cadence role, against the
-// Cadence of make cadence-up.
+// Cadence of make cadence-up. The poller serves its probes on a port of its
+// own, as the other roles of the installation do, so that installations of
+// tests do not meet on the port of the example.
 func withCadence(in *installation, config string) string {
 	in.roles = []string{"control,gateway,invoker,cadence"}
 	in.env = append(in.env, "CS_CADENCE_ADDR="+stackEnv(in.t, "SOUS_CADENCE_ADDR"))
-	// The poller serves its probes on :8084.
-	in.ready = append(in.ready, "http://127.0.0.1:8084/readyz")
-	return config
+	const example = "addr: :8084\n"
+	if !strings.Contains(config, example) {
+		in.t.Fatal("the configuration has no address for the Cadence poller")
+	}
+	addr := freeAddr(in.t)
+	in.ready = append(in.ready, "http://"+addr+"/readyz")
+	return strings.Replace(config, example, "addr: "+addr+"\n", 1)
 }
 
 func newCadenceTest(t *testing.T) *cadenceTest {

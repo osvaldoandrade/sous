@@ -111,6 +111,8 @@ func newPoller(deps roles.Deps, logger *observability.Logger) *poller {
 	}
 }
 
+// serveHTTP serves the probes and the metrics of the role, where the
+// configuration says (cs_cadence_poller.http.addr), until ctx ends.
 func (p *poller) serveHTTP(ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", p.metrics.Handler())
@@ -127,5 +129,6 @@ func (p *poller) serveHTTP(ctx context.Context) error {
 		}
 		_, _ = w.Write([]byte("ready"))
 	})
-	return roles.Serve(ctx, &http.Server{Addr: ":8084", Handler: mux, ReadHeaderTimeout: 10 * time.Second}, p.cfg.ShutdownGrace())
+	server := &http.Server{Addr: p.cfg.CSCadencePoller.HTTP.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	return roles.Serve(ctx, server, p.cfg.ShutdownGrace())
 }

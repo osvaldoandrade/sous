@@ -213,9 +213,10 @@ The settings are in `cs_cadence_poller`; [Configuration Reference](Operators-Con
 - `cadence.addr`: the frontend's gRPC API, `host:port` (port 7833 when left out). `CS_CADENCE_ADDR` overrides it. Every process that runs the `cadence` or the `invoker` role needs it.
 - `cadence.identity`: the name the process gives Cadence in its answers and heartbeats. Polls carry the binding's `worker_id`.
 - `cadence.tls`: TLS to the frontend.
+- `http.addr`: where the poller listens, `:8084` when left out.
 - `refresh_seconds`, `heartbeat.max_per_second`, `limits.max_inflight_tasks_default`.
 
-The poller serves `/healthz`, `/readyz` and `/metrics` on port 8084, which is fixed. `/readyz` checks the storage and the queue; it does not call Cadence.
+The poller serves `/healthz`, `/readyz` and `/metrics` at `cs_cadence_poller.http.addr`, port 8084 unless the configuration names another. `/readyz` checks the storage and the queue; it does not call Cadence.
 
 ## Observability
 

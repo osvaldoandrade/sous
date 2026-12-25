@@ -171,6 +171,10 @@ config: |
         # cert_file: /etc/cadence/client.pem
         # key_file: /etc/cadence/client.key
         # server_name: cadence-frontend
+    # Where cs-cadence-poller serves its probes and its metrics: the port
+    # service.cadencePoller names for its Service and its probes.
+    http:
+      addr: :8084
     refresh_seconds: 10
     heartbeat:
       max_per_second: 2

@@ -56,7 +56,7 @@ make stack-config
 
 This one process is a whole installation: the control plane on `:8080`, the HTTP gateway on `:8081` and the invoker on `:8082`. Schedules need no process of their own, because codeQ produces their ticks. The invoker runs each function in a process of its own, which it starts from `bin/cs-server` itself, so there is nothing else to build; `ps` shows these as children of the server. The configuration that `make stack-config` writes takes `cs_invoker_pool.isolation.mode: process` from config.example.yaml; set `mode: none` there to run the functions inside the invoker. See [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
 
-`--roles` chooses what a process does. The roles are `control`, `gateway`, `invoker` and `cadence`, and the default is `control,gateway,invoker`. A name the server does not know is refused before anything starts. To run the Cadence poller, name it, alone or added to the list; it listens on `:8084` and needs a Cadence at `cs_cadence_poller.cadence.addr`:
+`--roles` chooses what a process does. The roles are `control`, `gateway`, `invoker` and `cadence`, and the default is `control,gateway,invoker`. A name the server does not know is refused before anything starts. To run the Cadence poller, name it, alone or added to the list; it listens on `cs_cadence_poller.http.addr`, `:8084` in the example, and needs a Cadence at `cs_cadence_poller.cadence.addr`:
 
 ```sh
 ./bin/cs-server --config .stack/run/sous.yaml --roles control,gateway,invoker,cadence

@@ -88,7 +88,7 @@ Before starting the stack, a developer should confirm that nothing on the workst
 - `8082` — the invoker: health, metrics, and the internal endpoint that the other roles call when the invoker runs in another process.
 - `8084` — the Cadence poller's health and metrics, only when the `cadence` role is started.
 
-Each role keeps its own listener, also when one process has several roles, and each listener serves `/healthz`, `/readyz` and `/metrics`. Nothing listens on `8083` any more: it was the port of the scheduler, which no longer exists. The ports of the server can be changed in the configuration (`cs_control.http.addr`, `cs_http_gateway.http.addr`, `cs_invoker_pool.http.addr`), except `8084`, which is fixed. `SOUS_STACK_REDIS_PORT`, `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CEFASDB_PORT` and `SOUS_STACK_CEFASDB_HTTP_PORT` change those of the stack; the addresses in the configuration must match.
+Each role keeps its own listener, also when one process has several roles, and each listener serves `/healthz`, `/readyz` and `/metrics`. Nothing listens on `8083` any more: it was the port of the scheduler, which no longer exists. The ports of the server can be changed in the configuration (`cs_control.http.addr`, `cs_http_gateway.http.addr`, `cs_invoker_pool.http.addr` and `cs_cadence_poller.http.addr`). `SOUS_STACK_REDIS_PORT`, `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CEFASDB_PORT` and `SOUS_STACK_CEFASDB_HTTP_PORT` change those of the stack; the addresses in the configuration must match.
 
 ## Network egress from user code
 
