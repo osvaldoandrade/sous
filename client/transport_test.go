@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/osvaldoandrade/sous/api"
@@ -381,6 +382,62 @@ func TestANetworkFailureIsRetriedWhenTheCallIsRepeatable(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Errorf("error %v", err)
+			}
+		})
+	}
+}
+
+// zeros is an endless body of zero bytes.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+// A call that may be repeated is repeated after an attempt that got no
+// complete answer: no answer at all, or an answer whose body broke off while
+// it was read. An answer longer than the client reads is the final error of
+// the call: the same request would get it again.
+func TestOnlyAnIncompleteAnswerIsRepeated(t *testing.T) {
+	answer := func(r *http.Request, body io.Reader) *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body), Request: r}
+	}
+	for _, tc := range []struct {
+		name     string
+		first    func(r *http.Request) (*http.Response, error)
+		requests int32
+		tooLarge bool
+	}{
+		{"no answer", func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("connection reset by peer")
+		}, 2, false},
+		{"a body that broke off", func(r *http.Request) (*http.Response, error) {
+			return answer(r, io.MultiReader(strings.NewReader(`{"na`), iotest.ErrReader(io.ErrUnexpectedEOF))), nil
+		}, 2, false},
+		{"an answer longer than the client reads", func(r *http.Request) (*http.Response, error) {
+			return answer(r, io.LimitReader(zeros{}, maxAnswerBytes+1)), nil
+		}, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent atomic.Int32
+			h := newHarness(t, nil, func(o *Options) {
+				o.HTTPClient = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+					if sent.Add(1) == 1 {
+						return tc.first(r)
+					}
+					return answer(r, strings.NewReader(`{"name":"nightly"}`)), nil
+				})}
+			})
+			got, err := h.c.Schedules.Get(context.Background(), "nightly")
+			if sent.Load() != tc.requests {
+				t.Errorf("%d requests, want %d", sent.Load(), tc.requests)
+			}
+			if tc.tooLarge {
+				if !errors.Is(err, ErrAnswerTooLarge) {
+					t.Errorf("error %v, want ErrAnswerTooLarge", err)
+				}
+				return
+			}
+			if err != nil || got.Name != "nightly" {
+				t.Errorf("%+v, %v", got, err)
 			}
 		})
 	}

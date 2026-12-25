@@ -166,7 +166,7 @@ type WebResponse struct {
 // A request with an Idempotency-Key runs the function once, so the client
 // may repeat it, whatever its method. Without a key only a GET or a HEAD is
 // repeated: the function behind the other methods may not be idempotent. A
-// request is repeated after a network failure that left it without an
+// request is repeated after a network failure that left it without a complete
 // answer, and after the gateway's own 429 or 503; a
 // status of the function is its answer, and never repeated. The answer to a
 // HEAD has no body to tell the two apart, so a HEAD is repeated after a

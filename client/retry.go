@@ -22,13 +22,15 @@ const (
 // methods reach a function that may not be idempotent. SigningKeys.Rotate is
 // never repeated.
 //
-// A call is repeated after a network failure that left it without an
-// answer, and after an answer 429 or 503, which say that nothing ran;
-// through the gateway, only when that answer is the gateway's own error, not
-// the function's (see InvocationsService.HTTP). It waits for the Retry-After of the answer when there is
-// one, and otherwise for an exponential backoff with jitter. It is never
-// repeated after 500 or 504: 504 means that the function itself ran out of
-// time.
+// A call is repeated after an attempt that got no complete answer, a network
+// failure before any answer or a body that broke off while it was read, and
+// after an answer 429 or 503, which say that nothing ran; through the
+// gateway, only when that answer is the gateway's own error, not the
+// function's (see InvocationsService.HTTP). It waits for the Retry-After of
+// the answer when there is one, and otherwise for an exponential backoff with
+// jitter. It is never repeated after 500 or 504: 504 means that the function
+// itself ran out of time. Nor is it after an answer longer than the client
+// reads (ErrAnswerTooLarge): the same request would get it again.
 type RetryPolicy struct {
 	// MaxAttempts is the most attempts of a call, the first included: 3 when
 	// 0. 1 turns retries off.

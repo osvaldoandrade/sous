@@ -21,7 +21,8 @@ var ErrNoTenant = errors.New("sous: the client has no tenant: set Options.Tenant
 var ErrInvalidArgument = errors.New("sous: invalid argument")
 
 // ErrAnswerTooLarge is the cause of the error of a call whose answer is larger
-// than the client reads.
+// than the client reads. The call is not repeated after it: the same request
+// would get the same answer.
 var ErrAnswerTooLarge = errors.New("sous: the answer is larger than the client reads")
 
 // APIError is an answer of the API outside 2xx. Its fields come from the

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -123,7 +124,10 @@ func (t *transport) do(ctx context.Context, c *call, opts []CallOption) (*answer
 		fresh = false
 		a, err := t.send(ctx, c, target, header, token)
 		if err != nil {
-			if ctx.Err() == nil && retry && attempt < attempts {
+			// An attempt without a complete answer is repeated: one that got
+			// no answer, or one whose body broke off. An answer longer than
+			// the client reads is not: the same request would get it again.
+			if ctx.Err() == nil && retry && attempt < attempts && !errors.Is(err, ErrAnswerTooLarge) {
 				if werr := t.wait(ctx, t.retry.backoff(attempt, t.jitter)); werr == nil {
 					continue
 				}
