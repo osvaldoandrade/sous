@@ -378,7 +378,8 @@ paths:
         subscriptions and its activities in worker bindings are removed; then
         its aliases, versions, drafts and record. Version numbers are never
         reused: a function created again under the name goes on from the last
-        number. A function that does not exist, or whose delete finished, is
+        number, and gets no version of a publish of the deleted function still
+        under way. A function that does not exist, or whose delete finished, is
         404 CS_NOT_FOUND; deleting again finishes a delete that stopped midway.
         The answer is 204 without a body.
       security:
@@ -484,7 +485,10 @@ paths:
       summary: Publish a draft as a new version
       description: >-
         Requires the action cs:function:publish. The function must exist and
-        not be deleted, and the draft must exist (404 CS_NOT_FOUND). The draft's
+        not be deleted, and the draft must exist (404 CS_NOT_FOUND); a delete
+        of the function that comes before the version is stored is 404
+        CS_NOT_FOUND too, and a function created again under the name
+        meanwhile does not get the version. The draft's
         manifest.json is validated (400 CS_VALIDATION_MANIFEST_INVALID), and
         must name the runtime of the function, cs-js when it names none (400
         CS_VALIDATION_FAILED for manifest.runtime); a workflow function is

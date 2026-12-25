@@ -93,6 +93,9 @@ func startGateways(t *testing.T, change func(*config.Config)) *gateways {
 	for _, namespace := range []string{"shop", "billing"} {
 		for _, name := range []string{"pay", "other"} {
 			bundle := []byte(namespace + name)
+			if err := first.CreateFunction(context.Background(), domain.Function{Tenant: "acme", Namespace: namespace, Name: name}); err != nil {
+				t.Fatal(err)
+			}
 			if err := first.PublishVersion(context.Background(), persistence.Publication{
 				Tenant: "acme", Namespace: namespace, Function: name, DraftID: "d", Alias: "prod", Bundle: bundle,
 				Version: domain.Version{Version: 1, SHA256: sha(bundle), Config: domain.VersionConfig{TimeoutMS: 2000, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},

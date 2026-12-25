@@ -337,11 +337,12 @@ Stops the function on every path and frees its name. Required action:
    request deletes stays deleted.
 3. Its aliases, versions and drafts are removed, and the record last.
 
-A function created again under the name starts without aliases or versions.
-Its version numbers go on from the last number the deleted function gave out
-and are never reused: the counter survives the delete, so a version number
-always names the same code. Bundles and SBOMs are stored under their digests
-and are not removed.
+A function created again under the name starts without aliases or versions,
+and a publish of the deleted function that was still under way stores no
+version for it (section 1.4). Its version numbers go on from the last number
+the deleted function gave out and are never reused: the counter survives the
+delete, so a version number always names the same code. Bundles and SBOMs are
+stored under their digests and are not removed.
 
 Response `204 No Content`, without a body.
 
@@ -496,6 +497,12 @@ abandoned publish is never used, so versions can have gaps.
 Required action: `cs:function:publish`. The function must exist and not be
 deleted, or the answer is `404 CS_NOT_FOUND`; so does a `draft_id` that does
 not exist or whose record expired.
+
+A delete of the function can cross a publish that found it. When the delete
+comes before the version is stored, the publish answers `404 CS_NOT_FOUND`
+and its version is read nowhere: a function created again under the name
+meanwhile does not have it, and the versions that function publishes take
+numbers that no other version had.
 
 Request body (`PublishVersionRequest`):
 

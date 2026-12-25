@@ -11,13 +11,15 @@ import (
 	"github.com/osvaldoandrade/sous/internal/testutil/cefastest"
 )
 
-// A version and its bundle never change once written: they are read from
+// A version, once confirmed, and its bundle never change: they are read from
 // whichever replica answers, and again from the leader only when that one
-// has not caught up yet. Everything else is read from the leader.
+// has not caught up yet, or has the version only staged. Everything else is
+// read from the leader.
 func TestImmutableRowsAreReadFromAnyReplica(t *testing.T) {
 	ctx := context.Background()
 	server := cefastest.Start(t)
 	s := openStore(t, server.Config())
+	check(t, s.CreateFunction(ctx, domain.Function{Tenant: "acme", Namespace: "shop", Name: "pay"}))
 	code := []byte("export default function(){}")
 	err := s.PublishVersion(ctx, persistence.Publication{
 		Tenant: "acme", Namespace: "shop", Function: "pay", DraftID: "d1", Alias: "prod",
@@ -59,5 +61,18 @@ func TestImmutableRowsAreReadFromAnyReplica(t *testing.T) {
 	}
 	if _, err := s.GetVersion(ctx, "acme", "shop", "pay", 2); !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("a version that does not exist: %v", err)
+	}
+
+	// A replica that has a version only staged, as a publish writes it
+	// before it checks its function, sends the read to the leader.
+	server.Lag(false)
+	staged := row{key: functionPartition("acme", "shop", "pay").row(versionRow, number(3)), doc: []byte(`{"version":3}`), attrs: map[string]string{attrStaged: stagedMark}}
+	check(t, wantTrue(s.db.put(ctx, staged, condition{})))
+	strong, eventual = reads()
+	if _, err := s.GetVersion(ctx, "acme", "shop", "pay", 3); !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("a version only staged: %v", err)
+	}
+	if s2, e2 := reads(); s2 != strong+1 || e2 != eventual+1 {
+		t.Fatalf("a version only staged took %d strong and %d eventual reads, want 1 and 1", s2-strong, e2-eventual)
 	}
 }

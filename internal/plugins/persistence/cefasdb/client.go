@@ -77,15 +77,23 @@ func newClient(conn *grpc.ClientConn, tokenURL, credential, prefix string, timeo
 }
 
 // put stores a row. The first result is false when cond does not hold.
+func (c *client) put(ctx context.Context, r row, cond condition) (bool, error) {
+	_, written, err := c.putAs(ctx, r, cond)
+	return written, err
+}
+
+// putAs is put that also returns the row as it stored it: with the
+// identifier of its write, on which a later write can be conditioned
+// (unchanged). It returns no row when it stored none.
 //
 // When a write goes unanswered, it may or may not have happened. Repeating it
 // settles that: if the condition no longer holds because the earlier attempt
 // succeeded, the stored row carries this write's identifier.
-func (c *client) put(ctx context.Context, r row, cond condition) (bool, error) {
-	writeID := uuid.NewString()
-	item, err := encode(r, writeID)
+func (c *client) putAs(ctx context.Context, r row, cond condition) (row, bool, error) {
+	r.writeID = uuid.NewString()
+	item, err := encode(r, r.writeID)
 	if err != nil {
-		return false, err
+		return row{}, false, err
 	}
 	req := &cefaspb.PutItemRequest{Table: c.table(r.key.table), Item: item, Condition: cond.expression, Binds: text(cond.values)}
 	repeated, err := c.call(ctx, func(ctx context.Context) error {
@@ -93,16 +101,19 @@ func (c *client) put(ctx context.Context, r row, cond condition) (bool, error) {
 		return err
 	})
 	if !conditionFailed(err) {
-		return err == nil, err
+		if err != nil {
+			return row{}, false, err
+		}
+		return r, true, nil
 	}
 	if !repeated {
-		return false, nil
+		return row{}, false, nil
 	}
 	stored, found, err := c.getRaw(ctx, r.key, strong)
-	if err != nil {
-		return false, err
+	if err != nil || !found || stored[attrWrite].GetS() != r.writeID {
+		return row{}, false, err
 	}
-	return found && stored[attrWrite].GetS() == writeID, nil
+	return r, true, nil
 }
 
 // get reads a row. Expired rows do not exist, whether or not CefasDB has

@@ -104,14 +104,20 @@ func (secretRefs) CheckSecretRef(raw string) error {
 }
 
 // liveFunctions is the storage behind functions.Service.Live: every function
-// exists, and runs on runtime. Publish calls nothing else of it.
+// exists, was created at fn1Created with the generation fn1Generation, and
+// runs on runtime. Publish calls nothing else of it.
 type liveFunctions struct {
 	functions.Store
 	runtime string
 }
 
+const (
+	fn1Created    = 1_600_000_000_000
+	fn1Generation = "g1"
+)
+
 func (f liveFunctions) GetFunction(_ context.Context, tenant, namespace, function string) (domain.Function, error) {
-	return domain.Function{Tenant: tenant, Namespace: namespace, Name: function, Runtime: f.runtime}, nil
+	return domain.Function{Tenant: tenant, Namespace: namespace, Name: function, Runtime: f.runtime, CreatedAtMS: fn1Created, Generation: fn1Generation}, nil
 }
 
 var (

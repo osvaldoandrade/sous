@@ -87,6 +87,9 @@ func TestLostAnswersAreResolved(t *testing.T) {
 			return err
 		},
 		"publish": func(s *Store, tenant string) error {
+			if err := s.CreateFunction(ctx, pay(tenant)); err != nil {
+				return err
+			}
 			return s.PublishVersion(ctx, publication(tenant, "d1", 1, []byte("code"), "prod"))
 		},
 		"start an activation": func(s *Store, tenant string) error {
@@ -268,6 +271,7 @@ func TestPublishInterruptedAtEveryWrite(t *testing.T) {
 		server := cefastest.Start(t)
 		s, tenant := openStore(t, server.Config()), newTenant()
 		check(t, s.Ping(ctx))
+		check(t, s.CreateFunction(ctx, pay(tenant)))
 		publish := func() (int64, error) {
 			n, err := s.ReserveVersion(ctx, tenant, "default", "pay", "d1")
 			if err != nil {
@@ -311,9 +315,10 @@ func TestPublishInterruptedAtEveryWrite(t *testing.T) {
 			t.Fatalf("repeated after %d writes: prod = %d", stop, v)
 		}
 		if failure == nil {
-			// Sequence, publication, 3 bundle rows, SBOM, version, latest, alias.
-			if stop != 9 {
-				t.Fatalf("a publish took %d writes, want 9", stop)
+			// Sequence, publication, 3 bundle rows, SBOM, the version
+			// staged and confirmed, latest, alias.
+			if stop != 10 {
+				t.Fatalf("a publish took %d writes, want 10", stop)
 			}
 			return
 		}
@@ -394,6 +399,7 @@ func TestUnreadableRecordIsSkippedInLists(t *testing.T) {
 func TestMissingChunkIsNoticed(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t, cefastest.Start(t).Config())
+	check(t, s.CreateFunction(ctx, pay("acme")))
 	check(t, s.PublishVersion(ctx, publication("acme", "d1", 1, make([]byte, 2*chunkBytes), "")))
 	sha := must(s.GetVersion(ctx, "acme", "default", "pay", 1)).SHA256
 	check(t, s.db.remove(ctx, functionPartition("acme", "default", "pay").row(bundleRow, sha, number(1))))

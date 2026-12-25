@@ -20,7 +20,12 @@ const (
 	attrExpires = "exp"
 	// attrTTL is the same in seconds, when CefasDB may delete the row.
 	attrTTL = "ttl"
+	// attrStaged marks a row that a write staged and has not confirmed yet.
+	attrStaged = "staged"
 )
+
+// stagedMark is what attrStaged holds on a staged row.
+const stagedMark = "1"
 
 // row is a record. expires is zero for rows that stay until deleted.
 type row struct {
@@ -60,6 +65,10 @@ func (c *client) absent() condition { return c.absentOr("", nil) }
 func unchanged(r row) condition {
 	return condition{expression: attrWrite + " = :seen", values: map[string]string{"seen": r.writeID}}
 }
+
+// staged reports whether a write staged the row and has not confirmed it
+// yet. It is not a record yet: reads and lists take it for absent.
+func (r row) staged() bool { return r.attrs[attrStaged] != "" }
 
 // expiry returns when a row written now with this lifetime expires.
 func (c *client) expiry(ttl time.Duration) time.Time {

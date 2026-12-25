@@ -29,7 +29,8 @@ type Removed struct {
 //     its subscriptions, and its activities in worker bindings.
 //  3. The function is purged: its aliases, versions and drafts, and its
 //     record, which frees the name. Version numbers go on from where they
-//     were when a function of the name is created again.
+//     were when a function of the name is created again, and a publish of
+//     the function still under way stores no version for that one.
 func (s *Service) Delete(ctx context.Context, id ID) (Removed, error) {
 	if err := s.store.SoftDeleteFunction(ctx, id.Tenant, id.Namespace, id.Name, s.opts.Now().UnixMilli()); err != nil {
 		return Removed{}, fmt.Errorf("mark the function deleted: %w", err)

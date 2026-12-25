@@ -1,0 +1,134 @@
+package cefasdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+)
+
+// A publish found its function live, and then writes what the version is
+// made of, one row after another. The delete of the function and the create
+// of another under its name can come between two of those writes. The
+// function created again must get nothing of that publish: no version, no
+// alias, and no number its own versions could meet.
+
+// pay is the function pay of tenant as the suite creates it: with neither a
+// creation time nor a generation.
+func pay(tenant string) domain.Function {
+	return domain.Function{Tenant: tenant, Namespace: "default", Name: "pay"}
+}
+
+// recreate deletes the function pay of tenant, as the first and the last
+// step of a delete do, and creates again as the function of the name.
+func recreate(ctx context.Context, t *testing.T, s *Store, again domain.Function) {
+	t.Helper()
+	check(t, s.SoftDeleteFunction(ctx, again.Tenant, "default", "pay", 1))
+	check(t, s.PurgeFunction(ctx, again.Tenant, "default", "pay"))
+	check(t, s.CreateFunction(ctx, again))
+}
+
+// publicationOf is publication for the function rec, which the suite
+// created otherwise than pay.
+func publicationOf(rec domain.Function, draft string, version int64, bundle []byte, alias string) persistence.Publication {
+	pub := publication(rec.Tenant, draft, version, bundle, alias)
+	pub.Incarnation = rec.Incarnation()
+	return pub
+}
+
+// nothingOf fails unless the function pay of tenant has, for every read, no
+// version and no alias prod.
+func nothingOf(ctx context.Context, t *testing.T, s *Store, tenant string, version int64) {
+	t.Helper()
+	missing := func(what string, got any, err error) {
+		t.Helper()
+		if !errors.Is(err, persistence.ErrNotFound) || codeOf(err) != cserrors.CSNotFound {
+			t.Fatalf("%s: %+v, err = %v, want %s", what, got, err, cserrors.CSNotFound)
+		}
+	}
+	v, err := s.GetVersion(ctx, tenant, "default", "pay", version)
+	missing(fmt.Sprint("version ", version), v, err)
+	sbom, err := s.GetSBOM(ctx, tenant, "default", "pay", version)
+	missing(fmt.Sprint("the sbom of version ", version), string(sbom), err)
+	latest, err := s.GetLatestVersion(ctx, tenant, "default", "pay")
+	missing("the latest version", latest, err)
+	if listed, _, err := s.ListVersions(ctx, tenant, "default", "pay", "", 10); err != nil || len(listed) != 0 {
+		t.Fatalf("the versions are %+v, err = %v, want none", listed, err)
+	}
+	alias, err := s.GetAlias(ctx, tenant, "default", "pay", "prod")
+	missing("the alias prod", alias, err)
+	if aliases := must(s.ListAliases(ctx, tenant, "default", "pay")); len(aliases) != 0 {
+		t.Fatalf("the aliases are %+v, want none", aliases)
+	}
+	missing("the delete of the alias prod", nil, s.DeleteAlias(ctx, tenant, "default", "pay", "prod"))
+}
+
+// A publish whose number is reserved, or whose version is written, after the
+// function was deleted and created again stores nothing for the function
+// created again, and fails as not found. The versions the function created
+// again publishes have numbers of their own.
+func testPublishCrossedByARecreate(t *testing.T, a, b *Store) {
+	ctx := context.Background()
+	for name, tt := range map[string]struct {
+		// written says that the publish reserved its number before the
+		// delete, which then comes right before it writes the version.
+		written bool
+		again   func(tenant string) domain.Function
+	}{
+		"the number is reserved after them": {
+			again: func(tenant string) domain.Function { f := pay(tenant); f.CreatedAtMS = 2; return f },
+		},
+		"the version is written after them": {
+			written: true,
+			again:   func(tenant string) domain.Function { f := pay(tenant); f.CreatedAtMS = 2; return f },
+		},
+		"the function is created again in the same millisecond": {
+			written: true,
+			again:   func(tenant string) domain.Function { f := pay(tenant); f.Generation = "g2"; return f },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := newTenant()
+			check(t, a.CreateFunction(ctx, pay(tenant)))
+			again := tt.again(tenant)
+			var (
+				n   int64
+				err error
+			)
+			if tt.written {
+				n = must(a.ReserveVersion(ctx, tenant, "default", "pay", "d1"))
+				version := functionPartition(tenant, "default", "pay").row(versionRow, number(n))
+				publishing := crossed(a, &crossing{key: version, do: func() { recreate(ctx, t, b, again) }})
+				err = publishing.PublishVersion(ctx, publication(tenant, "d1", n, []byte("old"), "prod"))
+			} else {
+				recreate(ctx, t, b, again)
+				n = must(a.ReserveVersion(ctx, tenant, "default", "pay", "d1"))
+				err = a.PublishVersion(ctx, publication(tenant, "d1", n, []byte("old"), "prod"))
+			}
+			nothingOf(ctx, t, b, tenant, n)
+			wantNotFound(t, err)
+
+			// The function created again goes on from the number the
+			// publish took, and lists its own versions alone.
+			own := must(b.ReserveVersion(ctx, tenant, "default", "pay", "d2"))
+			if own <= n {
+				t.Fatalf("the function created again got version %d, which is not after %d", own, n)
+			}
+			check(t, b.PublishVersion(ctx, publicationOf(again, "d2", own, []byte("new"), "prod")))
+			listed, _ := must2(b.ListVersions(ctx, tenant, "default", "pay", "", 10))
+			if len(listed) != 1 || listed[0].Version != own {
+				t.Fatalf("the function created again lists %+v, want version %d alone", listed, own)
+			}
+			if latest := must(b.GetLatestVersion(ctx, tenant, "default", "pay")); latest.Version != own {
+				t.Fatalf("latest = %d, want %d", latest.Version, own)
+			}
+			if prod := must(b.ResolveVersion(ctx, tenant, "default", "pay", "prod", 0)); prod != own {
+				t.Fatalf("prod = %d, want %d", prod, own)
+			}
+		})
+	}
+}

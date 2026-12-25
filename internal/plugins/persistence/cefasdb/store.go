@@ -44,7 +44,9 @@ var prefixPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 // last and on a condition: a version after its bundle, an alias after its
 // version, the final state of an activation only over a running one. A process
 // that stops in between leaves rows that nothing refers to, and repeating the
-// operation completes it.
+// operation completes it. A version appears only for the function its publish
+// found: it is written staged, which no read sees, and confirmed by a second
+// conditional write once the function was read again.
 type Store struct {
 	db     *client
 	limits limits.Limits

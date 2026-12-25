@@ -83,14 +83,14 @@ func (s *Store) createJSON(ctx context.Context, what string, key rowKey, value a
 	return persistence.Exists(what + " already exists")
 }
 
-// getJSON reads a record into value and returns its row. A missing one is
-// persistence.NotFound(what).
+// getJSON reads a record into value and returns its row. A missing one, or
+// one only staged, is persistence.NotFound(what).
 func (s *Store) getJSON(ctx context.Context, what string, key rowKey, value any) (row, error) {
 	r, found, err := s.db.get(ctx, key)
 	if err != nil {
 		return row{}, readFailure(what, err)
 	}
-	if !found {
+	if !found || r.staged() {
 		return row{}, persistence.NotFound(what)
 	}
 	if err := json.Unmarshal(r.doc, value); err != nil {
