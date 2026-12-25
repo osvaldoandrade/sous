@@ -173,10 +173,13 @@ async fn access_token_gives_the_token_with_when_it_expires() {
 async fn a_renewed_token_comes_with_the_expiry_of_its_exchange() {
     let server = MockServer::start().await;
     two_tokens(&server, 2).await;
-    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+        .expect("source")
+        .with_renew_before(Duration::from_secs(60));
     let first = source.access_token().await.expect("first");
     assert_eq!(first.token, "tok-1");
-    // A lifetime of 2 s is renewed after half of it.
+    // A lifetime of 2 s is renewed after half of it, the most a time given
+    // with with_renew_before takes.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let renewed = source.access_token().await.expect("renewed");
     assert_eq!(renewed.token, "tok-2");
@@ -204,9 +207,12 @@ async fn a_token_that_outlives_a_failed_renewal_keeps_its_expiry() {
         .with_priority(2)
         .mount(&server)
         .await;
-    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+        .expect("source")
+        .with_renew_before(Duration::from_secs(60));
     let first = source.access_token().await.expect("first");
-    // A lifetime of 4 s is renewed after half of it.
+    // A lifetime of 4 s is renewed after half of it, the most a time given
+    // with with_renew_before takes.
     tokio::time::sleep(Duration::from_millis(2100)).await;
     // The renewal fails, and the token has almost two seconds left.
     assert_eq!(source.access_token().await.expect("kept"), first);

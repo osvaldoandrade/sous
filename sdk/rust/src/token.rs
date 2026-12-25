@@ -176,6 +176,11 @@ impl Cached {
 /// `expires_in` says.
 const MAX_LIFETIME: Duration = Duration::from_secs(366 * 86_400);
 
+/// The longest time before its expiry that a token is renewed when the caller
+/// did not say, as in the Go SDK: a fifth of its lifetime, and a minute at
+/// most.
+const MAX_RENEW_BEFORE: Duration = Duration::from_secs(60);
+
 /// Spaces the attempts to renew a token that is still valid, as the Go and
 /// TypeScript SDKs do.
 const RENEWAL_PAUSE: Duration = Duration::from_secs(10);
@@ -224,9 +229,9 @@ impl fmt::Debug for AccessToken {
 /// A Tikti API key of the tenant, exchanged for access tokens through
 /// OAuth 2.0 `client_credentials`.
 ///
-/// The token is cached and renewed shortly before it expires: when less than
-/// a minute, or half its lifetime, is left. Calls that ask at the same time
-/// share one exchange. A token refused with 401 is replaced at once. A
+/// The token is cached and renewed shortly before it expires: a fifth of its
+/// lifetime before, a minute at most, as in the Go SDK. Calls that ask at the
+/// same time share one exchange. A token refused with 401 is replaced at once. A
 /// renewal that fails leaves the token in use until it expires, and is tried
 /// again after ten seconds, or half of what the token has left. Each request
 /// of an exchange may take 15 seconds, and 64 KiB of its answer are read at
@@ -246,7 +251,9 @@ pub struct ApiKey {
     /// The client of the requests, which follows no redirects: none until the
     /// source is given one or makes one of the crate's own.
     http: Option<reqwest::Client>,
-    renew_before: Duration,
+    /// How long before its expiry a token is renewed, when the caller said;
+    /// a fifth of its lifetime, a minute at most, when `None`.
+    renew_before: Option<Duration>,
     /// [`EXCHANGE_TIMEOUT`], which tests shorten.
     exchange_timeout: Duration,
     state: Mutex<State>,
@@ -293,7 +300,7 @@ impl ApiKey {
             key,
             endpoint,
             http: None,
-            renew_before: Duration::from_secs(60),
+            renew_before: None,
             exchange_timeout: EXCHANGE_TIMEOUT,
             state: Mutex::new(State::default()),
         })
@@ -328,10 +335,11 @@ impl ApiKey {
         Ok(self)
     }
 
-    /// How long before its expiry a token is renewed: 60 s by default, and
-    /// never more than half the token's lifetime.
+    /// How long before its expiry a token is renewed, instead of a fifth of
+    /// its lifetime, a minute at most. It is never more than half the token's
+    /// lifetime, so that a token serves half of it at least.
     pub fn with_renew_before(mut self, renew_before: Duration) -> Self {
-        self.renew_before = renew_before;
+        self.renew_before = Some(renew_before);
         self
     }
 
@@ -487,7 +495,10 @@ impl ApiKey {
         }
         let lifetime = Duration::from_secs(lifetime).min(MAX_LIFETIME);
         let now = Instant::now();
-        let margin = self.renew_before.min(lifetime / 2);
+        let margin = match self.renew_before {
+            Some(renew_before) => renew_before.min(lifetime / 2),
+            None => (lifetime / 5).min(MAX_RENEW_BEFORE),
+        };
         let cached = Cached {
             value: body.access_token,
             refresh_at: now + (lifetime - margin),
@@ -627,6 +638,53 @@ mod tests {
             }
             other => panic!("not a timeout: {other:?}"),
         }
+    }
+
+    /// A token URL that gives `tok` for `lifetime` seconds, after `delay`.
+    async fn token_url(lifetime: u64, delay: Duration) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(delay)
+                    .set_body_json(json!({
+                        "access_token": "tok", "token_type": "Bearer", "expires_in": lifetime
+                    })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// A token is renewed a fifth of its lifetime before it expires, a
+    /// minute at most, as in the Go SDK. A time given with
+    /// `with_renew_before` is held to half the lifetime.
+    #[tokio::test]
+    async fn a_token_is_renewed_a_fifth_of_its_lifetime_before_it_expires_a_minute_at_most() {
+        // The lifetime, the time given, and how long before its expiry the
+        // token is renewed, in seconds.
+        let want: [(u64, Option<u64>, u64); 6] = [
+            (100, None, 20),
+            (300, None, 60),
+            (3600, None, 60),
+            (5, None, 1),
+            (100, Some(10), 10),
+            (100, Some(90), 50),
+        ];
+        let mut got = Vec::new();
+        for (lifetime, renew_before, _) in want {
+            let server = token_url(lifetime, Duration::ZERO).await;
+            let mut source = ApiKey::new(&format!("{}/token", server.uri()), "sk").expect("source");
+            if let Some(before) = renew_before {
+                source = source.with_renew_before(Duration::from_secs(before));
+            }
+            source.access_token().await.expect("a token");
+            let state = source.state.try_lock().expect("no call under way");
+            let cached = state.token.as_ref().expect("a token");
+            let ahead = cached.expires_at - cached.refresh_at;
+            got.push((lifetime, renew_before, ahead.as_secs()));
+        }
+        assert_eq!(got, want);
     }
 
     /// Calls go on with the token they have, and the next exchange waits a
