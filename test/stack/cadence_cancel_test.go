@@ -211,7 +211,11 @@ func TestCadenceWorkflowCancelsAnActivity(t *testing.T) {
 			outcome, _ := completedWith(t, events).(map[string]any)
 			requested := slices.IndexFunc(events, func(ev *apiv1.HistoryEvent) bool { return ev.GetActivityTaskCancelRequestedEventAttributes() != nil })
 			canceled := slices.IndexFunc(events, func(ev *apiv1.HistoryEvent) bool { return ev.GetActivityTaskCanceledEventAttributes() != nil })
-			wentOn := slices.IndexFunc(events, func(ev *apiv1.HistoryEvent) bool { return ev.GetMarkerRecordedEventAttributes() != nil })
+			// The side effect the workflow records when it goes on, which
+			// is not the marker of its version in its first decision.
+			wentOn := slices.IndexFunc(events, func(ev *apiv1.HistoryEvent) bool {
+				return ev.GetMarkerRecordedEventAttributes().GetMarkerName() == "SideEffect"
+			})
 			if outcome["kind"] != "canceled" || requested < 0 || canceled < requested || wentOn < requested {
 				t.Fatalf("the run completed with %v; the cancel request is event %d, the cancellation %d, the side effect after it %d", outcome, requested, canceled, wentOn)
 			}
