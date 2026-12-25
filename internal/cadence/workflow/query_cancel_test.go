@@ -33,9 +33,9 @@ func TestAHandlerMayNotCancelATimerOrAnActivity(t *testing.T) {
 		cs.workflow.setQueryHandler("stop-activity", () => charged.cancel());
 		await Promise.all([timer, charged]);
 	}`
-	task := &cadence.DecisionTask{RunID: "run-1", History: history(started(`{}`), decisionStarted(),
-		timerEvent(cadence.EventTimerStarted, "timer-0"), scheduled("act-0", "Charge"), decisionStarted()),
-		Queries: map[string]cadence.Query{"1": {Type: "stop-timer"}, "2": {Type: "stop-activity"}}}
+	events := history(started(`{}`), decisionStarted(), timerEvent(cadence.EventTimerStarted, "timer-0"), scheduled("act-0", "Charge"), decisionStarted())
+	queries := map[string]cadence.Query{"1": {Type: "stop-timer"}, "2": {Type: "stop-activity"}}
+	task := &cadence.DecisionTask{RunID: "run-1", History: events, Queries: queries}
 	res, err := (&Executor{}).Execute(context.Background(), []byte(src), task)
 	if err != nil {
 		t.Fatal(err)

@@ -118,7 +118,7 @@ func TestTheDecisionsOfCancellationGoOnTheWire(t *testing.T) {
 	for _, tc := range cases {
 		decisions = append(decisions, tc.decision)
 	}
-	if err := client.RespondDecisionTaskCompleted(context.Background(), []byte("dtok"), decisions); err != nil {
+	if err := client.RespondDecisionTaskCompleted(context.Background(), []byte("dtok"), decisions, nil); err != nil {
 		t.Fatal(err)
 	}
 	wire := f.last().(*apiv1.RespondDecisionTaskCompletedRequest).GetDecisions()
@@ -131,7 +131,7 @@ func TestTheDecisionsOfCancellationGoOnTheWire(t *testing.T) {
 		}
 	}
 	for _, decisionType := range []cadence.DecisionType{cadence.DecisionCancelTimer, cadence.DecisionRequestCancelActivityTask, cadence.DecisionCancelWorkflowExecution} {
-		if err := client.RespondDecisionTaskCompleted(context.Background(), []byte("dtok"), []cadence.Decision{{Type: decisionType}}); err == nil {
+		if err := client.RespondDecisionTaskCompleted(context.Background(), []byte("dtok"), []cadence.Decision{{Type: decisionType}}, nil); err == nil {
 			t.Errorf("a %s decision without its attributes was sent", decisionType)
 		}
 	}
