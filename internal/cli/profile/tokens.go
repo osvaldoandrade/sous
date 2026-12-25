@@ -17,7 +17,7 @@ import (
 const RenewBefore = 60 * time.Second
 
 // Exchange trades an API key for an access token at tokenURL, and says when
-// the token expires: the zero time when it does not say.
+// the token expires.
 type Exchange func(ctx context.Context, tokenURL, apiKey string) (token string, expiresAt time.Time, err error)
 
 // Renewal is how Tokens renews and stores a token.
@@ -103,16 +103,7 @@ func (t *Tokens) renew(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	t.cred.Token = token
-	t.cred.TokenExpiresAt = 0
-	if !expiresAt.IsZero() {
-		t.cred.TokenExpiresAt = expiresAt.Unix()
-	} else if exp := TokenExpiry(token); exp > 0 {
-		// The exchange of cs always says when its token expires. One that
-		// does not leaves the token to say: stored without an expiry, it
-		// would never be renewed ahead of time.
-		t.cred.TokenExpiresAt = exp
-	}
+	t.cred.Token, t.cred.TokenExpiresAt = token, expiresAt.Unix()
 	if err := t.store.SaveCredential(ctx, t.name, t.cred); err != nil && t.renewal.Warn != nil {
 		t.renewal.Warn(err)
 	}
@@ -136,10 +127,10 @@ func (t *Tokens) expired() error {
 }
 
 // TokenExpiry reads the exp claim of an access token, in Unix seconds, or
-// returns 0 when the token is not a JWT with one. It is for a token whose
-// expiry nothing else knows, such as one given as it is: the exchange of an
-// API key says when its token expires. Nothing is verified here: Sous
-// verifies the tokens it is sent.
+// returns 0 when the token is not a JWT with one. It is for a token given as
+// it is, with --token or CS_TOKEN, whose expiry nothing else knows: the
+// exchange of an API key says when its token expires. Nothing is verified
+// here: Sous verifies the tokens it is sent.
 func TokenExpiry(token string) int64 {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {

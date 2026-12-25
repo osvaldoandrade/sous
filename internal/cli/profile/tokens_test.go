@@ -177,7 +177,6 @@ func TestARenewedTokenThatCannotBeStored(t *testing.T) {
 }
 
 func TestTokenExpiry(t *testing.T) {
-	ctx := context.Background()
 	jwt := func(claims string) string {
 		return "h." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".s"
 	}
@@ -194,25 +193,5 @@ func TestTokenExpiry(t *testing.T) {
 		if got := TokenExpiry(token); got != want {
 			t.Errorf("TokenExpiry(%q) = %d, want %d", token, got, want)
 		}
-	}
-	// A renewal that does not say when its token expires reads the token.
-	now := time.Unix(1_000_000, 0)
-	s := newStore(t)
-	tokens := s.Tokens("p", Profile{}, Credential{APIKey: "k"}, Renewal{
-		Exchange: func(context.Context, string, string) (string, time.Time, error) {
-			return jwt(`{"exp":2000000}`), time.Time{}, nil
-		},
-		Now: func() time.Time { return now },
-	})
-	if _, err := tokens.Token(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, c, _, _ := s.Get(ctx, "p"); c.TokenExpiresAt != 0 {
-		// The profile itself was never saved, only its credential.
-		t.Fatalf("got %+v", c)
-	}
-	creds, _ := s.readCredentials()
-	if creds.Profiles["p"].TokenExpiresAt != 2000000 {
-		t.Fatalf("stored %+v", creds.Profiles["p"])
 	}
 }
