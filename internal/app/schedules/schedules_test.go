@@ -33,6 +33,10 @@ type store struct {
 	// its name: what another request does between the read of an update and
 	// its write.
 	afterRead func()
+	// onList, when set, runs once when the schedules are next listed, before
+	// they are read, and afterList once after they were read.
+	onList    func()
+	afterList func()
 }
 
 // fail is what a write answers while writeErr is set. With landsLate, the
@@ -109,9 +113,17 @@ func (s *store) ListAllSchedules(ctx context.Context) ([]domain.Schedule, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if cross := s.onList; cross != nil {
+		s.onList = nil
+		cross()
+	}
 	var out []domain.Schedule
 	for _, rec := range s.records {
 		out = append(out, rec)
+	}
+	if cross := s.afterList; cross != nil {
+		s.afterList = nil
+		cross()
 	}
 	return out, s.listErr
 }
@@ -125,6 +137,9 @@ type queue struct {
 	// onPut, when set, runs once when the next rule arrives, before it is
 	// taken: what another request does meanwhile.
 	onPut func()
+	// onRules, when set, runs once when the rules are next listed, before
+	// they are read.
+	onRules func()
 }
 
 func (q *queue) PutRule(ctx context.Context, rec domain.Schedule) error {
@@ -159,6 +174,10 @@ func (q *queue) DeleteRule(ctx context.Context, name string) error {
 func (q *queue) Rules(ctx context.Context) ([]scheduler.Rule, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if cross := q.onRules; cross != nil {
+		q.onRules = nil
+		cross()
 	}
 	if q.refuse != nil {
 		return nil, q.refuse
@@ -730,6 +749,76 @@ func TestReconcileOncePutsWhatIsOffAndDeletesOrphans(t *testing.T) {
 	if err := f.svc.ReconcileOnce(ctx); err == nil || len(f.queue.took()) != 0 {
 		t.Fatalf("a reconciliation without the records = %v", err)
 	}
+}
+
+// A request changes a schedule while the reconciliation is at work. The
+// reconciliation acts on the schedule as it is by then: it does not give the
+// queue the rule of the schedule as it was back, and it puts no rule for a
+// schedule that is gone.
+func TestReconcileOnceDoesNotUndoAChangeThatCrossesIt(t *testing.T) {
+	name := scheduler.QueueName("acme", "default", "nightly")
+	later := func(f *fixture) domain.Schedule {
+		rec := f.store.records["nightly"]
+		rec.Cron = "0 5 * * *"
+		return rec
+	}
+	t.Run("a create between the two lists", func(t *testing.T) {
+		f := newFixture()
+		lists := 0
+		between := func() {
+			if lists++; lists == 2 {
+				f.stored(true)
+			}
+		}
+		f.queue.onRules, f.store.onList = between, between
+		if err := f.svc.ReconcileOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if rec, stored := f.store.records["nightly"]; !stored || f.rule() != scheduler.RuleOf(rec) {
+			t.Fatalf("the schedule is stored = %v; the queue has %+v, want the rule of the record", stored, f.queue.rules)
+		}
+	})
+	t.Run("an update as the queue is listed", func(t *testing.T) {
+		f := newFixture()
+		f.stored(true)
+		f.queue.onRules = func() {
+			rec := later(f)
+			f.store.records["nightly"], f.queue.rules[name] = rec, scheduler.RuleOf(rec)
+		}
+		if err := f.svc.ReconcileOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.store.records["nightly"]; f.rule() != scheduler.RuleOf(rec) {
+			t.Fatalf("the queue has %+v, want the rule of the record, %+v", f.rule(), scheduler.RuleOf(rec))
+		}
+	})
+	t.Run("an update whose record is stored after the records were listed", func(t *testing.T) {
+		f := newFixture()
+		f.stored(true)
+		rec := later(f)
+		// The queue has the rule of the update already.
+		f.queue.rules[name] = scheduler.RuleOf(rec)
+		f.store.afterList = func() { f.store.records["nightly"] = rec }
+		if err := f.svc.ReconcileOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if calls := f.queue.took(); f.rule() != scheduler.RuleOf(rec) || len(calls) != 0 {
+			t.Fatalf("the queue was asked %v and has %+v, want the rule of the record, %+v, left alone", calls, f.rule(), scheduler.RuleOf(rec))
+		}
+	})
+	t.Run("a delete after the records were listed", func(t *testing.T) {
+		f := newFixture()
+		f.stored(true)
+		// The queue is off, and could not be told of the delete.
+		f.queue.rules[name] = scheduler.Rule{Name: name, Rule: "0 9 * * *", Timezone: "UTC"}
+		f.store.afterList = func() { delete(f.store.records, "nightly") }
+		if err := f.svc.ReconcileOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := f.queue.took(), []string{"delete " + name}; !slices.Equal(got, want) || len(f.queue.rules) != 0 {
+			t.Fatalf("the queue was asked %v, want %v, and holds %v", got, want, f.queue.rules)
+		}
+	})
 }
 
 // flaky fails its first lists of the records.

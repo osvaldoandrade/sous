@@ -43,12 +43,18 @@ func (s *Service) Reconcile(ctx context.Context, every time.Duration) {
 // otherwise, and deletes the rules of Sous schedules that have no record.
 // Rules that are not Sous's are left alone. It goes through every change
 // and returns the last error.
+//
+// Requests change schedules while it works, so it reads the queue first and
+// the records after, and reads a record again before it changes its rule:
+// what it does to the queue, it does by the record as it is then. A rule it
+// read too early costs a call that changes nothing; a record it read too
+// early would undo the request.
 func (s *Service) ReconcileOnce(ctx context.Context) error {
-	records, err := s.store.ListAllSchedules(ctx)
+	queued, err := s.queue.Rules(ctx)
 	if err != nil {
 		return err
 	}
-	queued, err := s.queue.Rules(ctx)
+	records, err := s.store.ListAllSchedules(ctx)
 	if err != nil {
 		return err
 	}
@@ -57,15 +63,29 @@ func (s *Service) ReconcileOnce(ctx context.Context) error {
 		have[q.Name] = q
 	}
 	var failed error
-	for _, rec := range records {
-		want := scheduler.RuleOf(rec)
-		current, exists := have[want.Name]
-		delete(have, want.Name)
-		if exists && scheduler.SameRule(current, want) {
+	for _, listed := range records {
+		name := scheduler.QueueName(listed.Tenant, listed.Namespace, listed.Name)
+		current, exists := have[name]
+		if exists && scheduler.SameRule(current, scheduler.RuleOf(listed)) {
+			delete(have, name)
 			continue
 		}
-		if err := s.queue.PutRule(ctx, rec); err != nil {
+		rec, err := s.store.GetSchedule(ctx, listed.Tenant, listed.Namespace, listed.Name)
+		if errors.Is(err, domain.ErrNotFound) {
+			// Deleted since it was listed: its rule, if the queue has one,
+			// goes below with those that have no record.
+			continue
+		}
+		delete(have, name)
+		switch {
+		case err != nil:
 			failed = err
+		case exists && scheduler.SameRule(current, scheduler.RuleOf(rec)):
+			// Changed since it was listed, and the queue was told.
+		default:
+			if err := s.queue.PutRule(ctx, rec); err != nil {
+				failed = err
+			}
 		}
 	}
 	// What is left has no record: the schedule was deleted.
