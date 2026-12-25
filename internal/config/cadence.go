@@ -16,7 +16,19 @@ type CadencePoller struct {
 	Limits struct {
 		MaxInflightTasksDefault int `yaml:"max_inflight_tasks_default"`
 	} `yaml:"limits"`
+	// HTTP is the listener of the role, which serves its probes and its
+	// metrics.
+	HTTP struct {
+		// Addr is where it listens. A configuration file that names none
+		// gets DefaultCadencePollerAddr.
+		Addr string `yaml:"addr"`
+	} `yaml:"http"`
 }
+
+// DefaultCadencePollerAddr is where the Cadence poller listens when the
+// configuration file does not say: the port the role had while its address
+// could not be set, so that an installation that names none keeps it.
+const DefaultCadencePollerAddr = ":8084"
 
 // CadenceFrontend is where the gRPC API of the Cadence frontend is
 // (uber.cadence.api.v1), and how to reach it.

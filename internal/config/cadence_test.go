@@ -52,3 +52,35 @@ func TestACadenceClientCertificateNeedsItsKey(t *testing.T) {
 		t.Fatalf("Validate() = %v", err)
 	}
 }
+
+// A file that does not say where the Cadence poller listens keeps the port
+// the role had while it could not be set; one that names an address keeps
+// its word.
+func TestTheCadencePollerListensWhereTheFileSays(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const block = "\n  http:\n    addr: :8084\n"
+	if !strings.Contains(string(example), block) {
+		t.Fatal("config.example.yaml no longer has the address of the Cadence poller this test edits")
+	}
+	if DefaultCadencePollerAddr != ":8084" {
+		t.Fatalf("the default is %q: an installation that names no address would move its poller from :8084", DefaultCadencePollerAddr)
+	}
+	for body, want := range map[string]string{
+		string(example): ":8084",
+		strings.Replace(string(example), block, "\n", 1):                                    DefaultCadencePollerAddr,
+		strings.Replace(string(example), block, "\n  http:\n    addr: \"\"\n", 1):           DefaultCadencePollerAddr,
+		strings.Replace(string(example), block, "\n  http:\n    addr: 127.0.0.1:9184\n", 1): "127.0.0.1:9184",
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil || cfg.CSCadencePoller.HTTP.Addr != want {
+			t.Fatalf("the Cadence poller listens on %q, %v; want %q", cfg.CSCadencePoller.HTTP.Addr, err, want)
+		}
+	}
+}

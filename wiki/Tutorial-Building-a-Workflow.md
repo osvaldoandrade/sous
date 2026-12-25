@@ -23,7 +23,7 @@ CS_CADENCE_ADDR=127.0.0.1:7833 ./bin/cs-server --config .stack/run/sous.yaml \
   --roles control,gateway,invoker,cadence
 ```
 
-The server prints `cs-server <version>: roles control,gateway,invoker,cadence` on standard error. `CS_CADENCE_ADDR` overrides `cs_cadence_poller.cadence.addr`, the address of the frontend's gRPC API; the poller refuses to start without one, and the invoker needs it to record heartbeats. The poller serves its probes on port 8084:
+The server prints `cs-server <version>: roles control,gateway,invoker,cadence` on standard error. `CS_CADENCE_ADDR` overrides `cs_cadence_poller.cadence.addr`, the address of the frontend's gRPC API; the poller refuses to start without one, and the invoker needs it to record heartbeats. The poller serves its probes at `cs_cadence_poller.http.addr`, port 8084 in this configuration:
 
 ```bash
 curl -fsS http://127.0.0.1:8084/readyz

@@ -2,7 +2,6 @@ package poller
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -46,6 +45,7 @@ func fakeCadenceFrontend(task cadence.ActivityTask) (frontend cadence.Frontend, 
 // against frontend and runs its activities on invoker.
 func pollerDeps(frontend cadence.Frontend, grace time.Duration, invoker invoke.Invoker) roles.Deps {
 	cfg := config.Config{}
+	cfg.CSCadencePoller.HTTP.Addr = anyPort
 	cfg.Server.ShutdownGraceMS = int(grace / time.Millisecond)
 	cfg.CSCadencePoller.RefreshSeconds = 1
 	cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 1
@@ -72,20 +72,9 @@ func pollerDeps(frontend cadence.Frontend, grace time.Duration, invoker invoke.I
 	return roles.Deps{Config: cfg, Store: store, Broker: &testutil.FakeMessaging{}, Invoker: invoker, Cadence: frontend}
 }
 
-// reservePollerPort skips the test when the poller's own port is taken.
-func reservePollerPort(t *testing.T) {
-	t.Helper()
-	ln, err := net.Listen("tcp", ":8084")
-	if err != nil {
-		t.Skipf("unable to reserve :8084: %v", err)
-	}
-	_ = ln.Close()
-}
-
 // When the process stops, the poller does not return before the activities
 // it accepted were answered to Cadence, as long as the shutdown grace lasts.
 func TestRunWaitsForTheActivitiesInFlight(t *testing.T) {
-	reservePollerPort(t)
 	frontend, answered := fakeCadenceFrontend(cadence.ActivityTask{TaskToken: []byte("tok-stop"), ActivityType: "A"})
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -124,7 +113,6 @@ func TestRunWaitsForTheActivitiesInFlight(t *testing.T) {
 // An activity that outlasts the shutdown grace does not keep the poller from
 // returning.
 func TestRunStopsWaitingWhenTheGraceEnds(t *testing.T) {
-	reservePollerPort(t)
 	frontend, _ := fakeCadenceFrontend(cadence.ActivityTask{TaskToken: []byte("tok-slow"), ActivityType: "A"})
 	started := make(chan struct{})
 	release := make(chan struct{})

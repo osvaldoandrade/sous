@@ -35,6 +35,9 @@ pub(crate) const CS_ERR_INVALID_ARG: i32 = -1;
 pub(crate) const CS_ERR_CAP_DENIED: i32 = -2;
 /// Anything else the call failed with.
 pub(crate) const CS_ERR_HOST_FAILURE: i32 = -3;
+/// The workflow asked to cancel the Cadence activity the invocation runs,
+/// which `cs_cadence_heartbeat` alone answers.
+pub(crate) const CS_ERR_CANCELED: i32 = -4;
 
 /// The levels of `cs_log_write`.
 pub(crate) const CS_LOG_INFO: i32 = 0;
@@ -102,6 +105,7 @@ mod imports {
         pub(crate) fn cs_fail(failure: *const u8, failure_len: u32) -> !;
         pub(crate) fn cs_fail_last() -> !;
         pub(crate) fn cs_invoke(request: *const u8, request_len: u32, out: *mut CsBuf) -> i32;
+        pub(crate) fn cs_cadence_heartbeat(details: *const u8, details_len: u32) -> i32;
     }
 }
 
@@ -110,8 +114,9 @@ use imports::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 use host::{
-    cs_codeq_publish, cs_env_get, cs_env_list, cs_fail, cs_fail_last, cs_http_fetch2, cs_invoke,
-    cs_kv_del, cs_kv_get2, cs_kv_incr, cs_kv_set, cs_kv_set_if, cs_last_error, cs_log_write,
+    cs_cadence_heartbeat, cs_codeq_publish, cs_env_get, cs_env_list, cs_fail, cs_fail_last,
+    cs_http_fetch2, cs_invoke, cs_kv_del, cs_kv_get2, cs_kv_incr, cs_kv_set, cs_kv_set_if,
+    cs_last_error, cs_log_write,
 };
 
 /// Room for size bytes, which the host fills: the request of `handle` and
@@ -279,6 +284,11 @@ pub(crate) fn invoke(request: &[u8]) -> Result<Option<Vec<u8>>, i32> {
     answered(|out| unsafe { cs_invoke(request.as_ptr(), len32(request), out) })
 }
 
+pub(crate) fn cadence_heartbeat(details: &[u8]) -> Result<bool, i32> {
+    // SAFETY: details is readable.
+    done(unsafe { cs_cadence_heartbeat(details.as_ptr(), len32(details)) })
+}
+
 /// Fails the invocation with failure, `{code, message, retryable}` as JSON.
 pub(crate) fn fail(failure: &[u8]) -> ! {
     // SAFETY: failure is readable; cs_fail does not return.
@@ -396,5 +406,6 @@ mod tests {
         assert_eq!(answered(|_| CS_NONE), Ok(None));
         assert_eq!(answered(|_| CS_ERR_INVALID_ARG), Err(-1));
         assert_eq!(answered(|_| CS_ERR_HOST_FAILURE), Err(-3));
+        assert_eq!(done(CS_ERR_CANCELED), Err(-4));
     }
 }

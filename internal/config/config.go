@@ -57,6 +57,11 @@ func Load(path string) (Config, error) {
 	if strings.TrimSpace(cfg.CSInvokerPool.Isolation.Python) == "" {
 		cfg.CSInvokerPool.Isolation.Python = PythonIsolationNamespaces
 	}
+	// One that names no address for the Cadence poller keeps the port the
+	// role always had.
+	if strings.TrimSpace(cfg.CSCadencePoller.HTTP.Addr) == "" {
+		cfg.CSCadencePoller.HTTP.Addr = DefaultCadencePollerAddr
+	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}

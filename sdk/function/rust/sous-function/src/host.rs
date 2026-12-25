@@ -1,4 +1,5 @@
-//! The log, codeQ, the secrets and the calls of other functions.
+//! The log, codeQ, the secrets, the heartbeats of Cadence activities and the
+//! calls of other functions.
 
 use std::collections::BTreeMap;
 
@@ -92,6 +93,68 @@ pub mod env {
                 format!("the host answered names that are not a JSON array: {e}"),
             )
         })
+    }
+}
+
+/// The Cadence activity the invocation runs, when it runs one: its trigger
+/// is `cadence`, and its event a [`CadenceEvent`](crate::CadenceEvent).
+pub mod cadence {
+    use serde::Serialize;
+
+    use crate::abi;
+    use crate::error::{CsError, check};
+    use crate::kv::to_json;
+
+    /// Records a heartbeat of the activity, with details as its progress:
+    /// any JSON value, as bytes, or no bytes for none.
+    ///
+    /// An activity with a heartbeat timeout sends one more often than that,
+    /// or Cadence times it out. The invoker sends at most
+    /// `cs_cadence_poller.heartbeat.max_per_second` heartbeats of an
+    /// activity a second; a call that comes sooner returns at once.
+    ///
+    /// A heartbeat is also how the activity hears that its workflow asked to
+    /// cancel it: the call then fails with
+    /// [`CS_CADENCE_CANCELED`](crate::code::CS_CADENCE_CANCELED), and so
+    /// does every heartbeat after it. A handler that returns that error, as
+    /// `?` does, ends the invocation as canceled, as a cs-js function ends
+    /// that does not catch it, and the activity is answered as canceled. A
+    /// handler that cleans up first returns the error when it is done, and
+    /// one that answers instead completes the activity.
+    ///
+    /// ```
+    /// use serde_json::json;
+    /// use sous_function::{CsError, cadence, code};
+    ///
+    /// fn export(pages: u32) -> Result<(), CsError> {
+    ///     for page in 0..pages {
+    ///         // ... write the page ...
+    ///         if let Err(error) = cadence::heartbeat_json(&json!({ "page": page })) {
+    ///             if error.code() == code::CS_CADENCE_CANCELED {
+    ///                 // ... remove what was written ...
+    ///             }
+    ///             return Err(error);
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// Only the error of the last host call that failed ends the invocation
+    /// as that error (see [`CsError`]). When a host call of the cleaning up
+    /// failed too, a new heartbeat reports the cancellation again.
+    ///
+    /// The call also fails with `CS_RUNTIME_CAPABILITY_DENIED` when the
+    /// invocation is no Cadence activity, with `CS_VALIDATION_FAILED` when
+    /// details are not JSON, and with `CS_CADENCE_HEARTBEAT_FAILED` when
+    /// Cadence could not be told, which calling again may change.
+    pub fn heartbeat(details: &[u8]) -> Result<(), CsError> {
+        check(abi::cadence_heartbeat(details)).map(drop)
+    }
+
+    /// [`heartbeat`] with details as JSON.
+    pub fn heartbeat_json<T: Serialize + ?Sized>(details: &T) -> Result<(), CsError> {
+        heartbeat(&to_json(details)?)
     }
 }
 

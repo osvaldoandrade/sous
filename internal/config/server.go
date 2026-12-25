@@ -128,5 +128,10 @@ func (c Config) validateListeners() error {
 	if c.CSInvokerPool.HTTP.Addr == "" {
 		return errors.New("cs_invoker_pool.http.addr is required")
 	}
+	// Load gives a file that names none the default, so only a Config built
+	// in code can lack it.
+	if c.CSCadencePoller.HTTP.Addr == "" {
+		return errors.New("cs_cadence_poller.http.addr is required")
+	}
 	return nil
 }

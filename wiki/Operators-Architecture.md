@@ -19,7 +19,7 @@ The roles of the server are:
 | `control` | The control-plane REST API; registers and reconciles schedule rules on codeQ | `cs_control.http.addr` (default `:8080`) |
 | `gateway` | The HTTP gateway, `/v1/web/...` | `cs_http_gateway.http.addr` (default `:8081`) |
 | `invoker` | Runs functions: the calls the other roles hand it, and the work it takes from codeQ | `cs_invoker_pool.http.addr` (default `:8082`) |
-| `cadence` | Polls Cadence for activities and decision tasks | `:8084` (fixed) |
+| `cadence` | Polls Cadence for activities and decision tasks | `cs_cadence_poller.http.addr` (default `:8084`) |
 
 `cs-server --config <file>` starts `control,gateway,invoker`. The `cadence` role starts only when it is named. A role name the server does not know is refused before anything starts. Each role keeps its own listener, and each listener serves `/healthz`, `/readyz` and `/metrics`. There is no scheduler process, and nothing listens on `:8083`.
 

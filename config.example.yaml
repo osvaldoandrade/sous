@@ -316,6 +316,10 @@ cs_cadence_poller:
     #   cert_file: /etc/cadence/client.pem  # with key_file, for a frontend that asks for one
     #   key_file: /etc/cadence/client.key
     #   server_name: cadence-frontend  # when the certificate does not name the host of addr
+  # Where the role `cadence` serves /healthz, /readyz and /metrics. Left out,
+  # it is :8084.
+  http:
+    addr: :8084
   refresh_seconds: 10
   heartbeat:
     max_per_second: 2       # heartbeats of one activity sent to Cadence per second

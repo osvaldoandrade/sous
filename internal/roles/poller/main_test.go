@@ -97,10 +97,15 @@ func (f *fakeCadenceClient) RespondDecisionTaskFailed(ctx context.Context, taskT
 	return nil
 }
 
+// anyPort is the address of a poller of the tests: a loopback port the
+// system picks, which no other test and nothing else on the machine has.
+const anyPort = "127.0.0.1:0"
+
 // newTestPoller builds a poller without an invoker. A test whose activity
 // reaches a function sets p.invoker to an invoke.Func of its own.
 func newTestPoller(store *testutil.FakePersistence, broker *testutil.FakeMessaging, client cadence.Frontend) *poller {
 	cfg := config.Config{}
+	cfg.CSCadencePoller.HTTP.Addr = anyPort
 	cfg.CSCadencePoller.RefreshSeconds = 1
 	cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 2
 	cfg.CSCadencePoller.Limits.MaxInflightTasksDefault = 4
@@ -350,18 +355,44 @@ func TestRefreshBindingsError(t *testing.T) {
 	}
 }
 
-func TestServeHTTPReturnsWhenPortInUse(t *testing.T) {
-	ln, err := net.Listen("tcp", ":8084")
+// freeAddr returns a loopback address with a port nothing listens on.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Skipf("unable to reserve :8084: %v", err)
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// The poller listens where cs_cadence_poller.http.addr says, and on no
+// other address: with that address taken it cannot serve, and says so.
+func TestServeHTTPReturnsWhenPortInUse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
 	defer ln.Close()
 
 	p := newTestPoller(&testutil.FakePersistence{
 		PingFn: func(context.Context) error { return nil },
 	}, &testutil.FakeMessaging{}, &fakeCadenceClient{})
-	if err := p.serveHTTP(context.Background()); err == nil {
-		t.Fatal("serveHTTP reported no error with its port taken")
+	p.cfg.CSCadencePoller.HTTP.Addr = ln.Addr().String()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	served := make(chan error, 1)
+	go func() { served <- p.serveHTTP(ctx) }()
+	select {
+	case err := <-served:
+		if err == nil {
+			t.Fatal("serveHTTP reported no error with its address taken")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("serveHTTP serves somewhere, though its address, %s, is taken", ln.Addr())
 	}
 }
 
@@ -692,13 +723,10 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 	})
 }
 
+// The poller serves its probes at the address of the configuration
+// (cs_cadence_poller.http.addr).
 func TestServeHTTPEndpoints(t *testing.T) {
-	ln, err := net.Listen("tcp", ":8084")
-	if err != nil {
-		t.Skipf("unable to reserve :8084: %v", err)
-	}
-	_ = ln.Close()
-
+	addr := freeAddr(t)
 	var failPing, failQueue atomic.Bool
 	broker := &testutil.FakeMessaging{PingFn: func(context.Context) error {
 		if failQueue.Load() {
@@ -714,14 +742,18 @@ func TestServeHTTPEndpoints(t *testing.T) {
 			return nil
 		},
 	}, broker, &fakeCadenceClient{})
+	p.cfg.CSCadencePoller.HTTP.Addr = addr
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	served := make(chan error, 1)
 	go func() { served <- p.serveHTTP(ctx) }()
 
-	var resp *http.Response
+	var (
+		resp *http.Response
+		err  error
+	)
 	for attempt := 0; attempt < 30; attempt++ {
-		resp, err = http.Get("http://127.0.0.1:8084/healthz")
+		resp, err = http.Get("http://" + addr + "/healthz")
 		if err == nil {
 			break
 		}
@@ -736,7 +768,7 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	}
 
 	failPing.Store(true)
-	resp, err = http.Get("http://127.0.0.1:8084/readyz")
+	resp, err = http.Get("http://" + addr + "/readyz")
 	if err != nil {
 		t.Fatalf("readyz request failed: %v", err)
 	}
@@ -746,7 +778,7 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	}
 
 	failPing.Store(false)
-	resp, err = http.Get("http://127.0.0.1:8084/readyz")
+	resp, err = http.Get("http://" + addr + "/readyz")
 	if err != nil {
 		t.Fatalf("readyz request failed: %v", err)
 	}
@@ -757,7 +789,7 @@ func TestServeHTTPEndpoints(t *testing.T) {
 
 	// A service without its queue cannot work, so it is not ready.
 	failQueue.Store(true)
-	resp, err = http.Get("http://127.0.0.1:8084/readyz")
+	resp, err = http.Get("http://" + addr + "/readyz")
 	if err != nil {
 		t.Fatalf("readyz request failed: %v", err)
 	}
@@ -776,7 +808,7 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serveHTTP did not return when its context ended")
 	}
-	ln, err = net.Listen("tcp", ":8084")
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatalf("the port is still taken after serveHTTP returned: %v", err)
 	}

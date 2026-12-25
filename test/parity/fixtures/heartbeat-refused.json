@@ -1,0 +1,68 @@
+{
+  "name": "heartbeat-refused",
+  "description": "Sends a heartbeat in an invocation that is no Cadence activity and answers what the refusal says: the same code, message and retryable in every runtime.",
+  "manifest": {
+    "schema": "cs.function.script.v1",
+    "handler": "default",
+    "limits": {
+      "timeoutMs": 2000,
+      "memoryMb": 64,
+      "maxConcurrency": 1
+    },
+    "capabilities": {
+      "kv": {
+        "prefixes": [
+          "ctr:"
+        ],
+        "ops": [
+          "get",
+          "set",
+          "del",
+          "incr",
+          "setIf"
+        ]
+      },
+      "codeq": {
+        "publishTopics": [
+          "jobs.*"
+        ]
+      },
+      "http": {
+        "allowHosts": [
+          "example.com"
+        ],
+        "timeoutMs": 1500
+      }
+    }
+  },
+  "files": {
+    "cs-js": {
+      "function.js": "export default function () {\n  try {\n    cs.cadence.heartbeat({ step: 1 })\n  } catch (e) {\n    return { code: e.code, message: e.message.slice(e.code.length + 2), retryable: e.retryable }\n  }\n  return { step: 1 }\n}"
+    }
+  },
+  "filesFrom": {
+    "cs-python": {
+      "function.py": "heartbeat-refused/function.py"
+    },
+    "cs-wasm": {
+      "module.wasm": "heartbeat-refused/module.wasm"
+    }
+  },
+  "trigger": {
+    "type": "api",
+    "source": {}
+  },
+  "event": {},
+  "expected": {
+    "status": "success",
+    "responseShape": {
+      "statusCode": 200
+    },
+    "bodyJson": {
+      "code": "CS_RUNTIME_CAPABILITY_DENIED",
+      "message": "cadence heartbeat only for cadence trigger",
+      "retryable": false
+    },
+    "logs": []
+  }
+}

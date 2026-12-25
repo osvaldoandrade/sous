@@ -6,7 +6,7 @@ A cs-wasm function is a module for `wasm32-unknown-unknown`. It imports the host
 
 - `#[handler]` makes a function the export `handle`;
 - the crate exports `cs_alloc` and `cs_free`;
-- `log`, `kv`, `codeq`, `http`, `env` and `invoke` call the host safely, and a call that fails answers a `CsError` with the code of the platform.
+- `log`, `kv`, `codeq`, `http`, `env`, `invoke` and `cadence` call the host safely, and a call that fails answers a `CsError` with the code of the platform.
 
 ```toml
 [lib]
