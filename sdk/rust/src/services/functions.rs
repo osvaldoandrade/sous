@@ -155,7 +155,15 @@ impl Functions {
     /// Deploys the function in directory `dir`, as `cs` does:
     ///
     /// 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`
-    ///    (also when none is named), `cs-python` and `cs-wasm`.
+    ///    (also when none is named), `cs-python` and `cs-wasm`. It reads each
+    ///    capability it sends by its type, as the Go and TypeScript deploys
+    ///    do: `kv.prefixes`, `kv.ops`, `codeq.publishTopics`,
+    ///    `http.allowHosts` and `invoke.functions` are lists of strings, and
+    ///    `http.timeoutMs` a whole number. One of another type, a list with
+    ///    a null item, or a group or `capabilities` that is not an object
+    ///    ends the deploy with [`Error::Manifest`], naming it, before it
+    ///    sends anything. Null counts as left out, and the capabilities it
+    ///    does not read are not read.
     /// 2. It creates the function when the server answers that it does not
     ///    exist, with the code [`ErrorCode::NotFound`]; any other error, a
     ///    404 of another code included, ends the deploy. It refuses a
@@ -348,7 +356,7 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
     config.memory_mb = pick(config.memory_mb, limits.memory_mb);
     config.max_concurrency = pick(config.max_concurrency, limits.max_concurrency);
     if config.capabilities.is_none() {
-        config.capabilities = Some(manifest_capabilities(bundle.capabilities.as_ref()));
+        config.capabilities = Some(manifest_capabilities(&bundle.capabilities));
     }
     if config.durability.is_none() {
         config.durability = bundle.durability.clone();
@@ -374,26 +382,31 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
 /// 0, as the server reads them. `"invoke": {"functions"}` is there only when
 /// the manifest lists functions under it, so that a manifest without it
 /// keeps the configuration, and the signature, it had.
-fn manifest_capabilities(capabilities: Option<&Value>) -> Map<String, Value> {
-    let field = |group: &str, name: &str| {
-        capabilities
-            .and_then(|c| c.get(group))
-            .and_then(|g| g.get(name))
-            .cloned()
-    };
-    let list = |group: &str, name: &str| field(group, name).unwrap_or(Value::Null);
-    let timeout = field("http", "timeoutMs").unwrap_or_else(|| Value::from(0));
-    let shaped = serde_json::json!({
-        "kv": {"prefixes": list("kv", "prefixes"), "ops": list("kv", "ops")},
-        "codeq": {"publish_topics": list("codeq", "publishTopics")},
-        "http": {"allow_hosts": list("http", "allowHosts"), "timeout_ms": timeout},
-    });
-    let mut map = match shaped {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    };
-    if let Some(functions) =
-        field("invoke", "functions").filter(|f| f.as_array().is_some_and(|list| !list.is_empty()))
+fn manifest_capabilities(capabilities: &ManifestCapabilities) -> Map<String, Value> {
+    let list = |list: &Option<Vec<String>>| list.clone().map_or(Value::Null, Value::from);
+    let mut map = Map::new();
+    map.insert(
+        "kv".into(),
+        serde_json::json!({
+            "prefixes": list(&capabilities.kv_prefixes),
+            "ops": list(&capabilities.kv_ops),
+        }),
+    );
+    map.insert(
+        "codeq".into(),
+        serde_json::json!({"publish_topics": list(&capabilities.codeq_publish_topics)}),
+    );
+    map.insert(
+        "http".into(),
+        serde_json::json!({
+            "allow_hosts": list(&capabilities.http_allow_hosts),
+            "timeout_ms": capabilities.http_timeout_ms.unwrap_or(0),
+        }),
+    );
+    if let Some(functions) = capabilities
+        .invoke_functions
+        .as_ref()
+        .filter(|functions| !functions.is_empty())
     {
         map.insert(
             "invoke".into(),
@@ -543,6 +556,8 @@ struct Manifest {
     runtime: Option<String>,
     #[serde(default)]
     limits: Option<ManifestLimits>,
+    /// Read by type with [`ManifestCapabilities::read`], which names a member
+    /// it refuses.
     #[serde(default)]
     capabilities: Option<Value>,
     #[serde(default)]
@@ -598,6 +613,120 @@ struct ManifestImport {
     path: Option<String>,
 }
 
+/// The capabilities of a manifest that a deploy reads, each by its type, as
+/// the Go and TypeScript deploys read them. A member left out, or null, is
+/// `None`, and the publish sends it as it did: a list as `null`, the timeout
+/// as 0.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ManifestCapabilities {
+    kv_prefixes: Option<Vec<String>>,
+    kv_ops: Option<Vec<String>>,
+    codeq_publish_topics: Option<Vec<String>>,
+    http_allow_hosts: Option<Vec<String>>,
+    http_timeout_ms: Option<i64>,
+    invoke_functions: Option<Vec<String>>,
+}
+
+/// A group of the capabilities of a manifest, by its name.
+type Group<'a> = (&'static str, Option<&'a Map<String, Value>>);
+
+impl ManifestCapabilities {
+    /// Reads the `capabilities` of a manifest, or gives the reason it refuses
+    /// one of them, which names it, such as `capabilities.kv.prefixes`: a
+    /// member, a group or the capabilities of another type than its own, or
+    /// a list with an item that is not a string. Null, as a member or a
+    /// group, is as if it were left out, and members it does not read are
+    /// not read, whatever their type.
+    fn read(capabilities: Option<&Value>) -> std::result::Result<Self, String> {
+        let capabilities = match capabilities {
+            None | Some(Value::Null) => return Ok(ManifestCapabilities::default()),
+            Some(Value::Object(capabilities)) => capabilities,
+            Some(other) => {
+                return Err(format!(
+                    "capabilities is not an object, but {}",
+                    kind(other)
+                ));
+            }
+        };
+        let group = |name: &'static str| match capabilities.get(name) {
+            None | Some(Value::Null) => Ok((name, None)),
+            Some(Value::Object(group)) => Ok((name, Some(group))),
+            Some(other) => Err(format!(
+                "capabilities.{name} is not an object, but {}",
+                kind(other)
+            )),
+        };
+        let (kv, codeq, http, invoke) = (
+            group("kv")?,
+            group("codeq")?,
+            group("http")?,
+            group("invoke")?,
+        );
+        Ok(ManifestCapabilities {
+            kv_prefixes: strings(kv, "prefixes")?,
+            kv_ops: strings(kv, "ops")?,
+            codeq_publish_topics: strings(codeq, "publishTopics")?,
+            http_allow_hosts: strings(http, "allowHosts")?,
+            http_timeout_ms: whole_number(http, "timeoutMs")?,
+            invoke_functions: strings(invoke, "functions")?,
+        })
+    }
+}
+
+/// The member `name` of a group of capabilities, a list of strings: `None`
+/// when it is left out or null.
+fn strings(group: Group<'_>, name: &str) -> std::result::Result<Option<Vec<String>>, String> {
+    let (group_name, group) = group;
+    match group.and_then(|group| group.get(name)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| match item {
+                Value::String(item) => Ok(item.clone()),
+                other => Err(format!(
+                    "capabilities.{group_name}.{name} is not a list of strings: its item {at} \
+                     is {}",
+                    kind(other)
+                )),
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map(Some),
+        Some(other) => Err(format!(
+            "capabilities.{group_name}.{name} is not a list of strings, but {}",
+            kind(other)
+        )),
+    }
+}
+
+/// The member `name` of a group of capabilities, a whole number: `None` when
+/// it is left out or null.
+fn whole_number(group: Group<'_>, name: &str) -> std::result::Result<Option<i64>, String> {
+    let (group_name, group) = group;
+    match group.and_then(|group| group.get(name)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number.as_i64().map(Some).ok_or_else(|| {
+            format!("capabilities.{group_name}.{name} is not a whole number, but {number}")
+        }),
+        Some(other) => Err(format!(
+            "capabilities.{group_name}.{name} is not a whole number, but {}",
+            kind(other)
+        )),
+    }
+}
+
+/// What a JSON value is, in an error of the manifest.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
 /// The files of a function directory, as a deploy uploads them.
 struct Bundle {
     name: String,
@@ -605,7 +734,7 @@ struct Bundle {
     entry: String,
     manifest_path: PathBuf,
     limits: ManifestLimits,
-    capabilities: Option<Value>,
+    capabilities: ManifestCapabilities,
     durability: Option<Durability>,
     sampling: Option<ManifestSampling>,
     logs: Option<Logs>,
@@ -656,6 +785,13 @@ impl Bundle {
                 reason: format!("the runtime {runtime:?} is none of {}", RUNTIMES.join(", ")),
             });
         }
+        let capabilities =
+            ManifestCapabilities::read(manifest.capabilities.as_ref()).map_err(|reason| {
+                Error::Manifest {
+                    path: manifest_path.clone(),
+                    reason,
+                }
+            })?;
         let entry = entry_file(&runtime).to_owned();
 
         let mut files = BTreeMap::new();
@@ -689,7 +825,7 @@ impl Bundle {
             entry,
             manifest_path,
             limits: manifest.limits.unwrap_or_default(),
-            capabilities: manifest.capabilities,
+            capabilities,
             durability: manifest.durability.filter(|d| !d.as_str().is_empty()),
             sampling: manifest.sampling,
             logs: manifest.logs.filter(|l| !l.as_str().is_empty()),
@@ -878,7 +1014,8 @@ mod tests {
             entry: "function.js".into(),
             manifest_path: PathBuf::from("manifest.json"),
             limits,
-            capabilities,
+            capabilities: ManifestCapabilities::read(capabilities.as_ref())
+                .expect("capabilities of their types"),
             durability: None,
             sampling: None,
             logs: None,
@@ -961,6 +1098,34 @@ mod tests {
         assert_eq!(with(serde_json::json!({"functions": []})), None);
         assert_eq!(with(serde_json::json!({})), None);
         assert_eq!(with(Value::Null), None);
+    }
+
+    /// The reason a capability is refused names it, and says what it is.
+    #[test]
+    fn a_capability_of_another_type_is_refused_by_its_name() {
+        let refused = |capabilities: Value| {
+            ManifestCapabilities::read(Some(&capabilities)).expect_err("refused")
+        };
+        assert_eq!(
+            refused(serde_json::json!({"kv": {"prefixes": ["a/", null]}})),
+            "capabilities.kv.prefixes is not a list of strings: its item 1 is null"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"kv": {"ops": 5}})),
+            "capabilities.kv.ops is not a list of strings, but a number"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"http": {"timeoutMs": 1.5}})),
+            "capabilities.http.timeoutMs is not a whole number, but 1.5"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"invoke": true})),
+            "capabilities.invoke is not an object, but a boolean"
+        );
+        assert_eq!(
+            refused(serde_json::json!("all")),
+            "capabilities is not an object, but a string"
+        );
     }
 
     #[test]
