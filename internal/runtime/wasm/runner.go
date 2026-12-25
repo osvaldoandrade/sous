@@ -40,6 +40,8 @@ type Runner struct {
 	invoker rt.FunctionInvoker
 	// modules compiles the modules of functions once.
 	modules *modules
+	// bundles keeps open the bundles the runner was given.
+	bundles *rt.OpenBundles
 }
 
 // NewRunner returns a Runner configured with the same provider
@@ -66,6 +68,7 @@ func New(w rt.Wiring) *Runner {
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
 		invoker:             w.Invoker,
 		modules:             newModules(w.Code),
+		bundles:             w.Bundles,
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -80,18 +83,13 @@ func New(w rt.Wiring) *Runner {
 // by the runtime package and shared across every adapter.
 func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) rt.ExecutionOutput {
 	start := time.Now()
-	files, err := extractBundle(bundleBytes)
-	if err != nil {
-		return rt.Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
+	// The manifest and the module are read once for these bytes, at their
+	// first invocation (see rt.OpenBundles).
+	read := rt.ReadBundle(r.bundles.Open(bundleBytes), readBundle)
+	if read.failure != nil {
+		return read.failure.Outcome(start)
 	}
-	manifest, err := domain.ParseManifest(files["manifest.json"])
-	if err != nil {
-		return rt.Failed("ManifestError", err.Error(), cserrors.CSValidationManifest, start)
-	}
-	moduleBytes := files[entryFile]
-	if len(moduleBytes) == 0 {
-		return rt.Failed("BundleError", "bundle missing "+entryFile, cserrors.CSValidationManifest, start)
-	}
+	manifest, moduleBytes := read.manifest, read.module
 
 	deadline := time.UnixMilli(request.DeadlineMS)
 	if deadline.IsZero() || deadline.Before(time.Now()) {
