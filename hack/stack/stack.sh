@@ -346,10 +346,10 @@ conformance_config() {
 }
 
 write_config() { # write_config <file> <tenant-rps, or empty for the example's>: prints the path
-  (umask 077; python3 - "$ROOT/config.example.yaml" "$RUN" "$ISSUER" "$TIKTI_URL" "$CEFASDB_ADDR" "$CODEQ_URL" "$2" "$TENANT" "$OTHER_TENANT" <<'PY' > "$RUN/$1"
+  (umask 077; python3 - "$ROOT/config.example.yaml" "$RUN" "$ISSUER" "$TIKTI_URL" "$CEFASDB_ADDR" "$CODEQ_URL" "$2" "$ADMIN_TENANT" "$TENANT" "$OTHER_TENANT" <<'PY' > "$RUN/$1"
 import sys
-example, run, issuer, tikti, cefasdb, codeq, tenant_rps = sys.argv[1:8]
-tenants = sys.argv[8:]
+example, run, issuer, tikti, cefasdb, codeq, tenant_rps, admin_tenant = sys.argv[1:9]
+tenants = sys.argv[9:]
 text = open(example).read()
 
 def swap(old, new):
@@ -371,6 +371,10 @@ seed = "".join('\n        %s/codeq/credential: "%s"' % (t, open("%s/codeq-%s.cre
 swap("      seed: {}\n", "      seed:" + seed + "\n")
 if tenant_rps:
     swap("    tenant_rps: 200\n", "    tenant_rps: %s\n" % tenant_rps)
+# The Cadence domains of the tenants: the domain make cadence-up registers
+# (sous-test) is the tenant's that runs functions, and the admin tenant has one
+# of its own, so that the tests can prove a tenant cannot use another's.
+swap("cs_cadence_poller:\n", "cs_cadence_poller:\n  tenant_domains:\n    %s: [sous-test]\n    %s: [sous-admin-test]\n" % (tenants[0], admin_tenant))
 sys.stdout.write(text)
 PY
   )
