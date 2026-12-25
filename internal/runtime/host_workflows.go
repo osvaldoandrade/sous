@@ -74,7 +74,7 @@ const (
 // StartWorkflow starts a run of a workflow of a Cadence domain that the
 // manifest lists under capabilities.cadence.domains, and returns it.
 func (h *Host) StartWorkflow(ctx context.Context, start domain.WorkflowStart) (domain.WorkflowRun, error) {
-	start = withoutNulls(start)
+	start = canonicalStart(start)
 	if err := h.checkWorkflowCall(callStartWorkflow, start.Domain, start.Validate); err != nil {
 		return domain.WorkflowRun{}, err
 	}
@@ -84,7 +84,7 @@ func (h *Host) StartWorkflow(ctx context.Context, start domain.WorkflowStart) (d
 
 // SignalWorkflow sends a signal to a run.
 func (h *Host) SignalWorkflow(ctx context.Context, signal domain.WorkflowSignal) error {
-	signal.Input = noNull(signal.Input)
+	signal.Input = canonicalPayload(signal.Input)
 	if err := h.checkWorkflowCall(callSignalWorkflow, signal.Domain, signal.Validate); err != nil {
 		return err
 	}
@@ -95,8 +95,8 @@ func (h *Host) SignalWorkflow(ctx context.Context, signal domain.WorkflowSignal)
 // which Cadence starts first when the ID has none, and returns the run the
 // signal went to.
 func (h *Host) SignalWithStartWorkflow(ctx context.Context, start domain.WorkflowSignalWithStart) (domain.WorkflowRun, error) {
-	start.WorkflowStart = withoutNulls(start.WorkflowStart)
-	start.SignalInput = noNull(start.SignalInput)
+	start.WorkflowStart = canonicalStart(start.WorkflowStart)
+	start.SignalInput = canonicalPayload(start.SignalInput)
 	if err := h.checkWorkflowCall(callSignalWithStartWorkflow, start.Domain, start.Validate); err != nil {
 		return domain.WorkflowRun{}, err
 	}
@@ -107,7 +107,7 @@ func (h *Host) SignalWithStartWorkflow(ctx context.Context, start domain.Workflo
 // QueryWorkflow asks a run a query and returns what the workflow answered,
 // the bytes it answered; nil when it answered nothing.
 func (h *Host) QueryWorkflow(ctx context.Context, query domain.WorkflowQuery) ([]byte, error) {
-	query.Args = noNull(query.Args)
+	query.Args = canonicalPayload(query.Args)
 	if err := h.checkWorkflowCall(callQueryWorkflow, query.Domain, query.Validate); err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func (h *Host) CancelWorkflow(ctx context.Context, cancel domain.WorkflowCancel)
 
 // TerminateWorkflow ends a run at once.
 func (h *Host) TerminateWorkflow(ctx context.Context, terminate domain.WorkflowTerminate) error {
-	terminate.Details = noNull(terminate.Details)
+	terminate.Details = canonicalPayload(terminate.Details)
 	if err := h.checkWorkflowCall(callTerminateWorkflow, terminate.Domain, terminate.Validate); err != nil {
 		return err
 	}
@@ -217,19 +217,47 @@ func namedFailure(call string, err error) error {
 	return &named
 }
 
-// withoutNulls is start without the null input that every runtime takes for
-// none (noNull).
-func withoutNulls(start domain.WorkflowStart) domain.WorkflowStart {
-	start.Input = noNull(start.Input)
+// canonicalStart is start with its input and the values of its memo as
+// Cadence gets them from every runtime (canonicalPayload). A memo field of
+// null keeps it.
+func canonicalStart(start domain.WorkflowStart) domain.WorkflowStart {
+	start.Input = canonicalPayload(start.Input)
+	if len(start.Memo) > 0 {
+		memo := make(map[string]json.RawMessage, len(start.Memo))
+		for name, value := range start.Memo {
+			if memo[name] = canonicalPayload(value); memo[name] == nil {
+				memo[name] = value
+			}
+		}
+		start.Memo = memo
+	}
 	return start
 }
 
-// noNull is raw, a payload of a call of the workflow API, or none when it
-// is the JSON null, which a function that leaves a payload out sends in a
-// runtime without undefined.
-func noNull(raw json.RawMessage) json.RawMessage {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+// canonicalPayload is raw, a payload of a call of the workflow API, as
+// Cadence gets it whatever the runtime of the function: compact JSON with the
+// keys of its objects in order and its numbers as they were written, as a
+// value of cs.kv is stored; none for no bytes and for the JSON null, which a
+// function that leaves a payload out sends in a runtime without undefined.
+// Bytes that are not one JSON value stay as they are, for the call to refuse
+// them.
+func canonicalPayload(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	return raw
+	if !json.Valid(trimmed) {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return raw
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return raw
+	}
+	return canonical
 }

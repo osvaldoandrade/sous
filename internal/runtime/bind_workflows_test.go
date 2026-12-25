@@ -300,3 +300,48 @@ func sameJSON(t *testing.T, a, b string) bool {
 	}
 	return reflect.DeepEqual(x, y)
 }
+
+// The payloads of the calls of the workflow API reach Cadence in one form,
+// whatever the runtime wrote: compact, with the keys of their objects in
+// order and their numbers as written, as a value of cs.kv is stored. A memo
+// field of null stays one, and bytes that are not JSON are refused.
+func TestThePayloadsOfAWorkflowCallHaveOneForm(t *testing.T) {
+	workflows := &cadencefake.Workflows{}
+	h := NewHost(t.Context(), Services{Workflows: workflows}, workflowsManifest("orders").Capabilities, domain.InvocationRequest{Tenant: "t1", DeadlineMS: time.Now().Add(5 * time.Second).UnixMilli()})
+	start := domain.WorkflowStart{
+		Domain: "orders", WorkflowID: "w", WorkflowType: "T", TaskList: "t", ExecutionStartToCloseTimeoutSeconds: 1,
+		Input: json.RawMessage(" {\"b\": [1, 2.50, 12345678901234567890],\n \"a\": \"<x>\"} "),
+		Memo:  map[string]json.RawMessage{"m": json.RawMessage(`{"z": 1, "y": 2}`), "none": json.RawMessage(`null`)},
+	}
+	if _, err := h.StartWorkflow(t.Context(), start); err != nil {
+		t.Fatal(err)
+	}
+	ref := domain.WorkflowRef{Domain: "orders", WorkflowID: "w"}
+	if err := h.SignalWorkflow(t.Context(), domain.WorkflowSignal{WorkflowRef: ref, SignalName: "s", Input: json.RawMessage(`{ "k" : true }`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.QueryWorkflow(t.Context(), domain.WorkflowQuery{WorkflowRef: ref, QueryType: "q", Args: json.RawMessage(` [ 1 , 2 ] `)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.TerminateWorkflow(t.Context(), domain.WorkflowTerminate{WorkflowRef: ref, Details: json.RawMessage(` null `)}); err != nil {
+		t.Fatal(err)
+	}
+	calls := workflows.Calls()
+	sent := calls[0].Request.(domain.WorkflowStart)
+	if string(sent.Input) != `{"a":"\u003cx\u003e","b":[1,2.50,12345678901234567890]}` || string(sent.Memo["m"]) != `{"y":2,"z":1}` || string(sent.Memo["none"]) != `null` {
+		t.Errorf("the start sent %s and the memo %s", sent.Input, sent.Memo)
+	}
+	if signal := calls[1].Request.(domain.WorkflowSignal); string(signal.Input) != `{"k":true}` {
+		t.Errorf("the signal sent %s", signal.Input)
+	}
+	if query := calls[2].Request.(domain.WorkflowQuery); string(query.Args) != `[1,2]` {
+		t.Errorf("the query sent %s", query.Args)
+	}
+	if terminate := calls[3].Request.(domain.WorkflowTerminate); terminate.Details != nil {
+		t.Errorf("a termination of null details sent %s", terminate.Details)
+	}
+	start.Input = json.RawMessage(`{"a":1}}`)
+	if _, err := h.StartWorkflow(t.Context(), start); HostErrorCode(err) != cserrors.CSValidationFailed {
+		t.Fatalf("an input that is not JSON: %v", err)
+	}
+}
