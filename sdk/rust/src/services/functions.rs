@@ -17,9 +17,9 @@ use crate::error::{Error, Result};
 use crate::retry::new_idempotency_key;
 use crate::signing::SignRequest;
 use crate::types::{
-    Alias, CreateFunctionRequest, DraftUploaded, Durability, Function, FunctionDetail, List,
-    ListOptions, Logs, PublishVersionRequest, SamplingPolicy, UploadDraftRequest, VersionAuthz,
-    VersionConfig, VersionPublished,
+    Alias, CreateFunctionRequest, DraftUploaded, Durability, ErrorCode, Function, FunctionDetail,
+    List, ListOptions, Logs, PublishVersionRequest, SamplingPolicy, UploadDraftRequest,
+    VersionAuthz, VersionConfig, VersionPublished,
 };
 
 /// The functions of the namespace.
@@ -155,8 +155,10 @@ impl Functions {
     ///
     /// 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`
     ///    (also when none is named), `cs-python` and `cs-wasm`.
-    /// 2. It creates the function when it does not exist, and refuses one
-    ///    that exists on another runtime than the manifest's, with
+    /// 2. It creates the function when the server answers that it does not
+    ///    exist, with the code [`ErrorCode::NotFound`]; any other error, a
+    ///    404 of another code included, ends the deploy. It refuses a
+    ///    function that exists on another runtime than the manifest's, with
     ///    [`Error::Manifest`], before it uploads anything.
     /// 3. It uploads a draft of `manifest.json`, the entry file of the runtime
     ///    (`function.js`, `function.py` or `module.wasm`) and the files that
@@ -244,7 +246,10 @@ impl Functions {
                 });
             }
             Ok(detail) => (detail.function, false),
-            Err(err) if err.is_not_found() => {
+            // A function is missing when the server says so by the code, as
+            // in the Go SDK: a 404 of another code, such as that of a server
+            // without the route, is the error of the deploy.
+            Err(err) if err.code() == Some(&ErrorCode::NotFound) => {
                 let request = CreateFunctionRequest {
                     name: name.to_owned(),
                     runtime: Some(bundle.runtime.clone()),

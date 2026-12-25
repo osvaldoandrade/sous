@@ -13,7 +13,7 @@ use common::*;
 use serde_json::{Value, json};
 use sous_client::services::{DeployOptions, DraftUpload};
 use sous_client::signing::SignRequest;
-use sous_client::types::{VersionAuthz, VersionConfig};
+use sous_client::types::{ErrorCode, VersionAuthz, VersionConfig};
 use sous_client::{Bytes, Error};
 use wiremock::matchers::{body_json, header, method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -242,6 +242,46 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
         .await
         .expect("deployed");
     assert!(!deployed.created);
+}
+
+/// A function is missing when the server says so with `CS_NOT_FOUND`, as in
+/// the Go SDK. A 404 of another code, such as the plain answer of a server
+/// that does not have the route, is no missing function: the deploy ends
+/// with it, and creates nothing.
+#[tokio::test]
+async fn deploy_creates_a_function_only_when_the_server_says_it_is_missing() {
+    for answer in [
+        ResponseTemplate::new(404).set_body_raw("404 page not found\n", "text/plain"),
+        ResponseTemplate::new(404).set_body_json(json!({"message": "no route"})),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(HELLO))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(FUNCTIONS))
+            .respond_with(ResponseTemplate::new(201).set_body_json(function("hello")))
+            .mount(&server)
+            .await;
+        let dir = plain_dir();
+        let err = client(&server)
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+            .expect_err("a 404 that is no missing function");
+        let sent: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.url.path()))
+            .collect();
+        assert_eq!(sent, [format!("GET {HELLO}")], "{err:?}");
+        assert_eq!(err.status(), Some(404), "{err:?}");
+        assert_eq!(err.code(), Some(&ErrorCode::Internal), "{err:?}");
+    }
 }
 
 /// A control plane that has every function, of the runtime given, and

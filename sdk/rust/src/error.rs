@@ -183,7 +183,10 @@ impl Error {
         }
     }
 
-    /// Whether the server answered 404, whatever the code.
+    /// Whether the server answered 404, whatever the code. A record that does
+    /// not exist is told by the code [`ErrorCode::NotFound`], as the deploy
+    /// tells a missing function: a 404 of another code may come from a
+    /// server that does not have the route.
     pub fn is_not_found(&self) -> bool {
         self.status() == Some(404)
     }

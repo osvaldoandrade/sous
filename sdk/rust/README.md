@@ -227,7 +227,7 @@ while let Some(entry) = lines.try_next().await? {
 `functions().deploy(dir, options)` deploys a function directory as the CLI does:
 
 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
-2. It creates the function when it does not exist, and refuses one that exists on another runtime than the manifest's, with `Error::Manifest`, before it uploads anything.
+2. It creates the function when the server answers that it does not exist, with the code `CS_NOT_FOUND`; any other error, a 404 of another code included, such as that of a server without the route, ends the deploy. It refuses a function that exists on another runtime than the manifest's, with `Error::Manifest`, before it uploads anything.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory, nor be read through a symbolic link that leads out of it. A `path` is a clean relative one, such as `lib/zod.js`: `./lib/zod.js`, a `..` segment and an absolute path are refused with `Error::Manifest` before anything is sent, since the server takes no file under such a name.
 4. It publishes the draft and points the alias of the options at the new version with `setAlias`.
 
