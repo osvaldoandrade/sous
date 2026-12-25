@@ -217,6 +217,14 @@ func (r *Runner) Run(ctx context.Context, f fundir.Function, in Input) (Result, 
 	return Result{Invocation: invokeResult(id, out), Logs: out.Logs, Truncated: out.Truncated}, nil
 }
 
+// CheckTrigger fails, as wrong usage, unless name is one of Triggers or
+// empty: with what Run fails for such a name, for whoever wants to say so
+// before it prepares a run.
+func CheckTrigger(name string) error {
+	_, err := triggerOf(name, Local, Local)
+	return err
+}
+
 // triggerOf is the trigger of a local run of a function of tenant, in
 // namespace, with the keys of its source that the platform sets.
 func triggerOf(name, tenant, namespace string) (domain.Trigger, error) {
