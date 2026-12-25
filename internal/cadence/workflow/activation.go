@@ -52,6 +52,9 @@ type activation struct {
 	signals       map[string][][]byte
 	signalWaiters map[string][]settle
 
+	// query holds the query handlers the workflow set.
+	query queryState
+
 	steps, maxSteps int
 	// fatal is a failure of the run that the workflow cannot catch, such
 	// as a decision the history contradicts.

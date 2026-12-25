@@ -16,7 +16,8 @@ import (
 const failMarker = "__csWorkflowFail"
 
 // bindWorkflowAPI installs cs.workflow, the workflow API, and cs.cadence,
-// which keeps scheduleActivity under the name activities see.
+// which keeps scheduleActivity under the name activities see. A query handler
+// may make only the calls that neither decide nor wait (guarded).
 func bindWorkflowAPI(rt *goja.Runtime, a *activation) error {
 	wf := rt.NewObject()
 	for name, fn := range map[string]func(goja.FunctionCall) goja.Value{
@@ -24,16 +25,17 @@ func bindWorkflowAPI(rt *goja.Runtime, a *activation) error {
 		"sleep":            a.sleep,
 		"now":              a.now,
 		"random":           a.randomNumber,
+		"setQueryHandler":  a.setQueryHandler,
 		"sideEffect":       a.sideEffect,
 		"waitForSignal":    a.waitForSignal,
 		"fail":             a.failWorkflow,
 	} {
-		if err := wf.Set(name, fn); err != nil {
+		if err := wf.Set(name, a.guarded(name, fn)); err != nil {
 			return err
 		}
 	}
 	cad := rt.NewObject()
-	if err := cad.Set("scheduleActivity", a.scheduleActivity); err != nil {
+	if err := cad.Set("scheduleActivity", a.guarded("scheduleActivity", a.scheduleActivity)); err != nil {
 		return err
 	}
 	cs := rt.NewObject()
