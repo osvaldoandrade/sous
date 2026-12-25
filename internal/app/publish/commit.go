@@ -14,12 +14,14 @@ import (
 
 // candidate is a version that passed every check and is ready to be stored.
 type candidate struct {
-	id        functions.ID
-	draftID   string
-	alias     string
-	config    domain.VersionConfig
-	signature *domain.BundleSignature
-	manifest  domain.Manifest
+	id functions.ID
+	// incarnation is that of the function the publish was given live.
+	incarnation domain.Incarnation
+	draftID     string
+	alias       string
+	config      domain.VersionConfig
+	signature   *domain.BundleSignature
+	manifest    domain.Manifest
 	// files are the uploaded files, which the SBOM describes.
 	files  map[string][]byte
 	bundle frozenBundle
@@ -45,14 +47,15 @@ func (s *Service) commit(ctx context.Context, c candidate) (Result, error) {
 		Signature:     c.signature,
 	}
 	if err := s.store.PublishVersion(ctx, Publication{
-		Tenant:    c.id.Tenant,
-		Namespace: c.id.Namespace,
-		Function:  c.id.Name,
-		DraftID:   c.draftID,
-		Version:   version,
-		Bundle:    c.bundle.bytes,
-		SBOM:      sbomDoc,
-		Alias:     c.alias,
+		Tenant:      c.id.Tenant,
+		Namespace:   c.id.Namespace,
+		Function:    c.id.Name,
+		Incarnation: c.incarnation,
+		DraftID:     c.draftID,
+		Version:     version,
+		Bundle:      c.bundle.bytes,
+		SBOM:        sbomDoc,
+		Alias:       c.alias,
 	}); err != nil {
 		return Result{}, fmt.Errorf("publish the version: %w", err)
 	}

@@ -71,7 +71,7 @@ func (s *Store) PutSubscriptionBinding(ctx context.Context, rec domain.Subscript
 		return err
 	}
 	stored := storedSubscription{Subscription: rec, TopicClaim: claim.id}
-	if err := s.putJSON(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), stored, 0); err != nil {
+	if err := s.putJSON(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), stored); err != nil {
 		return err
 	}
 	if previous.Topic != "" && previous.Topic != rec.Topic {

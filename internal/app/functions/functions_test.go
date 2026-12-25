@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -76,6 +77,32 @@ func TestCreateIsIdempotentOnTheSameIdentity(t *testing.T) {
 	}
 }
 
+// A function deleted and created again under its name is another function,
+// even when both are created in the same millisecond: their records differ,
+// so that what a publish found of the first is not taken for the second.
+func TestAFunctionCreatedAgainIsAnotherFunction(t *testing.T) {
+	ids := 0
+	svc := New(newFakeStore(), &unscheduled{}, Options{Now: fixedClock(now), NewID: func() string {
+		ids++
+		return fmt.Sprint("id", ids)
+	}})
+	ctx := context.Background()
+	first, _, err := svc.Create(ctx, spec("fn1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Delete(ctx, fn1); err != nil {
+		t.Fatal(err)
+	}
+	again, created, err := svc.Create(ctx, spec("fn1"))
+	if err != nil || !created {
+		t.Fatalf("Create again = %v, %v", created, err)
+	}
+	if again == first {
+		t.Fatalf("the function created again is %+v, the record of the one before", again)
+	}
+}
+
 func TestCreateConflicts(t *testing.T) {
 	deletedAt := int64(1)
 	for name, existing := range map[string]domain.Function{
@@ -108,9 +135,9 @@ func TestLive(t *testing.T) {
 	if _, err := svc.Live(context.Background(), fn1); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("Live of a missing function = %v, want not found", err)
 	}
-	store.functions["fn1"] = domain.Function{Name: "fn1"}
+	store.functions["fn1"] = domain.Function{Name: "fn1", CreatedAtMS: 5, Generation: "g1"}
 	live, err := svc.Live(context.Background(), fn1)
-	if err != nil || live.ID() != fn1 {
+	if err != nil || live.ID() != fn1 || live.Incarnation() != (domain.Incarnation{Generation: "g1", CreatedAtMS: 5}) {
 		t.Fatalf("Live = %+v, %v", live, err)
 	}
 	deletedAt := int64(1)

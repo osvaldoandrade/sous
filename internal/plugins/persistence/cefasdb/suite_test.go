@@ -40,6 +40,9 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"a draft keeps its version number":            testReserveVersion,
 		"publishing":                                  testPublish,
 		"a publish cannot change a version":           testPublishTwice,
+		"a publish across a delete and a create":      testPublishCrossedByARecreate,
+		"an alias moved across a delete and a create": testAliasMoveCrossedByARecreate,
+		"a draft marked across a delete and a create": testDraftMarkCrossedByARecreate,
 		"activations complete once":                   testActivations,
 		"a queued activation starts once":             testQueuedActivations,
 		"an activation recorded in one write":         testRecordActivation,
@@ -349,6 +352,8 @@ func testReserveVersion(t *testing.T, a, b *Store) {
 	}
 }
 
+// publication is the publication of the version of a draft of pay, the
+// function the suite creates with pay(tenant): it names that function.
 func publication(tenant, draft string, version int64, bundle []byte, alias string) persistence.Publication {
 	return persistence.Publication{
 		Tenant: tenant, Namespace: "default", Function: "pay", DraftID: draft, Alias: alias, Bundle: bundle, SBOM: []byte(`{"v":` + fmt.Sprint(version) + `}`),
@@ -358,6 +363,7 @@ func publication(tenant, draft string, version int64, bundle []byte, alias strin
 
 func testPublish(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
+	check(t, a.CreateFunction(ctx, pay(tenant)))
 	_, err := a.GetLatestVersion(ctx, tenant, "default", "pay")
 	wantNotFound(t, err)
 	// 16 MiB, the largest bundle Sous accepts, is more than CefasDB takes in
@@ -408,6 +414,7 @@ func testPublish(t *testing.T, a, b *Store) {
 
 func testPublishTwice(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
+	check(t, a.CreateFunction(ctx, pay(tenant)))
 	n := must(a.ReserveVersion(ctx, tenant, "default", "pay", "d1"))
 	first := publication(tenant, "d1", n, []byte("code"), "")
 	check(t, a.PublishVersion(ctx, first))
@@ -1328,7 +1335,7 @@ func testSigningKeyHistory(t *testing.T, a, b *Store) {
 	_, err := a.GetSigningKeyByKID(ctx, tenant, "k0")
 	wantNotFound(t, err)
 	// A key stored before the history was kept is only in the active slot.
-	check(t, a.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), domain.SigningKey{KID: "k0", PublicKey: []byte{0}}, 0))
+	check(t, a.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), domain.SigningKey{KID: "k0", PublicKey: []byte{0}}))
 	if got := must(b.GetSigningKeyByKID(ctx, tenant, "k0")); got.KID != "k0" {
 		t.Fatalf("key k0 = %+v", got)
 	}

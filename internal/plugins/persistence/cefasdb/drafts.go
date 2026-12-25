@@ -62,13 +62,33 @@ func (s *Store) GetDraft(ctx context.Context, tenant, namespace, function, draft
 }
 
 // MarkDraftConsumed keeps the draft for ttl more, marked, so that publishing
-// it again is told apart from a draft that never existed.
+// it again is told apart from a draft that never existed. The mark is
+// written over the draft as it was read: a draft that the delete of its
+// function removed since stays removed, and is not found.
 func (s *Store) MarkDraftConsumed(ctx context.Context, tenant, namespace, function, draftID string, ttl time.Duration) error {
 	var draft domain.Draft
 	key := functionPartition(tenant, namespace, function).row(draftRow, draftID)
-	if _, err := s.getJSON(ctx, "draft", key, &draft); err != nil {
+	read, err := s.getJSON(ctx, "draft", key, &draft)
+	if err != nil {
 		return err
 	}
 	draft.Consumed = true
-	return s.putJSON(ctx, "draft", key, draft, ttl)
+	doc, err := json.Marshal(draft)
+	if err != nil {
+		return cserrors.Wrap(cserrors.CSInternal, "failed to encode draft", err)
+	}
+	marked, err := s.db.put(ctx, row{key: key, doc: doc, expires: s.db.expiry(ttl)}, unchanged(read))
+	if err != nil || marked {
+		return writeFailure("draft", err)
+	}
+	// Another attempt of the publish marked the draft since it was read, or
+	// the delete of the function removed it.
+	var now domain.Draft
+	if _, err := s.getJSON(ctx, "draft", key, &now); err != nil {
+		return err
+	}
+	if !now.Consumed {
+		return cserrors.New(cserrors.CSStorageCASFailed, "the draft changed while it was marked consumed")
+	}
+	return nil
 }

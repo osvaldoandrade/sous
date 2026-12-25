@@ -56,7 +56,26 @@ type Function struct {
 	Entry       string `json:"entry"`
 	Handler     string `json:"handler"`
 	CreatedAtMS int64  `json:"created_at_ms"`
+	// Generation is a random token written when the function is created,
+	// another for each function created under the name. A function created
+	// before functions had one has none.
+	Generation  string `json:"generation,omitempty"`
 	DeletedAtMS *int64 `json:"deleted_at_ms"`
+}
+
+// Incarnation tells a function apart from the functions that had its name
+// before it, or have it after its delete: by its generation, and by its
+// creation time, which alone tells apart the functions created before
+// functions had a generation.
+type Incarnation struct {
+	Generation  string
+	CreatedAtMS int64
+}
+
+// Incarnation returns what tells f apart from the other functions of its
+// name.
+func (f Function) Incarnation() Incarnation {
+	return Incarnation{Generation: f.Generation, CreatedAtMS: f.CreatedAtMS}
 }
 
 // Draft is code uploaded for a function and not yet published. Publishing

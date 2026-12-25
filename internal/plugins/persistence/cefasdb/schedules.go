@@ -9,7 +9,7 @@ import (
 
 // PutSchedule stores a schedule, whatever is stored under its name.
 func (s *Store) PutSchedule(ctx context.Context, rec domain.Schedule) error {
-	return s.putJSON(ctx, "schedule", schedules.row(rec.Tenant, rec.Namespace, rec.Name), rec, 0)
+	return s.putJSON(ctx, "schedule", schedules.row(rec.Tenant, rec.Namespace, rec.Name), rec)
 }
 
 // CreateSchedule stores a new schedule. A name that is taken is

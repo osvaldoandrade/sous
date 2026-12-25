@@ -212,6 +212,7 @@ func TestStackDatabaseKilledWhileWriting(t *testing.T) {
 	db := startProcess(t)
 	s := openStore(t, db.config())
 	check(t, s.Ping(ctx))
+	check(t, s.CreateFunction(ctx, pay(tenant)))
 	check(t, s.PublishVersion(ctx, publication(tenant, "d0", 1, make([]byte, 2*chunkBytes), "prod")))
 
 	const writers, kills = 16, 5
@@ -312,6 +313,7 @@ func TestStackPublishAcrossCrash(t *testing.T) {
 	cfg := db.config()
 	s := openStore(t, cfg)
 	check(t, s.Ping(ctx))
+	check(t, s.CreateFunction(ctx, pay(tenant)))
 	var (
 		wg       sync.WaitGroup
 		mu       sync.Mutex

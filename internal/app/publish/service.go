@@ -18,6 +18,12 @@
 // began can be repeated with the same draft and does not create a second
 // version, and one repeated after it ended, whose answer was lost, gets the
 // version it created.
+//
+// The function a publish is given was found live before step 1. Its delete,
+// and the create of another function under its name, can come between any
+// two steps: the storage stores the version, and moves the alias, only for
+// the function given, so that such a publish fails as not found, and the
+// function created again gets nothing of it.
 package publish
 
 import (
@@ -42,7 +48,10 @@ type Versions interface {
 	// under. Repeating it returns the same number.
 	ReserveVersion(ctx context.Context, tenant, namespace, function, draftID string) (int64, error)
 	// PublishVersion makes a version exist with its bundle and SBOM, or not
-	// at all, and then moves the alias. Repeating it succeeds.
+	// at all, and then moves the alias. Repeating it succeeds. The version
+	// appears, and the alias moves, only while the function is the one
+	// p.Incarnation names, and is not deleted: otherwise it fails with
+	// domain.ErrNotFound, and no read sees the version, nor the alias moved.
 	PublishVersion(ctx context.Context, p Publication) error
 	// GetVersion reads a version of a function.
 	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error)
@@ -80,7 +89,11 @@ type Publication struct {
 	Tenant    string
 	Namespace string
 	Function  string
-	DraftID   string
+	// Incarnation is that of the function the publish was given live:
+	// nothing of the publication is stored for another function of the
+	// name.
+	Incarnation domain.Incarnation
+	DraftID     string
 	// Version carries the number that ReserveVersion gave the draft.
 	Version domain.Version
 	Bundle  []byte
@@ -194,7 +207,7 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 		return Result{}, fmt.Errorf("verify the signature: %w", err)
 	}
 	return s.commit(ctx, candidate{
-		id: id, draftID: draft.DraftID, alias: req.Alias, config: cfg, signature: sig,
+		id: id, incarnation: fn.Incarnation(), draftID: draft.DraftID, alias: req.Alias, config: cfg, signature: sig,
 		manifest: manifest, files: files, bundle: frozen,
 	})
 }

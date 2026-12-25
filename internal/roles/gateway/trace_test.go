@@ -28,6 +28,9 @@ func TestAWebCallContinuesTheTraceOfItsCaller(t *testing.T) {
 	cfg := cefastest.Start(t).Config()
 	store := openStorage(t, cfg)
 	code := []byte("code")
+	if err := store.CreateFunction(t.Context(), domain.Function{Tenant: "acme", Namespace: "shop", Name: "pay"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.PublishVersion(t.Context(), persistence.Publication{
 		Tenant: "acme", Namespace: "shop", Function: "pay", DraftID: "d", Alias: "prod", Bundle: code,
 		Version: domain.Version{Version: 1, SHA256: sha(code), Config: domain.VersionConfig{TimeoutMS: 2000, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
