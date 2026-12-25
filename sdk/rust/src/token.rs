@@ -169,6 +169,10 @@ const MAX_LIFETIME: Duration = Duration::from_secs(366 * 86_400);
 /// TypeScript SDKs do.
 const RENEWAL_PAUSE: Duration = Duration::from_secs(10);
 
+/// Bounds each request of an exchange, which every call that waits for a
+/// token shares, as the TypeScript SDK does.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// An access token, and when it expires: what [`ApiKey::access_token`] gives.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -196,7 +200,8 @@ impl fmt::Debug for AccessToken {
 /// a minute, or half its lifetime, is left. Calls that ask at the same time
 /// share one exchange. A token refused with 401 is replaced at once. A
 /// renewal that fails leaves the token in use until it expires, and is tried
-/// again after ten seconds, or half of what the token has left.
+/// again after ten seconds, or half of what the token has left. Each request
+/// of an exchange may take 15 seconds.
 /// [`access_token`](ApiKey::access_token) gives the token with when it
 /// expires.
 ///
@@ -208,6 +213,8 @@ pub struct ApiKey {
     endpoint: Endpoint,
     http: Option<reqwest::Client>,
     renew_before: Duration,
+    /// [`EXCHANGE_TIMEOUT`], which tests shorten.
+    exchange_timeout: Duration,
     state: Mutex<State>,
 }
 
@@ -246,6 +253,7 @@ impl ApiKey {
             endpoint,
             http: None,
             renew_before: Duration::from_secs(60),
+            exchange_timeout: EXCHANGE_TIMEOUT,
             state: Mutex::new(State::default()),
         }
     }
@@ -327,6 +335,7 @@ impl ApiKey {
                 let answer = http
                     .get(provider)
                     .header(ACCEPT, "application/json")
+                    .timeout(self.exchange_timeout)
                     .send()
                     .await
                     .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?;
@@ -365,6 +374,7 @@ impl ApiKey {
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(ACCEPT, "application/json")
             .body(form)
+            .timeout(self.exchange_timeout)
             .send()
             .await
             .map_err(|e| token_error(ApiKeyError::Http(e)))?;
@@ -490,6 +500,56 @@ mod tests {
 
     async fn exchanges(server: &MockServer) -> usize {
         server.received_requests().await.unwrap_or_default().len()
+    }
+
+    /// The error of a token source that an [`ApiKey`] gave.
+    fn api_key_error(err: &Error) -> &ApiKeyError {
+        match err {
+            Error::Token(inner) => inner.downcast_ref().expect("an ApiKeyError"),
+            other => panic!("not a token error: {other:?}"),
+        }
+    }
+
+    /// A token URL, or a control plane, that does not answer must not hold
+    /// every call that waits for a token: each request of an exchange has a
+    /// bound of its own.
+    #[tokio::test]
+    async fn a_request_of_an_exchange_ends_at_its_bound() {
+        let slow = ResponseTemplate::new(200)
+            .set_delay(Duration::from_secs(30))
+            .set_body_json(json!({"access_token": "tok", "expires_in": 60}));
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(slow)
+            .mount(&server)
+            .await;
+        let bound = Duration::from_millis(200);
+
+        let mut source = ApiKey::new(&format!("{}/token", server.uri()), "sk").expect("source");
+        assert_eq!(source.exchange_timeout, Duration::from_secs(15));
+        source.exchange_timeout = bound;
+        let started = Instant::now();
+        let err = source.access_token().await.expect_err("no answer");
+        assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+        match api_key_error(&err) {
+            ApiKeyError::Http(cause) => assert!(cause.is_timeout(), "{cause}"),
+            other => panic!("not a timeout: {other:?}"),
+        }
+
+        let mut source = ApiKey::from_provider(&server.uri(), "sk").expect("source");
+        source.exchange_timeout = bound;
+        let started = Instant::now();
+        let err = source.access_token().await.expect_err("no answer");
+        assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+        match api_key_error(&err) {
+            ApiKeyError::Provider(cause) => {
+                assert!(
+                    matches!(&**cause, Error::Http(cause) if cause.is_timeout()),
+                    "{cause}"
+                );
+            }
+            other => panic!("not a timeout: {other:?}"),
+        }
     }
 
     /// Calls go on with the token they have, and the next exchange waits a

@@ -60,7 +60,7 @@ A client may start without a tenant, to learn it from `auth().whoami()`. Until `
 A `TokenSource` gives the bearer token of each call. Two ship with the crate:
 
 - `StaticToken`, a fixed token: `.token("...")`.
-- `ApiKey`, a Tikti API key of the tenant, exchanged through OAuth 2.0 `client_credentials`. `.api_key("...")` reads the token URL from `GET /v1/auth/provider`; `ApiKey::new(token_url, key)` names it. The token is cached and renewed when less than a minute, or half its lifetime, is left. A renewal that fails leaves the token in use until it expires, and is tried again after ten seconds, or half of what the token has left.
+- `ApiKey`, a Tikti API key of the tenant, exchanged through OAuth 2.0 `client_credentials`. `.api_key("...")` reads the token URL from `GET /v1/auth/provider`; `ApiKey::new(token_url, key)` names it. The token is cached and renewed when less than a minute, or half its lifetime, is left. A renewal that fails leaves the token in use until it expires, and is tried again after ten seconds, or half of what the token has left. Each request of an exchange may take 15 seconds, whatever the timeouts of the calls that wait for its token.
 
 `ApiKey::access_token()` gives that token with when it expires, for a program that stores the token or shows how long it lasts: an `AccessToken { token, expires_at }`, whose `expires_at` is a `SystemTime`, the `expires_in` of the exchange counted from its answer. An `Arc<ApiKey>` is a `TokenSource` too, so the program and its client can share one source:
 
