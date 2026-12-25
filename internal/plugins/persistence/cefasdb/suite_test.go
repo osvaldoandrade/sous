@@ -17,12 +17,14 @@ import (
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/google/uuid"
+	"google.golang.org/grpc"
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb/cefaspb"
 )
 
 // runSuite states what Sous expects of its storage. open returns a new store
@@ -32,27 +34,35 @@ import (
 func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 	ctx := context.Background()
 	for name, test := range map[string]func(*testing.T, *Store, *Store){
-		"functions are created once":                testFunctions,
-		"a deleted function is purged":              testPurge,
-		"drafts of any size":                        testDrafts,
-		"a draft keeps its version number":          testReserveVersion,
-		"publishing":                                testPublish,
-		"a publish cannot change a version":         testPublishTwice,
-		"activations complete once":                 testActivations,
-		"a queued activation starts once":           testQueuedActivations,
-		"an activation recorded in one write":       testRecordActivation,
-		"activations recorded together":             testRecordActivations,
-		"logs":                                      testLogs,
-		"a log says where it ends":                  testLogEnds,
-		"a log is read while it is written":         testLiveLogs,
-		"a live log ends with its run":              testLiveLogEnds,
-		"the lines of a live log are dropped":       testDropLiveLog,
-		"a queued activation is abandoned once":     testAbandonActivation,
-		"children of an activation":                 testChildren,
-		"bindings are listed by exact namespace":    testBindings,
-		"a topic has one subscription":              testTopicClaims,
-		"a disabled subscription lets its topic go": testDisabledSubscriptionTopics,
-		"schedules": testSchedules,
+		"functions are created once":                  testFunctions,
+		"a deleted function is purged":                testPurge,
+		"drafts of any size":                          testDrafts,
+		"a draft keeps its version number":            testReserveVersion,
+		"publishing":                                  testPublish,
+		"a publish cannot change a version":           testPublishTwice,
+		"activations complete once":                   testActivations,
+		"a queued activation starts once":             testQueuedActivations,
+		"an activation recorded in one write":         testRecordActivation,
+		"activations recorded together":               testRecordActivations,
+		"logs":                                        testLogs,
+		"a log says where it ends":                    testLogEnds,
+		"a log is read while it is written":           testLiveLogs,
+		"a live log ends with its run":                testLiveLogEnds,
+		"the lines of a live log are dropped":         testDropLiveLog,
+		"a queued activation is abandoned once":       testAbandonActivation,
+		"children of an activation":                   testChildren,
+		"bindings are listed by exact namespace":      testBindings,
+		"a worker binding is created once":            testCreateWorkerBinding,
+		"a topic has one subscription":                testTopicClaims,
+		"a disabled subscription lets its topic go":   testDisabledSubscriptionTopics,
+		"a subscription is created once":              testCreateSubscription,
+		"a subscription is replaced as it was read":   testReplaceSubscription,
+		"a replace disables and enables":              testReplaceDisabledSubscription,
+		"a refused write gives up its own claim":      testGiveUpClaims,
+		"a refused write leaves a later claim":        testRefusedWriteAndALaterClaim,
+		"schedules":                                   testSchedules,
+		"a schedule is created once":                  testCreateSchedule,
+		"a schedule is replaced as it was read":       testReplaceSchedule,
 		"a schedule runs for one holder at a time":    testScheduleRuns,
 		"function data is separate per tenant":        testKV,
 		"a counter is incremented":                    testKVIncr,
@@ -95,6 +105,42 @@ func later(s *Store, d time.Duration) *Store {
 	}
 	db.tablesExist.Store(s.db.tablesExist.Load())
 	return &Store{db: db, limits: s.limits, logger: s.logger}
+}
+
+// crossing is what another request does between two writes of a request:
+// do runs once, before the request's first put of the row under key. With
+// frees, that is its first put that frees the row; without, its first that
+// stores it.
+type crossing struct {
+	key   rowKey
+	frees bool
+	do    func()
+	done  bool
+}
+
+// crossedRPC makes the calls of a store to CefasDB, and before a put runs
+// the crossings it is the moment of.
+type crossedRPC struct {
+	cefaspb.CefasClient
+	crossings []*crossing
+}
+
+func (c *crossedRPC) PutItem(ctx context.Context, in *cefaspb.PutItemRequest, opts ...grpc.CallOption) (*cefaspb.PutItemResponse, error) {
+	_, frees := in.GetItem()[attrExpires]
+	for _, x := range c.crossings {
+		if !x.done && x.frees == frees && in.GetItem()[attrSort].GetS() == x.key.sort {
+			x.done = true
+			x.do()
+		}
+	}
+	return c.CefasClient.PutItem(ctx, in, opts...)
+}
+
+// crossed returns the store as a request whose puts the crossings cross.
+func crossed(s *Store, crossings ...*crossing) *Store {
+	c := later(s, 0)
+	c.db.rpc = &crossedRPC{CefasClient: s.db.rpc, crossings: crossings}
+	return c
 }
 
 // must returns the value of a call that has to succeed. A panic fails the test
@@ -684,6 +730,58 @@ func testBindings(t *testing.T, a, b *Store) {
 	wantNotFound(t, err)
 }
 
+// A worker binding is created where its name is free, and once, and it is
+// replaced only while it is the one that was read: one that was written or
+// deleted since stays as it is.
+func testCreateWorkerBinding(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	binding := func(tasklist string) domain.WorkerBinding {
+		return domain.WorkerBinding{
+			Tenant: tenant, Namespace: "pay", Name: "w", Domain: "d", Tasklist: tasklist,
+			ActivityMap: map[string]domain.Ref{"Charge": {Function: "charge", Alias: "prod"}}, Enabled: true,
+		}
+	}
+	created := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.CreateWorkerBinding(ctx, binding(fmt.Sprint("tl-", i)))
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSAlreadyExists {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if created != 1 {
+		t.Fatalf("%d of 16 concurrent creates of one name succeeded, want 1", created)
+	}
+	wantNotFound(t, a.ReplaceWorkerBinding(ctx, binding("never-stored"), binding("x")))
+	wantNotFound(t, a.ReplaceWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "absent"}, binding("x")))
+
+	read := must(a.GetWorkerBinding(ctx, tenant, "pay", "w"))
+	replaced := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.ReplaceWorkerBinding(ctx, read, binding(fmt.Sprint("replaced-", i)))
+		if errors.Is(err, persistence.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if replaced != 1 {
+		t.Fatalf("%d of 16 concurrent replaces of one read succeeded, want 1", replaced)
+	}
+	stored := must(b.GetWorkerBinding(ctx, tenant, "pay", "w"))
+	if !strings.HasPrefix(stored.Tasklist, "replaced-") {
+		t.Fatalf("the binding after the replaces = %+v", stored)
+	}
+	// What was read before the replace is no longer what is stored.
+	wantNotFound(t, b.ReplaceWorkerBinding(ctx, read, binding("stale")))
+	if got := must(a.GetWorkerBinding(ctx, tenant, "pay", "w")); !reflect.DeepEqual(got, stored) {
+		t.Fatalf("a replace of a stale read stored %+v", got)
+	}
+	// The delete wins over a replace that read the binding before it.
+	check(t, b.DeleteWorkerBinding(ctx, tenant, "pay", "w"))
+	wantNotFound(t, a.ReplaceWorkerBinding(ctx, stored, binding("back")))
+	_, err := b.GetWorkerBinding(ctx, tenant, "pay", "w")
+	wantNotFound(t, err)
+	check(t, a.CreateWorkerBinding(ctx, binding("again")))
+}
+
 // codeQ gives each message of a topic to one consumer, so a tenant's topic has
 // one subscription at most, also when several are created at once. A topic is
 // free again once its subscription is deleted or moves to another topic.
@@ -771,6 +869,101 @@ func testSchedules(t *testing.T, a, b *Store) {
 	}
 	// Deleting what is not there says so.
 	wantNotFound(t, a.DeleteSchedule(ctx, tenant, "default", "s"))
+}
+
+// A schedule is created where its name is free, and once: of creates of one
+// name at once, one stores its schedule, and the others are told that the
+// name is taken and change nothing. Deleting the schedule frees the name.
+func testCreateSchedule(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	schedule := func(every int) domain.Schedule {
+		return domain.Schedule{Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: every, Enabled: true}
+	}
+	var mu sync.Mutex
+	stored := 0
+	created := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.CreateSchedule(ctx, schedule(i+1))
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSAlreadyExists {
+			return false, nil
+		}
+		if err == nil {
+			mu.Lock()
+			stored = i + 1
+			mu.Unlock()
+		}
+		return err == nil, err
+	})
+	if created != 1 {
+		t.Fatalf("%d of 16 concurrent creates of one name succeeded, want 1", created)
+	}
+	if got := must(b.GetSchedule(ctx, tenant, "default", "s")); got.EverySeconds != stored {
+		t.Fatalf("the schedule = %+v, want the one of the create that succeeded, every %d s", got, stored)
+	}
+	// A name is taken in its own tenant and namespace only.
+	check(t, a.CreateSchedule(ctx, domain.Schedule{Tenant: newTenant(), Namespace: "default", Name: "s"}))
+	check(t, a.CreateSchedule(ctx, domain.Schedule{Tenant: tenant, Namespace: "other", Name: "s"}))
+	check(t, b.DeleteSchedule(ctx, tenant, "default", "s"))
+	check(t, a.CreateSchedule(ctx, schedule(99)))
+	if got := must(b.GetSchedule(ctx, tenant, "default", "s")); got.EverySeconds != 99 {
+		t.Fatalf("the schedule created after the delete = %+v", got)
+	}
+}
+
+// A schedule is replaced only while it is the one that was read, whatever
+// its payload holds: of replaces of one read at once, one is stored, and a
+// schedule that was written or deleted since stays as it is.
+func testReplaceSchedule(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	schedule := func(every int) domain.Schedule {
+		return domain.Schedule{
+			Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: every, Enabled: true, CreatedAtMS: 5, OverlapPolicy: "skip",
+			Ref:     domain.Ref{Function: "pay", Alias: "prod"},
+			Payload: map[string]any{"n": 3, "half": 1.5, "list": []any{"a", true, nil}, "nested": map[string]any{"k": "v"}},
+		}
+	}
+	wantNotFound(t, a.ReplaceSchedule(ctx, schedule(1), schedule(2)))
+	_, err := b.GetSchedule(ctx, tenant, "default", "s")
+	wantNotFound(t, err)
+
+	check(t, a.CreateSchedule(ctx, schedule(1)))
+	read := must(b.GetSchedule(ctx, tenant, "default", "s"))
+	replaced := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.ReplaceSchedule(ctx, read, schedule(100+i))
+		if errors.Is(err, persistence.ErrNotFound) && codeOf(err) == cserrors.CSNotFound {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if replaced != 1 {
+		t.Fatalf("%d of 16 concurrent replaces of one read succeeded, want 1", replaced)
+	}
+	stored := must(a.GetSchedule(ctx, tenant, "default", "s"))
+	if stored.EverySeconds < 100 || stored.CreatedAtMS != 5 {
+		t.Fatalf("the schedule after the replaces = %+v", stored)
+	}
+	// What was read before the replace is no longer what is stored.
+	wantNotFound(t, b.ReplaceSchedule(ctx, read, schedule(2)))
+	if got := must(a.GetSchedule(ctx, tenant, "default", "s")); !reflect.DeepEqual(got, stored) {
+		t.Fatalf("a replace of a stale read stored %+v", got)
+	}
+	// The schedule as it reads now is replaced, once.
+	check(t, b.ReplaceSchedule(ctx, stored, schedule(3)))
+	wantNotFound(t, a.ReplaceSchedule(ctx, stored, schedule(4)))
+
+	// The delete wins over a replace that read the schedule before it, also
+	// when a schedule of the name is created again in between.
+	read = must(a.GetSchedule(ctx, tenant, "default", "s"))
+	check(t, b.DeleteSchedule(ctx, tenant, "default", "s"))
+	wantNotFound(t, a.ReplaceSchedule(ctx, read, schedule(5)))
+	_, err = b.GetSchedule(ctx, tenant, "default", "s")
+	wantNotFound(t, err)
+	again := schedule(6)
+	again.CreatedAtMS = 9
+	check(t, b.CreateSchedule(ctx, again))
+	wantNotFound(t, a.ReplaceSchedule(ctx, read, schedule(7)))
+	if got := must(a.GetSchedule(ctx, tenant, "default", "s")); got.EverySeconds != 6 || got.CreatedAtMS != 9 {
+		t.Fatalf("a replace of a read from before the delete stored %+v", got)
+	}
 }
 
 // A tick marks its schedule as running, so that the next tick can tell that

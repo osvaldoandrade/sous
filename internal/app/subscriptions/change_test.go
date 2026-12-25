@@ -164,3 +164,112 @@ func TestSetEnabledPassesTheRefusalOfTheTopic(t *testing.T) {
 		t.Fatalf("enabling where the topic is taken = %v", err)
 	}
 }
+
+// changes are the changes of the subscription orders, each as a call.
+func changes(svc *Service) map[string]func(*testing.T) (domain.Subscription, error) {
+	return map[string]func(*testing.T) (domain.Subscription, error){
+		"update": func(t *testing.T) (domain.Subscription, error) {
+			return svc.Update(t.Context(), "acme", "default", "orders", Request{Topic: "invoices", Ref: domain.Ref{Function: "fn2"}})
+		},
+		"disable": func(t *testing.T) (domain.Subscription, error) {
+			return svc.SetEnabled(t.Context(), "acme", "default", "orders", false)
+		},
+		"enable": func(t *testing.T) (domain.Subscription, error) {
+			return svc.SetEnabled(t.Context(), "acme", "default", "orders", true)
+		},
+	}
+}
+
+// A change that finds the subscription and, before it writes, is crossed by
+// its delete does not write the subscription back: the delete wins, and the
+// change is answered not found and is not audited.
+func TestAChangeDoesNotWriteBackASubscriptionDeletedMeanwhile(t *testing.T) {
+	for _, name := range []string{"update", "disable", "enable"} {
+		t.Run(name, func(t *testing.T) {
+			svc, st, tr := newService(0)
+			created := create(t, svc, "orders", "orders")
+			created.Enabled = name != "enable"
+			st.byName["orders"] = created
+			st.afterRead = func() { delete(st.byName, "orders") }
+			if _, err := changes(svc)[name](t); !errors.Is(err, domain.ErrNotFound) {
+				t.Fatalf("the change crossed by a delete = %v, want domain.ErrNotFound", err)
+			}
+			if rec, written := st.byName["orders"]; written || st.replaced != 0 || len(tr.changes) != 1 {
+				t.Fatalf("stored %+v after %d writes, audited %+v", rec, st.replaced, tr.changes)
+			}
+		})
+	}
+}
+
+// A change that another request crosses, between its read and its write,
+// does not undo what that request stored: it is made again on the
+// subscription as it is then.
+func TestAChangeIsMadeOnWhatAnotherRequestStoredMeanwhile(t *testing.T) {
+	t.Run("an update crossed by a disable", func(t *testing.T) {
+		svc, st, tr := newService(0)
+		create(t, svc, "orders", "orders")
+		st.afterRead = func() {
+			disabled := st.byName["orders"]
+			disabled.Enabled = false
+			st.byName["orders"] = disabled
+		}
+		rec, err := changes(svc)["update"](t)
+		if err != nil || rec.Enabled || rec.Topic != "invoices" || st.byName["orders"] != rec || st.replaced != 1 {
+			t.Fatalf("updated %+v, %v; stored %+v after %d writes; want the new topic, still disabled", rec, err, st.byName["orders"], st.replaced)
+		}
+		if last := tr.changes[len(tr.changes)-1]; len(tr.changes) != 2 || last.Action != "subscription.update" || last.Detail["previous_topic"] != "orders" {
+			t.Fatalf("audited %+v", tr.changes)
+		}
+	})
+	t.Run("a disable crossed by an update", func(t *testing.T) {
+		svc, st, _ := newService(0)
+		create(t, svc, "orders", "orders")
+		st.afterRead = func() {
+			moved := st.byName["orders"]
+			moved.Topic, moved.Ref.Function = "invoices", "fn2"
+			st.byName["orders"] = moved
+		}
+		rec, err := changes(svc)["disable"](t)
+		if err != nil || rec.Enabled || rec.Topic != "invoices" || rec.Ref.Function != "fn2" || st.byName["orders"] != rec {
+			t.Fatalf("disabled %+v, %v; stored %+v; want the subscription as the update left it, disabled", rec, err, st.byName["orders"])
+		}
+	})
+	t.Run("an enable crossed by an enable", func(t *testing.T) {
+		svc, st, tr := newService(0)
+		created := create(t, svc, "orders", "orders")
+		created.Enabled = false
+		st.byName["orders"] = created
+		st.afterRead = func() {
+			enabled := st.byName["orders"]
+			enabled.Enabled = true
+			st.byName["orders"] = enabled
+		}
+		rec, err := changes(svc)["enable"](t)
+		if err != nil || !rec.Enabled || st.replaced != 0 || len(tr.changes) != 1 {
+			t.Fatalf("enabled %+v, %v, after %d writes; audited %+v; want it as it is, with nothing written or audited", rec, err, st.replaced, tr.changes)
+		}
+	})
+}
+
+// A subscription that another request writes every time a change read it
+// ends the change with an error, and the change writes nothing.
+func TestAChangeGivesUpOnASubscriptionThatKeepsChanging(t *testing.T) {
+	svc, st, tr := newService(0)
+	create(t, svc, "orders", "orders")
+	reads := 0
+	var cross func()
+	cross = func() {
+		reads++
+		changed := st.byName["orders"]
+		changed.MaxConcurrency++
+		st.byName["orders"] = changed
+		st.afterRead = cross
+	}
+	st.afterRead = cross
+	if _, err := changes(svc)["update"](t); code(err) != cserrors.CSStorageCASFailed {
+		t.Fatalf("the update = %v, want %s", err, cserrors.CSStorageCASFailed)
+	}
+	if reads != changeAttempts || st.replaced != 0 || st.byName["orders"].Topic != "orders" || len(tr.changes) != 1 {
+		t.Fatalf("%d reads and %d writes; stored %+v, audited %+v", reads, st.replaced, st.byName["orders"], tr.changes)
+	}
+}

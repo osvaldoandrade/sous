@@ -319,6 +319,18 @@ func TestTheServicesSendTheirCalls(t *testing.T) {
 			call: func(ctx context.Context, c *Client) (any, error) { return c.Schedules.Get(ctx, "nightly") },
 		},
 		{
+			name: "Schedules.Update", method: "PUT", path: nsPath + "/schedules/nightly",
+			body:   `{"every_seconds":0,"overlap_policy":"queue","ref":{"function":"reconcile","version":3},"payload":{"full":false},"cron":"0 3 * * *","tz":"UTC","jitter_ms":500}`,
+			header: map[string]string{"Idempotency-Key": key},
+			want:   schedule,
+			call: func(ctx context.Context, c *Client) (any, error) {
+				return c.Schedules.Update(ctx, "nightly", api.UpdateScheduleRequest{
+					OverlapPolicy: "queue", Ref: api.FunctionRef{Function: "reconcile", Version: 3}, Payload: map[string]bool{"full": false},
+					Cron: "0 3 * * *", TZ: "UTC", JitterMs: 500,
+				}, IdempotencyKey(key))
+			},
+		},
+		{
 			name: "Schedules.Delete", method: "DELETE", path: nsPath + "/schedules/nightly", status: http.StatusNoContent,
 			call: func(ctx context.Context, c *Client) (any, error) { return nil, c.Schedules.Delete(ctx, "nightly") },
 		},

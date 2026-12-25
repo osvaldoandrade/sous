@@ -837,6 +837,7 @@ Run functions at intervals or on cron rules.
 | [`cs schedule delete`](#cs-schedule-delete) | Delete a schedule. |
 | [`cs schedule get`](#cs-schedule-get) | Show a schedule. |
 | [`cs schedule list`](#cs-schedule-list) | List the schedules of the namespace. |
+| [`cs schedule update`](#cs-schedule-update) | Replace the rule of a schedule and what it runs. |
 
 ## cs schedule create
 
@@ -895,6 +896,37 @@ cs schedule list
 ```
 
 Calls `listSchedules`.
+
+## cs schedule update
+
+Replace the rule of a schedule and what it runs.
+
+```text
+cs schedule update <name> [flags]
+```
+
+Replace the rule of a schedule, its overlap policy, its function and its event.
+
+The flags are those of cs schedule create, and one left out takes its default as there: the schedule is replaced, not patched. Its name, its time of creation and whether it is enabled stay.
+
+Examples:
+
+```bash
+cs schedule update nightly --function report@prod --cron '0 4 * * *' --tz Europe/Lisbon
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--cron <string>` |  | Cron rule of five fields, instead of --every. |
+| `--data <string>` |  | The event of each run, in JSON. |
+| `--every <seconds>` |  | Interval, such as 30s or 5m, or a number of seconds. |
+| `--function <string>` |  | Function to run, as <function>@<alias\|version>. |
+| `--jitter <seconds>` |  | Most a tick may be delayed at random, such as 5s. |
+| `--overlap <string>` | `skip` | What a tick does while the last run goes on: skip, queue or parallel. |
+| `--payload <string>` |  | File with the event of each run, in JSON; - reads standard input. |
+| `--tz <string>` |  | IANA time zone of the cron rule (default: UTC). |
+
+Calls `updateSchedule`.
 
 ## cs signing-key
 

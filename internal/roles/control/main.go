@@ -122,6 +122,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 		pr.Post("/v1/tenants/{tenant}/namespaces/{namespace}/schedules", s.createSchedule)
 		pr.Get("/v1/tenants/{tenant}/namespaces/{namespace}/schedules", s.listSchedules)
 		pr.Get("/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}", s.getSchedule)
+		pr.Put("/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}", s.updateSchedule)
 		pr.Delete("/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}", s.deleteSchedule)
 		s.workerRoutes(pr)
 		s.subscriptionRoutes(pr)

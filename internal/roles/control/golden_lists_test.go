@@ -50,6 +50,13 @@ func goldenListCases() []goldenCase {
 		{name: "get-schedule", method: http.MethodGet, path: goldenNS + "/schedules/nightly", store: &testutil.FakePersistence{
 			GetScheduleFn: func(context.Context, string, string, string) (domain.Schedule, error) { return goldenSchedule(), nil },
 		}},
+		{
+			name: "update-schedule", method: http.MethodPut, path: goldenNS + "/schedules/nightly",
+			body: `{"every_seconds":30,"overlap_policy":"queue","ref":{"function":"fn2","version":4},"payload":{"n":2},"jitter_ms":250}`,
+			store: &testutil.FakePersistence{
+				GetScheduleFn: func(context.Context, string, string, string) (domain.Schedule, error) { return goldenSchedule(), nil },
+			},
+		},
 		{name: "list-activations", method: http.MethodGet, path: "/v1/tenants/t_abc123/activations?namespace=ns1&function=fn1&status=error", store: &testutil.FakePersistence{
 			ListActivationsFn: func(context.Context, string, domain.ActivationFilter, string, int) ([]domain.Activation, string, error) {
 				return []domain.Activation{listed}, "09223370336854774807/act_1", nil

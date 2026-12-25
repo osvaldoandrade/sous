@@ -202,7 +202,7 @@ The end-to-end mechanics — canonical-payload format, key rotation endpoints, S
 
 ## Audit
 
-The control plane emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate and revoke, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
+The control plane emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/update/delete, Cadence worker create/delete, signing-key rotate and revoke, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
 
 The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a warning through the structured logger.
 

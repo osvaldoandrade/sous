@@ -9,7 +9,8 @@ use crate::error::Result;
 use crate::path::PathBuilder;
 use crate::types::{
     CreateScheduleRequest, CreateSubscriptionRequest, CreateWorkerBindingRequest, List,
-    ListOptions, Schedule, Subscription, UpdateSubscriptionRequest, WorkerBinding,
+    ListOptions, Schedule, Subscription, UpdateScheduleRequest, UpdateSubscriptionRequest,
+    WorkerBinding,
 };
 
 /// The schedules of the namespace.
@@ -27,7 +28,7 @@ impl Schedules {
         self.client.namespace_path().lit("schedules")
     }
 
-    /// `createSchedule`: creates or replaces a schedule.
+    /// `createSchedule`. A name that is taken is 409 `CS_ALREADY_EXISTS`.
     pub fn create(&self, request: &CreateScheduleRequest) -> Call<Schedule> {
         self.client
             .call("createSchedule", Method::POST, self.path())
@@ -57,6 +58,19 @@ impl Schedules {
     pub fn get(&self, name: &str) -> Call<Schedule> {
         self.client
             .call("getSchedule", Method::GET, self.path().param("name", name))
+    }
+
+    /// `updateSchedule`: replaces the rule, the overlap policy, the function
+    /// and the payload of a schedule. One that does not exist is 404
+    /// `CS_NOT_FOUND`.
+    pub fn update(&self, name: &str, request: &UpdateScheduleRequest) -> Call<Schedule> {
+        self.client
+            .call(
+                "updateSchedule",
+                Method::PUT,
+                self.path().param("name", name),
+            )
+            .json(request)
     }
 
     /// `deleteSchedule`.

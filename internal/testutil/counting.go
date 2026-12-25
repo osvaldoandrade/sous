@@ -261,6 +261,18 @@ func (c *CountingPersistence) PutSchedule(ctx context.Context, rec domain.Schedu
 	return c.Provider.PutSchedule(ctx, rec)
 }
 
+// CreateSchedule counts the call and passes it on.
+func (c *CountingPersistence) CreateSchedule(ctx context.Context, rec domain.Schedule) error {
+	c.count("CreateSchedule")
+	return c.Provider.CreateSchedule(ctx, rec)
+}
+
+// ReplaceSchedule counts the call and passes it on.
+func (c *CountingPersistence) ReplaceSchedule(ctx context.Context, read, next domain.Schedule) error {
+	c.count("ReplaceSchedule")
+	return c.Provider.ReplaceSchedule(ctx, read, next)
+}
+
 // GetSchedule counts the call and passes it on.
 func (c *CountingPersistence) GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error) {
 	c.count("GetSchedule")
@@ -297,6 +309,18 @@ func (c *CountingPersistence) PutWorkerBinding(ctx context.Context, rec domain.W
 	return c.Provider.PutWorkerBinding(ctx, rec)
 }
 
+// CreateWorkerBinding counts the call and passes it on.
+func (c *CountingPersistence) CreateWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error {
+	c.count("CreateWorkerBinding")
+	return c.Provider.CreateWorkerBinding(ctx, rec)
+}
+
+// ReplaceWorkerBinding counts the call and passes it on.
+func (c *CountingPersistence) ReplaceWorkerBinding(ctx context.Context, read, next domain.WorkerBinding) error {
+	c.count("ReplaceWorkerBinding")
+	return c.Provider.ReplaceWorkerBinding(ctx, read, next)
+}
+
 // GetWorkerBinding counts the call and passes it on.
 func (c *CountingPersistence) GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error) {
 	c.count("GetWorkerBinding")
@@ -325,6 +349,18 @@ func (c *CountingPersistence) DeleteWorkerBinding(ctx context.Context, tenant, n
 func (c *CountingPersistence) PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
 	c.count("PutSubscriptionBinding")
 	return c.Provider.PutSubscriptionBinding(ctx, rec)
+}
+
+// CreateSubscriptionBinding counts the call and passes it on.
+func (c *CountingPersistence) CreateSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
+	c.count("CreateSubscriptionBinding")
+	return c.Provider.CreateSubscriptionBinding(ctx, rec)
+}
+
+// ReplaceSubscriptionBinding counts the call and passes it on.
+func (c *CountingPersistence) ReplaceSubscriptionBinding(ctx context.Context, read, next domain.Subscription) error {
+	c.count("ReplaceSubscriptionBinding")
+	return c.Provider.ReplaceSubscriptionBinding(ctx, read, next)
 }
 
 // GetSubscriptionBinding counts the call and passes it on.

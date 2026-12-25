@@ -14,6 +14,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -27,10 +28,10 @@ type meetingStore struct {
 	arrived sync.WaitGroup
 }
 
-func (s *meetingStore) PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
+func (s *meetingStore) CreateSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
 	s.arrived.Done()
 	s.arrived.Wait()
-	return s.Store.PutSubscriptionBinding(ctx, rec)
+	return s.Store.CreateSubscriptionBinding(ctx, rec)
 }
 
 // Two subscriptions to one topic created at once: one wins, the other is
@@ -108,5 +109,95 @@ func TestSubscriptionChangesAreAudited(t *testing.T) {
 	}
 	if want := "subscription.create subscription.update subscription.disable subscription.enable subscription.delete"; strings.Join(actions, " ") != want {
 		t.Fatalf("audited actions = %v, want %s", actions, want)
+	}
+}
+
+// Two subscriptions of one name created at once, to two topics: one is
+// stored, and the other is told that the name is taken and leaves nothing
+// behind, so that its topic is free for another subscription at once.
+func TestConcurrentCreatesOfOneSubscriptionNameStoreOne(t *testing.T) {
+	store := &crossedStore{Store: newStorage(t), afterRead: meeting(2)}
+	do := adminCalls(store)
+	type answer struct {
+		topic  string
+		status int
+		body   string
+	}
+	answers := make(chan answer, 2)
+	for _, topic := range []string{"orders", "invoices"} {
+		go func() {
+			rec := do(http.MethodPost, "subscriptions", fmt.Sprintf(`{"name":"same","topic":%q,"ref":{"function":"fn1"}}`, topic))
+			answers <- answer{topic: topic, status: rec.Code, body: rec.Body.String()}
+		}()
+	}
+	var created, refused []answer
+	for range 2 {
+		select {
+		case got := <-answers:
+			switch got.status {
+			case http.StatusCreated:
+				created = append(created, got)
+			case http.StatusConflict:
+				refused = append(refused, got)
+			default:
+				t.Fatalf("a create answered %d %s", got.status, got.body)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the creates did not finish")
+		}
+	}
+	if len(created) != 1 || len(refused) != 1 || !strings.Contains(refused[0].body, `"CS_ALREADY_EXISTS"`) {
+		t.Fatalf("two creates of one name at once: created %+v, refused %+v; want one 201 and one 409 CS_ALREADY_EXISTS", created, refused)
+	}
+	stored, err := store.Store.GetSubscriptionBinding(context.Background(), "t_abc123", "ns1", "same")
+	if err != nil || stored.Topic != created[0].topic {
+		t.Fatalf("stored %+v, %v; want the subscription that was answered 201, to %s", stored, err, created[0].topic)
+	}
+	if rec := do(http.MethodPost, "subscriptions", fmt.Sprintf(`{"name":"other","topic":%q,"ref":{"function":"fn1"}}`, refused[0].topic)); rec.Code != http.StatusCreated {
+		t.Fatalf("the topic of the create that was refused is not free: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A PUT, an :enable or a :disable that a DELETE crosses, after it read the
+// subscription and before it wrote, does not write the subscription back:
+// the delete wins and the change answers 404. The topic the subscription
+// had, and the one the PUT asked for, are free for others at once.
+func TestADeleteWinsOverTheChangeOfASubscriptionItCrosses(t *testing.T) {
+	for name, change := range map[string]struct {
+		method, path, body string
+		disabled           bool
+	}{
+		"PUT":      {method: http.MethodPut, path: "subscriptions/orders", body: `{"topic":"invoices","ref":{"function":"fn2"}}`},
+		":disable": {method: http.MethodPost, path: "subscriptions/orders:disable"},
+		":enable":  {method: http.MethodPost, path: "subscriptions/orders:enable", disabled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &crossedStore{Store: newStorage(t), afterRead: func() {}}
+			do := adminCalls(store)
+			if rec := do(http.MethodPost, "subscriptions", `{"name":"orders","topic":"orders","ref":{"function":"fn1"}}`); rec.Code != http.StatusCreated {
+				t.Fatalf("create: %d %s", rec.Code, rec.Body)
+			}
+			if change.disabled {
+				if rec := do(http.MethodPost, "subscriptions/orders:disable", ""); rec.Code != http.StatusOK {
+					t.Fatalf("disable: %d %s", rec.Code, rec.Body)
+				}
+			}
+			store.afterRead = afterTheFirst(func() {
+				if rec := do(http.MethodDelete, "subscriptions/orders", ""); rec.Code != http.StatusNoContent {
+					t.Errorf("the delete that crosses: %d %s", rec.Code, rec.Body)
+				}
+			})
+			if rec := do(change.method, change.path, change.body); rec.Code != http.StatusNotFound || parseErrorCode(t, rec.Body.Bytes()) != cserrors.CSNotFound {
+				t.Fatalf("%s crossed by a delete: %d %s, want 404 CS_NOT_FOUND", name, rec.Code, rec.Body)
+			}
+			if rec := do(http.MethodGet, "subscriptions/orders", ""); rec.Code != http.StatusNotFound {
+				t.Fatalf("the deleted subscription reads %d %s: the change wrote it back", rec.Code, rec.Body)
+			}
+			for other, topic := range map[string]string{"first": "orders", "second": "invoices"} {
+				if rec := do(http.MethodPost, "subscriptions", fmt.Sprintf(`{"name":%q,"topic":%q,"ref":{"function":"fn1"}}`, other, topic)); rec.Code != http.StatusCreated {
+					t.Errorf("the topic %s is not free after the delete: %d %s", topic, rec.Code, rec.Body)
+				}
+			}
+		})
 	}
 }

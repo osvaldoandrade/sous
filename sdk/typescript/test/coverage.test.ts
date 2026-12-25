@@ -44,6 +44,7 @@ const methods: Readonly<Record<string, readonly string[]>> = {
   createSchedule: ["schedules.create"],
   listSchedules: ["schedules.list", "schedules.listPage"],
   getSchedule: ["schedules.get"],
+  updateSchedule: ["schedules.update"],
   deleteSchedule: ["schedules.delete"],
   createWorkerBinding: ["workers.create"],
   listWorkerBindings: ["workers.list", "workers.listPage"],

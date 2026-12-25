@@ -13,6 +13,7 @@ import type {
   PublishVersionRequest,
   PutEgressPolicyRequest,
   SousClient,
+  UpdateScheduleRequest,
   UpdateSubscriptionRequest,
   VersionConfig,
 } from "../src/index.js";
@@ -284,6 +285,11 @@ export const methods: Readonly<Record<string, Method>> = {
     args: ["name"],
     query: [],
     call: async (c) => wire(await c.client.schedules.get(text(c, "name"), { signal: c.signal })),
+  },
+  "schedules.update": {
+    args: ["name", "body", "idempotency_key?"],
+    query: [],
+    call: async (c) => wire(await c.client.schedules.update(text(c, "name"), body<UpdateScheduleRequest>(c), writeOptions(c))),
   },
   "schedules.delete": {
     args: ["name"],

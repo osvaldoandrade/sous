@@ -429,6 +429,14 @@ func TestCLITriggersAreWhatTheSDKReads(t *testing.T) {
 	if !containsName(schedules, sched, func(s api.Schedule) string { return s.Name }) {
 		t.Fatalf("cs schedule list printed %+v", schedules)
 	}
+	var updated api.Schedule
+	c.json(&updated, "schedule", "update", sched, "--function", name+"@1", "--cron", "0 4 * * *", "--tz", "UTC", "--overlap", "queue", "--data", `{"k":2}`)
+	if fromSDK, err = sdk.Schedules.Get(ctx, sched); err != nil || fromSDK.Cron != "0 4 * * *" || fromSDK.EverySeconds != 0 || fromSDK.Ref.Version != 1 ||
+		fromSDK.OverlapPolicy != "queue" || fromSDK.CreatedAtMS != created.CreatedAtMS || !fromSDK.Enabled {
+		t.Fatalf("after cs schedule update the SDK reads %+v (%v); the schedule was created as %+v", fromSDK, err, created)
+	}
+	same(t, "the updated schedule", updated, fromSDK)
+	c.fails(1, api.CodeNotFound, "schedule", "update", "none_"+suffix, "--function", name+"@prod", "--every", "1h")
 	c.ok("schedule", "delete", sched)
 	if _, err := sdk.Schedules.Get(ctx, sched); !client.IsNotFound(err) {
 		t.Fatalf("after cs schedule delete the SDK reads: %v", err)

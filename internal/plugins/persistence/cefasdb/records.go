@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -60,6 +61,28 @@ func (s *Store) putJSON(ctx context.Context, what string, key rowKey, value any,
 	return writeFailure(what, err)
 }
 
+// putJSONIf stores a record where cond holds of the row stored under its key,
+// and reports whether it did.
+func (s *Store) putJSONIf(ctx context.Context, what string, key rowKey, value any, cond condition) (bool, error) {
+	doc, err := json.Marshal(value)
+	if err != nil {
+		return false, cserrors.Wrap(cserrors.CSInternal, "failed to encode "+what, err)
+	}
+	written, err := s.db.put(ctx, row{key: key, doc: doc}, cond)
+	return written, writeFailure(what, err)
+}
+
+// createJSON stores a record that is not there yet. While one is there it
+// stores nothing and fails with persistence.ErrExists: of creates at once,
+// one stores.
+func (s *Store) createJSON(ctx context.Context, what string, key rowKey, value any) error {
+	created, err := s.putJSONIf(ctx, what, key, value, s.db.absent())
+	if err != nil || created {
+		return err
+	}
+	return persistence.Exists(what + " already exists")
+}
+
 // getJSON reads a record into value and returns its row. A missing one is
 // persistence.NotFound(what).
 func (s *Store) getJSON(ctx context.Context, what string, key rowKey, value any) (row, error) {
@@ -74,6 +97,40 @@ func (s *Store) getJSON(ctx context.Context, what string, key rowKey, value any)
 		return row{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode "+what, err)
 	}
 	return r, nil
+}
+
+// readAs reads the row of the record at key for a write that replaces the
+// record: read is the record as a reader got it before. A record that is not
+// there any more, or is not the one that was read because something wrote it
+// since, is persistence.NotFound(what).
+func readAs[T any](ctx context.Context, s *Store, what string, key rowKey, read T) (row, error) {
+	var stored T
+	r, err := s.getJSON(ctx, what, key, &stored)
+	if err != nil {
+		return row{}, err
+	}
+	// Both were decoded from the stored bytes, so they differ only when the
+	// bytes do.
+	if !reflect.DeepEqual(stored, read) {
+		return row{}, persistence.NotFound(what)
+	}
+	return r, nil
+}
+
+// replaceJSON stores next in place of read, the record at key as a reader
+// got it before. When that record is no longer the one stored, because it
+// was deleted or written since, it stores nothing and fails with
+// persistence.NotFound(what).
+func replaceJSON[T any](ctx context.Context, s *Store, what string, key rowKey, read, next T) error {
+	stored, err := readAs(ctx, s, what, key, read)
+	if err != nil {
+		return err
+	}
+	replaced, err := s.putJSONIf(ctx, what, key, next, unchanged(stored))
+	if err != nil || replaced {
+		return err
+	}
+	return persistence.NotFound(what)
 }
 
 // removeRecord deletes the record at key and the rows of extra, which belong to

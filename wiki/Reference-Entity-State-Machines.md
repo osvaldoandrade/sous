@@ -57,16 +57,17 @@ Contract invariants for Alias: `PUT .../aliases/{alias}` with a `version` that h
 
 ## 5. Schedule
 
-A schedule is `active` from the moment it is created until it is deleted, and `deleted` afterwards (the record is gone). The API creates and deletes schedules and has no call that pauses one: `POST .../schedules` stores the record with `enabled: true`. The `enabled` field is honoured where the record is read: for a record with `enabled: false` the rule on codeQ is paused, and a tick that arrives anyway is answered as skipped.
+A schedule is `active` from the moment it is created until it is deleted, and `deleted` afterwards (the record is gone). The API creates, changes and deletes schedules and has no call that pauses one: `POST .../schedules` stores the record with `enabled: true`, and `PUT .../schedules/{name}` replaces its rule and what it runs and leaves `enabled` as it is. The `enabled` field is honoured where the record is read: for a record with `enabled: false` the rule on codeQ is paused, and a tick that arrives anyway is answered as skipped.
 
 ```mermaid
 stateDiagram-v2
     [*] --> active: POST /schedules
+    active --> active: PUT /schedules/{name}
     active --> deleted: DELETE /schedules/{name}
     deleted --> [*]
 ```
 
-Sous keeps no tick state of its own: codeQ produces the ticks. Creating a schedule first registers its rule on codeQ (`@every <n>s` for `every_seconds`, the cron expression and its timezone otherwise) and then stores the record. A rule that codeQ refuses is a `400 CS_VALIDATION_FAILED` and nothing is stored. codeQ puts one tick per slot of the rule on the topic `cs.schedule`, and the invoker runs the function for each tick. Deleting removes the record and then the rule. Once a minute the control plane compares the rules on codeQ with the records: a record without its rule gets one, a rule that differs from its record is corrected, and a rule without a record is removed. The former `ScheduleState` (`next_tick_ms`, `tick_seq`) no longer exists.
+Sous keeps no tick state of its own: codeQ produces the ticks. Creating a schedule first registers its rule on codeQ (`@every <n>s` for `every_seconds`, the cron expression and its timezone otherwise) and then stores the record. A rule that codeQ refuses is a `400 CS_VALIDATION_FAILED` and nothing is stored. codeQ puts one tick per slot of the rule on the topic `cs.schedule`, and the invoker runs the function for each tick. Updating registers the new rule on codeQ in the same way and then replaces the record, on the condition that it is still the one that was read: an update that crosses a delete answers `404 CS_NOT_FOUND` and leaves the schedule `deleted`. Deleting removes the record and then the rule. Once a minute the control plane compares the rules on codeQ with the records: a record without its rule gets one, a rule that differs from its record is corrected, and a rule without a record is removed. The former `ScheduleState` (`next_tick_ms`, `tick_seq`) no longer exists.
 
 Overlap semantics: when `overlap_policy` is `skip`, the invoker marks the schedule as running when it takes a tick, and a tick that is taken while the mark of another tick is there is answered as skipped. The mark is removed when the attempt of its tick ends, and it expires on its own five seconds after the function's timeout. With `queue` and `parallel` no mark is kept and every tick runs. A `deleted` schedule cannot be revived — re-create with the same name produces a new record. See [Schedule](Event-Sources-Schedule) for the behaviour of ticks.
 

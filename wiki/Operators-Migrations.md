@@ -25,6 +25,19 @@ Deprecated surfaces remain functional for at least one minor release after the d
 
 Nothing changes on the server, which does not read the `name` of a manifest.
 
+## Changing a schedule takes a new action
+
+A schedule is now changed in place: `PUT /v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` replaces its rule, its overlap policy, its function and its payload ([REST API](Developers-REST-API#195-update-schedule)), and `cs schedule update` and `Schedules.Update` of the SDKs call it. Deleting a schedule and creating it again still works, and is the way to rename one.
+
+The route takes an action of its own, `cs:schedule:update`, which no principal holds until the installation grants it: Tikti does not add a new action to a client, a role or a key by itself. An installation grants it as it grants the others ([Tikti IAM](Enabled-Services-Tikti-IAM#authorization)):
+
+1. Add `cs:schedule:update` to the default scopes of the `sous` client of each tenant. The scopes of an API key cannot exceed them.
+2. Add it to the roles and the API keys of whoever should change schedules: as a rule, those that hold `cs:schedule:create`. A principal with `role:admin` needs nothing.
+
+A token carries the scopes it was issued with, so a session has the action from its next token on. Until then a `PUT` of a schedule is answered `403 CS_AUTHZ_DENIED`, and the other routes of schedules work as before. The schedules that exist need nothing: their records and their rules on codeQ stay as they are. A local stack takes its actions when it is created, so `make stack-reset` and `make stack-up` give its user and its keys the new one.
+
+The same release settles requests that cross each other on one name by what the storage holds, where the later write used to win. Of creates of one schedule, subscription or worker binding at the same time, one is answered `201` and the others `409 CS_ALREADY_EXISTS`. A `PUT` of any of the three, and an `:enable` or a `:disable` of a subscription, that crosses the `DELETE` of its target is answered `404 CS_NOT_FOUND`, and the target stays deleted.
+
 ## The Helm chart has no Cadence by default
 
 The chart used to start two `cs-cadence-poller` replicas pointed at `cadence-frontend:7833`, so an installation without Cadence ran pollers that could not connect until it set `replicas.cadencePoller` to 0. Now the defaults are `replicas.cadencePoller: 0` and an empty `config.cs_cadence_poller.cadence.addr`. An installation with Cadence that relied on the old defaults sets both in its values before it upgrades, for example `replicas.cadencePoller: 2` and `cadence.addr: cadence-frontend:7833`; without the address, the poller Deployment is left out and the invokers fail heartbeats with `CS_CADENCE_HEARTBEAT_FAILED` (see [Kubernetes](Operators-Deployment-Kubernetes#cs-cadence-poller)).

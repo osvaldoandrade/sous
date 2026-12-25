@@ -30,7 +30,7 @@ test("the tenant and the namespace are escaped as well", async (t) => {
   assert.equal(server.requests[0]?.path, "/v1/tenants/t%2Fx/namespaces/n%3Fy/functions");
 });
 
-test("every kind of name is one segment: aliases, versions, activations, keys, subscriptions", async (t) => {
+test("every kind of name is one segment: aliases, versions, activations, keys, subscriptions, schedules", async (t) => {
   const server = await serve(t, (_req, res) => sendJson(res, 200, {}));
   const sous = clientOf(server);
   await sous.aliases.get("f/n", "a#1");
@@ -39,6 +39,7 @@ test("every kind of name is one segment: aliases, versions, activations, keys, s
   await sous.signingKeys.revoke("k?1");
   await sous.subscriptions.enable("s/1");
   await sous.invocations.sync("f:x", { ref: { alias: "prod" } });
+  await sous.schedules.update("s/2", { ref: { function: "f" } });
   assert.deepEqual(
     server.requests.map((r) => r.path),
     [
@@ -48,6 +49,7 @@ test("every kind of name is one segment: aliases, versions, activations, keys, s
       "/v1/tenants/acme/signing-keys/k%3F1:revoke",
       "/v1/tenants/acme/namespaces/default/subscriptions/s%2F1:enable",
       "/v1/tenants/acme/namespaces/default/functions/f%3Ax:invoke",
+      "/v1/tenants/acme/namespaces/default/schedules/s%2F2",
     ],
   );
 });

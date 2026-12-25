@@ -149,6 +149,7 @@ var Methods = map[string]Method{
 	"schedules.list":     {Args: []string{"query?"}, Query: pages, Result: array("Schedule")},
 	"schedules.listPage": {Args: []string{"query?"}, Query: cursors, Result: page("Schedule")},
 	"schedules.get":      {Args: []string{"name"}, Result: one("Schedule")},
+	"schedules.update":   {Args: []string{"name", "body", key}, Body: api.UpdateScheduleRequest{}, Result: one("Schedule")},
 	"schedules.delete":   {Args: []string{"name"}, Result: resultNone},
 
 	"workers.create":   {Args: []string{"body", key}, Body: api.CreateWorkerBindingRequest{}, Result: one("WorkerBinding")},

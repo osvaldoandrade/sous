@@ -1329,6 +1329,27 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		}
 
 		w = httptest.NewRecorder()
+		req = controlRequest(http.MethodPut, "/schedule", "{", map[string]string{
+			"tenant": "t_abc123", "namespace": "ns1", "name": "sch1",
+		}, principalWith("t_abc123", "cs:schedule:update"))
+		s.updateSchedule(w, req)
+		if w.Code != http.StatusBadRequest || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSValidationFailed {
+			t.Fatalf("updateSchedule invalid json mismatch status=%d body=%s", w.Code, w.Body.String())
+		}
+
+		store.GetScheduleFn = func(context.Context, string, string, string) (domain.Schedule, error) {
+			return domain.Schedule{Tenant: "t_abc123", Namespace: "ns1", Name: "sch1", EverySeconds: 5, Enabled: true}, nil
+		}
+		w = httptest.NewRecorder()
+		req = controlRequest(http.MethodPut, "/schedule", `{"every_seconds":9,"ref":{"function":"fn1","alias":"prod"}}`, map[string]string{
+			"tenant": "t_abc123", "namespace": "ns1", "name": "sch1",
+		}, principalWith("t_abc123", "cs:schedule:update"))
+		s.updateSchedule(w, req)
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageWriteFailed {
+			t.Fatalf("updateSchedule storage failure mismatch status=%d body=%s", w.Code, w.Body.String())
+		}
+
+		w = httptest.NewRecorder()
 		req = controlRequest(http.MethodPost, "/worker", "{", map[string]string{
 			"tenant": "t_abc123", "namespace": "ns1",
 		}, principalWith("t_abc123", "cs:cadence:worker:create"))

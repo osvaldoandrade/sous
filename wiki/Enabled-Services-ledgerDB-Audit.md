@@ -104,16 +104,16 @@ Alias deletes in v0.1 are expressed as a set to an empty version through the sam
 
 ### ScheduleCreated / ScheduleUpdated / ScheduleDeleted
 
-Actions: `schedule.create`, `schedule.delete`.
+Actions: `schedule.create`, `schedule.update`, `schedule.delete`.
 
 Resource: `schedule://{tenant}/{namespace}/{name}`.
 
-Detail on create:
+Detail on create and update:
 
-- `every_seconds` — the schedule period
+- `every_seconds` — the schedule period, 0 for a cron schedule
 - `overlap_policy` — one of the configured overlap modes (`skip`, `queue`, `parallel`)
 
-Updates are expressed as a re-create against the same `name`; consumers correlate the pair through `tenant` plus `namespace` plus `name`.
+An update is an event of its own, `schedule.update`, with the values the schedule has after it; a schedule keeps its `name` through its updates, so consumers follow one by `tenant` plus `namespace` plus `name`.
 
 ### WorkerBindingCreated / WorkerBindingDeleted
 

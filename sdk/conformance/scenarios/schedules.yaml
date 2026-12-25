@@ -2,11 +2,13 @@
 name: schedules
 description: >-
   The life of two schedules in a namespace of their own: created on codeQ,
-  read, listed and paged, deleted, and not found after. A name that is taken
-  is 409, and the schedule that holds it stays as it was. The same create
-  under one Idempotency-Key gets the stored answer, and another create under
-  it is 409. The schedules tick once a day, so none ticks while the scenario
-  runs.
+  read, listed and paged, changed, deleted, and not found after. A name that
+  is taken is 409, and the schedule that holds it stays as it was. The same
+  create under one Idempotency-Key gets the stored answer, and another create
+  under it is 409. An update replaces the rule, the overlap policy and the
+  payload and keeps the time of creation, and one of a schedule that does not
+  exist is 404 and creates none. The schedules tick once or twice a day, so
+  none ticks while the scenario runs.
 namespace: "conf-${run}"
 vars:
   fn: "conf-${run}-ticked"
@@ -77,6 +79,51 @@ steps:
     args: {name: daily-a}
     expect:
       result: {name: daily-a, every_seconds: 86400, payload: {from: conformance}, enabled: true}
+  - name: change the first to tick twice a day, with another payload
+    call: schedules.update
+    args:
+      name: daily-a
+      body:
+        every_seconds: 43200
+        overlap_policy: queue
+        ref: {function: "${fn}", alias: live}
+        payload: {from: update}
+    expect:
+      result:
+        tenant: "${env.tenant}"
+        namespace: "conf-${run}"
+        name: daily-a
+        every_seconds: 43200
+        overlap_policy: queue
+        ref: {function: "${fn}", alias: live}
+        payload: {from: update}
+        enabled: true
+        created_at_ms: "${created}"
+  - name: a read shows the change
+    call: schedules.get
+    args: {name: daily-a}
+    expect:
+      result:
+        name: daily-a
+        every_seconds: 43200
+        overlap_policy: queue
+        payload: {from: update}
+        enabled: true
+        created_at_ms: "${created}"
+  - name: an update of a schedule that does not exist is 404
+    call: schedules.update
+    args:
+      name: daily-none
+      body:
+        every_seconds: 86400
+        ref: {function: "${fn}", alias: live}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: and creates none
+    call: schedules.get
+    args: {name: daily-none}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
   - name: every schedule of the namespace, by name
     call: schedules.list
     expect:

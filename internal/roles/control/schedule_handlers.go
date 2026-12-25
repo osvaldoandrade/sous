@@ -26,6 +26,35 @@ func (s *server) createSchedule(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, scheduleOf(rec))
 }
 
+// updateSchedule replaces the rule, the overlap policy, the function and the
+// payload of a schedule.
+func (s *server) updateSchedule(w http.ResponseWriter, r *http.Request) {
+	_, tenant, namespace, name, ok := s.authorize(w, r, "cs:schedule:update")
+	if !ok {
+		return
+	}
+	var req api.UpdateScheduleRequest
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	rec, err := s.scheduleService().Update(r.Context(), tenant, namespace, name, schedules.Request{
+		EverySeconds:  req.EverySeconds,
+		OverlapPolicy: req.OverlapPolicy,
+		Ref:           refToDomain(req.Ref),
+		Payload:       req.Payload,
+		Kind:          req.Kind,
+		Cron:          req.Cron,
+		TZ:            req.TZ,
+		JitterMs:      req.JitterMs,
+	})
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, scheduleOf(rec))
+}
+
 func (s *server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 	_, tenant, namespace, name, ok := s.authorize(w, r, "cs:schedule:delete")
 	if !ok {
