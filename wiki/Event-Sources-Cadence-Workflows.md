@@ -110,6 +110,7 @@ sequenceDiagram
 | `cs.workflow.sideEffect(fn)` | `RecordMarker` named `SideEffect`, whose details hold the value `fn` returned | `MarkerRecorded` |
 | `cs.workflow.waitForSignal(name)` | none | `WorkflowExecutionSignaled`, when someone signals the run |
 | `cs.workflow.now()`, `cs.workflow.random()` | none | nothing |
+| `cs.workflow.setQueryHandler(type, fn)` | none | nothing; the run answers the queries of that type (see [Queries](#queries)) |
 | returns a value, or a promise that resolves | `CompleteWorkflowExecution`, with the value as JSON | `WorkflowExecutionCompleted` |
 | `cs.workflow.fail(reason, details)`, uncaught | `FailWorkflowExecution`, with the reason and the details as JSON | `WorkflowExecutionFailed` |
 
@@ -123,6 +124,21 @@ An activity scheduled with no timeout gets five minutes to start and five to run
 - **Activity result.** The result payload is decoded from JSON. A payload that is not JSON is passed as a string, and an empty one as `undefined`. The result of a Sous activity is the function's response, `{ statusCode, headers, body }`, so the data is in `body`. The workflow gets that object only when the activity's binding keeps the `json` output codec.
 - **Signal input.** Decoded like an activity result.
 - **Result.** The value the function returns is encoded as JSON.
+
+## Queries
+
+A client asks a run a query with `QueryWorkflow` of the Cadence API, or with `cadence workflow query` and `cadence workflow stack` of the Cadence CLI. The workflow answers with the handlers it set with `cs.workflow.setQueryHandler` (see [Programming Model: Workflows](Programming-Model-Workflows#setqueryhandlerquerytype-fn)). A query reaches the poller in one of two ways, both through the long polls of the workflow binding:
+
+- **A query task.** Cadence hands a query to a worker at once when the run is closed, when no decision task of the run is pending or running, or when the client asked for eventual consistency, the default. The long poll returns a task that carries the query. The poller resolves the workflow as for a decision task, replays the whole history, runs the handler and answers `RespondQueryTaskCompleted`. The decisions of the replay are dropped.
+- **Queries on a decision task.** A query with strong consistency (`QUERY_CONSISTENCY_LEVEL_STRONG`) waits while a decision task of the run is pending or running, so that it sees every event before it, and Cadence hands it with the next decision task. The poller answers it in `RespondDecisionTaskCompleted`, along with the decisions. Cadence does this when the domain allows consistent queries (the dynamic setting `history.EnableConsistentQueryByDomain`, which the Cadence of `make cadence-up` turns on); otherwise it refuses a strong query.
+
+The answer is the JSON of what the handler returned. A query fails, and the client gets the message as the error of its query, when:
+
+- the run has no handler for its type: `unknown query type "<type>"; the workflow answers <types>`;
+- the handler throws, calls a function of `cs.workflow` that decides or waits, returns a promise that rejects or has not settled, or returns what cannot be encoded as JSON: `query "<type>" failed: ...`;
+- the workflow cannot be resolved or replayed, for any of the reasons that fail a decision task (see [Failure answers](#failure-answers)). The poller logs these.
+
+A query never fails a decision task, and never adds a decision. Every workflow answers `__stack_trace`, the query of `cadence workflow stack`, with what the run waits for, one line each, such as `activity act-1 (Charge)`, `timer timer-0` and `signal approve`; with nothing once its function has returned.
 
 ## Failure answers
 
@@ -154,7 +170,7 @@ The replay check sees only activity types. A change that keeps the types but cha
 - Every decision task replays the whole history, so the cost of a decision grows with the history of the run.
 - Workflows run in cs-js only.
 - `console.log` and `console.error` work; the executor keeps their lines for the run, and they are not shipped anywhere.
-- Not supported: child workflows, ContinueAsNew, queries, cancelling a timer or an activity from the workflow, search attributes, sticky execution, local activities.
+- Not supported: child workflows, ContinueAsNew, cancelling a timer or an activity from the workflow, search attributes, sticky execution, local activities.
 
 ## Observability
 
@@ -163,6 +179,8 @@ A decision task is not an activation: it leaves no activation record and no invo
 - `cadence decision poll failed: ...`: a long poll failed; it is repeated after 200 ms.
 - `workflow <type> of run <id> could not decide: ...`: the decision task was failed, with the reason.
 - `respond decision completed failed: ...` and `respond decision failed failed: ...`: the answer to Cadence failed.
+- `query <query type> of workflow <type> of run <id> could not be answered: ...`: the workflow of a query task could not be resolved or replayed; the query was answered as failed, with the reason.
+- `respond query task completed failed: ...`: the answer to a query task failed.
 
 The activities of a workflow are activations, with `trigger.type` `cadence` and the run's IDs in `trigger.source`.
 

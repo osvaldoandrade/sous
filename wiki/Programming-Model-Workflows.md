@@ -82,6 +82,24 @@ Calls `fn` the first time the workflow reaches this point, records the value it 
 
 Returns a promise of the input, decoded from JSON, of the next signal of that name the run receives. Signals that arrive before the workflow waits for them are kept, in order, and each wait takes the next one.
 
+### `setQueryHandler(queryType, fn)`
+
+Answers the queries of `queryType` with what `fn` returns for the arguments of the query, as JSON. The arguments are decoded like the input of a signal. A later call for the same type replaces `fn`. The types that start with `__` are Cadence's: setting one throws a `TypeError`.
+
+```js
+export default async function order(input, ctx) {
+  let stage = "charging"
+  cs.workflow.setQueryHandler("stage", () => stage)
+  await cs.workflow.scheduleActivity("Charge", { amount: input.amount })
+  stage = "waiting for approval"
+  await cs.workflow.waitForSignal("approve")
+  stage = "approved"
+  return { stage }
+}
+```
+
+A query is answered once the history is replayed, by the handlers the replay set, from the state it left: the run as it stands after the last event Cadence sent with the query. A handler answers at once and changes nothing in the run: in a handler, every function of `cs.workflow` but `now`, `random` and `setQueryHandler` throws a `TypeError`, because it would decide or wait. A query fails, and its client gets the reason as the error of its query, when the run has no handler for its type, or when the handler throws or returns a promise that rejects or has not settled. Every workflow answers `__stack_trace`, the query of `cadence workflow stack`, with what it waits for. [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#queries) describes how queries reach the poller.
+
 ### `fail(reason, details)`
 
 Throws an error that, when the workflow function ends with it, closes the run as failed, with `reason` and `details` (as JSON). A `catch` that swallows it also swallows the failure.
