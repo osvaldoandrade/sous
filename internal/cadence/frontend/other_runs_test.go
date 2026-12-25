@@ -82,9 +82,10 @@ func TestTheEventsOfOtherRunsAreConverted(t *testing.T) {
 	}
 }
 
-// The decisions that start a child, signal another run or ask Cadence to
-// cancel one go on the wire as Cadence reads them; what a decision leaves
-// empty is left out, for Cadence to take from the run.
+// The decisions that start a child, signal another run, ask Cadence to
+// cancel one, or continue the run as new go on the wire as Cadence reads
+// them; what a decision leaves empty is left out, for Cadence to take from
+// the run.
 func TestTheDecisionsOfOtherRunsGoOnTheWire(t *testing.T) {
 	run := &apiv1.WorkflowExecution{WorkflowId: "peer", RunId: "peer-run"}
 	for _, tc := range []struct {
@@ -121,6 +122,17 @@ func TestTheDecisionsOfOtherRunsGoOnTheWire(t *testing.T) {
 		}}, &apiv1.Decision{Attributes: &apiv1.Decision_RequestCancelExternalWorkflowExecutionDecisionAttributes{RequestCancelExternalWorkflowExecutionDecisionAttributes: &apiv1.RequestCancelExternalWorkflowExecutionDecisionAttributes{
 			Domain: "orders", WorkflowExecution: run, Control: []byte("cancel-0"),
 		}}}},
+		{"a continuation", cadence.Decision{Type: cadence.DecisionContinueAsNewWorkflowExecution, ContinueAsNewWorkflowExecution: &cadence.ContinueAsNewWorkflowDecision{
+			WorkflowType: "Flow", Tasklist: "flows", Input: []byte(`{"n":2}`), ExecutionStartToCloseTimeout: time.Hour, TaskStartToCloseTimeout: 10 * time.Second,
+		}}, &apiv1.Decision{Attributes: &apiv1.Decision_ContinueAsNewWorkflowExecutionDecisionAttributes{ContinueAsNewWorkflowExecutionDecisionAttributes: &apiv1.ContinueAsNewWorkflowExecutionDecisionAttributes{
+			WorkflowType: &apiv1.WorkflowType{Name: "Flow"}, TaskList: &apiv1.TaskList{Name: "flows", Kind: apiv1.TaskListKind_TASK_LIST_KIND_NORMAL},
+			Input: &apiv1.Payload{Data: []byte(`{"n":2}`)}, ExecutionStartToCloseTimeout: durationpb.New(time.Hour), TaskStartToCloseTimeout: durationpb.New(10 * time.Second),
+		}}}},
+		{
+			"a continuation that takes the run's",
+			cadence.Decision{Type: cadence.DecisionContinueAsNewWorkflowExecution, ContinueAsNewWorkflowExecution: &cadence.ContinueAsNewWorkflowDecision{}},
+			&apiv1.Decision{Attributes: &apiv1.Decision_ContinueAsNewWorkflowExecutionDecisionAttributes{ContinueAsNewWorkflowExecutionDecisionAttributes: &apiv1.ContinueAsNewWorkflowExecutionDecisionAttributes{}}},
+		},
 	} {
 		got, err := wireDecision(tc.decision)
 		if err != nil || !proto.Equal(got, tc.want) {
@@ -133,6 +145,7 @@ func TestTheDecisionsOfOtherRunsGoOnTheWire(t *testing.T) {
 			ParentClosePolicy: cadence.ParentCloseTerminate, WorkflowIDReusePolicy: "SOMETIMES",
 		}},
 		`a "SignalExternalWorkflowExecution" decision without its attributes`: {Type: cadence.DecisionSignalExternalWorkflowExecution},
+		`a "ContinueAsNewWorkflowExecution" decision without its attributes`:  {Type: cadence.DecisionContinueAsNewWorkflowExecution},
 	} {
 		if _, err := wireDecision(d); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("wireDecision(%+v) = %v, want %q", d, err, want)

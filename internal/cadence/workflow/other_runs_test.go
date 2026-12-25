@@ -12,8 +12,8 @@ import (
 )
 
 // runStarted is the WorkflowExecutionStarted event of the runs of these
-// tests: the task list and the timeouts that a child of the run takes when
-// the workflow names none.
+// tests: the task list and the timeouts that a child and a continuation of
+// the run take when the workflow names none.
 func runStarted(input string) cadence.HistoryEvent {
 	return cadence.HistoryEvent{
 		Type: cadence.EventWorkflowExecutionStarted, Payload: []byte(input),
@@ -154,6 +154,8 @@ func TestACallToAnotherRunWithoutWhatItNeedsIsATypeError(t *testing.T) {
 		`cs.workflow.signalExternal("wf", "", "ping", () => 1)`:                   "signalExternal: the input is not JSON",
 		`cs.workflow.cancelExternal()`:                                            "cancelExternal: the workflow ID is required",
 		`cs.workflow.cancelExternal("wf", "", { domain: 1 })`:                     "cancelExternal: the options are not valid",
+		`cs.workflow.continueAsNew(() => 1)`:                                      "continueAsNew: the input is not JSON",
+		`cs.workflow.continueAsNew({}, { taskList: [] })`:                         "continueAsNew: the options are not valid",
 	} {
 		_, err := inDomain(t, &Executor{}, `export default async function() { return await `+call+` }`, runStarted(`{}`), decisionStarted())
 		if err == nil || !strings.Contains(err.Error(), "TypeError: "+want) {

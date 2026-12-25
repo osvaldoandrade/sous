@@ -23,7 +23,9 @@
 //   - signalExternal(workflowId, runId, signalName, input, options): a promise
 //     that resolves once Cadence delivered the signal to the run;
 //   - cancelExternal(workflowId, runId, options): a promise that resolves once
-//     Cadence recorded the cancel request in the run.
+//     Cadence recorded the cancel request in the run;
+//   - continueAsNew(input, options): closes the run and starts a new run under
+//     the same workflow ID.
 //
 // Cadence knows no tenants, so a call may name a domain other than its run's
 // only when the Executor allows it (OtherDomain).
@@ -150,8 +152,8 @@ func workflowContext(task *cadence.DecisionTask) map[string]any {
 }
 
 // finish turns how the function ended into the result of the task: the
-// closing of the run when it returned or failed the workflow, the decisions
-// alone while it waits, and an error when it threw.
+// closing of the run when it returned, failed the workflow or continued it as
+// new, the decisions alone while it waits, and an error when it threw.
 func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
 	if a.fatal != nil {
 		return a.logsOnly(), a.fatal
@@ -175,7 +177,8 @@ func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
 }
 
 // threw is the result of a function that threw: the failure of the workflow
-// when it threw what cs.workflow.fail throws, an error otherwise.
+// when it threw what cs.workflow.fail throws, its continuation as new when it
+// threw what cs.workflow.continueAsNew throws, an error otherwise.
 func (a *activation) threw(err error) (Result, error) {
 	var thrown *goja.Exception
 	if errors.As(err, &thrown) {
@@ -191,6 +194,13 @@ func (a *activation) rejected(reason goja.Value) (Result, error) {
 		a.decisions = append(a.decisions, cadence.Decision{
 			Type:                  cadence.DecisionFailWorkflowExecution,
 			FailWorkflowExecution: &cadence.FailWorkflowDecision{Reason: obj.Get("message").String(), Details: details},
+		})
+		return a.result(), nil
+	}
+	if continuation, ok := a.continuationOf(reason); ok {
+		a.decisions = append(a.decisions, cadence.Decision{
+			Type:                           cadence.DecisionContinueAsNewWorkflowExecution,
+			ContinueAsNewWorkflowExecution: &continuation,
 		})
 		return a.result(), nil
 	}

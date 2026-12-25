@@ -49,6 +49,10 @@ type activation struct {
 	// children, signalsSent and cancelsSent name the child workflows the
 	// workflow starts and the signals and cancel requests it sends.
 	children, signalsSent, cancelsSent int
+	// continuations are the Errors that cs.workflow.continueAsNew threw,
+	// each with the decision that closes the run when the function ends
+	// with it.
+	continuations map[*goja.Object]cadence.ContinueAsNewWorkflowDecision
 
 	// waiting holds the promises that wait for an activity ("act-N") or a
 	// timer ("timer-N") the history has not ended yet; ended holds those
@@ -80,6 +84,7 @@ func newActivation(rt *goja.Runtime, log *replayLog, task *cadence.DecisionTask,
 		// Determinism, not secrecy: a replay must draw the same numbers.
 		random:        rand.New(rand.NewPCG(seed.Sum64(), 0x5ec0de)), //nolint:gosec // a seeded generator is what makes replays draw the same numbers
 		clock:         log.start,
+		continuations: map[*goja.Object]cadence.ContinueAsNewWorkflowDecision{},
 		waiting:       map[string]settle{},
 		ended:         map[string]cadence.HistoryEvent{},
 		signals:       map[string][][]byte{},

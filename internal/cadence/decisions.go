@@ -30,6 +30,10 @@ const (
 	// DecisionRequestCancelExternalWorkflowExecution asks Cadence to cancel
 	// another run (a workflow's cancelExternal, or the cancel of a child).
 	DecisionRequestCancelExternalWorkflowExecution DecisionType = "RequestCancelExternalWorkflowExecution"
+	// DecisionContinueAsNewWorkflowExecution closes the run and starts a new
+	// run of the workflow under the same workflow ID (a workflow's
+	// continueAsNew).
+	DecisionContinueAsNewWorkflowExecution DecisionType = "ContinueAsNewWorkflowExecution"
 )
 
 // Decision is one decision of a workflow. Exactly one of the attribute
@@ -44,6 +48,7 @@ type Decision struct {
 	StartChildWorkflowExecution            *StartChildWorkflowDecision
 	SignalExternalWorkflowExecution        *SignalExternalWorkflowDecision
 	RequestCancelExternalWorkflowExecution *RequestCancelExternalWorkflowDecision
+	ContinueAsNewWorkflowExecution         *ContinueAsNewWorkflowDecision
 }
 
 // ScheduleActivityTaskDecision schedules an activity. ActivityID is unique in
@@ -196,4 +201,15 @@ type RequestCancelExternalWorkflowDecision struct {
 	RunID             string
 	ChildWorkflowOnly bool
 	Control           string
+}
+
+// ContinueAsNewWorkflowDecision closes the run and starts a new run of
+// WorkflowType under the same workflow ID, with Input. Empty fields mean the
+// closing run's.
+type ContinueAsNewWorkflowDecision struct {
+	WorkflowType                 string
+	Tasklist                     string
+	Input                        []byte
+	ExecutionStartToCloseTimeout time.Duration
+	TaskStartToCloseTimeout      time.Duration
 }

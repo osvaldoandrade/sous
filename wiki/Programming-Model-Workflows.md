@@ -147,6 +147,10 @@ When Cadence cannot deliver the signal, the promise rejects with an `Error` that
 
 Asks Cadence to cancel another run, and returns a promise that resolves once Cadence recorded the request in that run, which then decides how it ends. An empty `runId` names the current run of `workflowId`, and `options.domain` names its domain, as for `signalExternal`. The cancel requests of a run are named `cancel-0`, `cancel-1`, ..., those of its children included; a history that has another workflow ID under the name fails the decision task. When Cadence cannot deliver the request, the promise rejects with an `Error` that names the run, with the properties `workflowId`, `runId`, `kind` (`"failed"`) and `reason`, Cadence's cause.
 
+### `continueAsNew(input, options)`
+
+Throws an error that, when the workflow function ends with it, closes the run and starts a new run under the same workflow ID, with `input` (as JSON) as its input. The new run has a history of its own. `options` may name another `workflowType`, `taskList`, `executionStartToCloseTimeoutSeconds` or `taskStartToCloseTimeoutSeconds` for the new run; what they leave out is the run's, as its `WorkflowExecutionStarted` event has it. A `catch` that swallows the error also swallows the continuation.
+
 ### Domains
 
 Cadence knows no tenants: whoever names a domain may start workflows in it and signal or cancel its runs. So a workflow names no domain other than its run's in `executeChild`, `signalExternal` and `cancelExternal`: a call that names another domain throws a `TypeError`. The run's own domain, named or left out, is always allowed.
@@ -223,6 +227,8 @@ When one rejects, `Promise.all` rejects with it. The other activities are not ca
 **Saga.** Each step that succeeds registers its compensation; when a later step fails, the workflow runs the compensations in reverse order and fails the run.
 
 **Child workflows.** A part with a life of its own, its own history and its own failures, runs as a child: `await cs.workflow.executeChild("Shipping", order)` waits for it as for an activity, and children started together run at once, as with `Promise.all`. The parent close policy `terminate` keeps a child from outliving its parent.
+
+**Loops without end.** A workflow that runs for ever, such as a subscription that bills every month, continues as new every so many rounds and carries in its input what the next run needs, so that the history of each run, and the cost of each replay, stay bounded.
 
 ## The workflow contract
 

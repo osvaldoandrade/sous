@@ -84,8 +84,8 @@ func external(out *cadence.HistoryEvent, domain string, run *apiv1.WorkflowExecu
 }
 
 // wireOtherRunDecision converts the decisions that start a child workflow,
-// signal another run or ask Cadence to cancel one. ok is false for any other
-// decision.
+// signal another run, ask Cadence to cancel one, or continue the run as new.
+// ok is false for any other decision.
 func wireOtherRunDecision(d cadence.Decision) (wire *apiv1.Decision, ok bool, err error) {
 	switch {
 	case d.Type == cadence.DecisionStartChildWorkflowExecution && d.StartChildWorkflowExecution != nil:
@@ -117,6 +117,10 @@ func wireOtherRunDecision(d cadence.Decision) (wire *apiv1.Decision, ok bool, er
 				Control:           control(c.Control),
 				ChildWorkflowOnly: c.ChildWorkflowOnly,
 			},
+		}}, true, nil
+	case d.Type == cadence.DecisionContinueAsNewWorkflowExecution && d.ContinueAsNewWorkflowExecution != nil:
+		return &apiv1.Decision{Attributes: &apiv1.Decision_ContinueAsNewWorkflowExecutionDecisionAttributes{
+			ContinueAsNewWorkflowExecutionDecisionAttributes: continueAsNew(d.ContinueAsNewWorkflowExecution),
 		}}, true, nil
 	}
 	return nil, false, nil
@@ -165,6 +169,22 @@ func startChildWorkflow(s *cadence.StartChildWorkflowDecision) (*apiv1.StartChil
 		RetryPolicy:                  retryPolicy(s.RetryPolicy),
 		CronSchedule:                 s.CronSchedule,
 	}, nil
+}
+
+// continueAsNew converts the attributes of a ContinueAsNewWorkflowExecution
+// decision. What is empty is left out, and Cadence takes it from the run
+// that closes.
+func continueAsNew(c *cadence.ContinueAsNewWorkflowDecision) *apiv1.ContinueAsNewWorkflowExecutionDecisionAttributes {
+	attrs := &apiv1.ContinueAsNewWorkflowExecutionDecisionAttributes{
+		TaskList:                     optionalTaskList(c.Tasklist),
+		Input:                        payload(c.Input),
+		ExecutionStartToCloseTimeout: duration(c.ExecutionStartToCloseTimeout),
+		TaskStartToCloseTimeout:      duration(c.TaskStartToCloseTimeout),
+	}
+	if c.WorkflowType != "" {
+		attrs.WorkflowType = &apiv1.WorkflowType{Name: c.WorkflowType}
+	}
+	return attrs
 }
 
 // control is the control of a decision on the wire, or nothing when empty.

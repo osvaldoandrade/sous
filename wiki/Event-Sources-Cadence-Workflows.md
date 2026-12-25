@@ -115,6 +115,7 @@ sequenceDiagram
 | `cs.workflow.executeChild(type, input, options)` | `StartChildWorkflowExecution`, with the control `child-0`, `child-1`, ... in the order of the calls | `StartChildWorkflowExecutionInitiated`, then `ChildWorkflowExecutionStarted` or `StartChildWorkflowExecutionFailed`, then `ChildWorkflowExecutionCompleted`, `Failed`, `Canceled`, `TimedOut` or `Terminated` |
 | `cs.workflow.signalExternal(...)`, or `signal(name, input)` of a child | `SignalExternalWorkflowExecution`, with the control `signal-0`, `signal-1`, ...; a child's with `childWorkflowOnly` | `SignalExternalWorkflowExecutionInitiated`, then `ExternalWorkflowExecutionSignaled` or `SignalExternalWorkflowExecutionFailed` |
 | `cs.workflow.cancelExternal(...)`, or `cancel()` of a child | `RequestCancelExternalWorkflowExecution`, with the control `cancel-0`, `cancel-1`, ...; a child's with `childWorkflowOnly` | `RequestCancelExternalWorkflowExecutionInitiated`, then `ExternalWorkflowExecutionCancelRequested` or `RequestCancelExternalWorkflowExecutionFailed` |
+| `cs.workflow.continueAsNew(input, options)`, uncaught | `ContinueAsNewWorkflowExecution`, with the input as JSON | `WorkflowExecutionContinuedAsNew`, and a new run |
 
 An activity scheduled with no timeout gets five minutes to start and five to run (schedule-to-start and start-to-close). The options of `scheduleActivity`, including the retry policy, are listed in [Programming Model: Workflows](Programming-Model-Workflows#the-workflow-api).
 
@@ -132,6 +133,10 @@ A cancel request only asks: the run that gets it has a `WorkflowExecutionCancelR
 
 Cadence knows no tenants: whoever names a domain may start workflows in it and signal or cancel its runs. So a workflow names no domain other than its run's in `executeChild`, `signalExternal` and `cancelExternal`: a call that names another domain throws a `TypeError`, `executeChild: the domain "<domain>" is not one this workflow may use`, which fails the decision task unless the function catches it.
 
+## Continue as new
+
+`cs.workflow.continueAsNew(input, options)` throws an error; when the function ends with it, the poller answers with a `ContinueAsNewWorkflowExecution` decision, after the decisions the function made before. Cadence closes the run with `WorkflowExecutionContinuedAsNew` and starts a new run under the same workflow ID, whose `WorkflowExecutionStarted` event names the run it continues (`continued_execution_run_id`). The decision names the run's workflow type, and its task list and timeouts as its `WorkflowExecutionStarted` event has them, unless the options name others. The new run starts with a history of its own: a workflow that runs for ever continues as new now and then, so that the cost of its decision tasks stays bounded.
+
 ## Payloads
 
 - **Input.** The function's `input` is the input of `WorkflowExecutionStarted`, decoded from JSON. A JSON object is passed as it is, another JSON value as `{ "value": ... }`, and no input as `{}`.
@@ -142,12 +147,13 @@ Cadence knows no tenants: whoever names a domain may start workflows in it and s
 - **Result.** The value the function returns is encoded as JSON.
 - **Child input and result.** The input given to `executeChild` is sent as JSON, and the result of the child is decoded like an activity result. A Sous child gets the input as its own `input`, and its result is the value it returned.
 - **Signals sent.** The input given to `signalExternal`, or to `signal` of a child, is sent as JSON.
+- **Continuation input.** The input given to `continueAsNew` is the input of the new run, as JSON.
 
 ## Failure answers
 
 A run that cannot decide fails its decision task: the poller answers `RespondDecisionTaskFailed` with the cause `WORKFLOW_WORKER_UNHANDLED_FAILURE` and the error as details, and logs `workflow <type> of run <id> could not decide: ...`. Cadence records `DecisionTaskFailed` and schedules the decision task again. The run stays open until a decision succeeds, someone terminates it, or its execution timeout ends it. This happens when:
 
-- the function throws, or its promise rejects, with anything other than what `cs.workflow.fail` throws; an activity failure that the function does not catch is such a rejection;
+- the function throws, or its promise rejects, with anything other than what `cs.workflow.fail` or `cs.workflow.continueAsNew` throws; an activity failure that the function does not catch is such a rejection;
 - the history contradicts the code: at an activity ID, the history has another activity type than the one the function schedules there;
 - the history contradicts the code at a child workflow, a signal or a cancel request (see [Calls to other runs](#calls-to-other-runs)), or the function names a domain other than its run's (see [Domains](#domains)) and does not catch the `TypeError`;
 - the function makes more than 10,000 calls of the workflow API in one run, or runs for more than 5 seconds;
@@ -175,7 +181,7 @@ The replay checks see only those types, signal names and workflow IDs. A change 
 - Every decision task replays the whole history, so the cost of a decision grows with the history of the run.
 - Workflows run in cs-js only.
 - `console.log` and `console.error` work; the executor keeps their lines for the run, and they are not shipped anywhere.
-- Not supported: ContinueAsNew, queries, cancelling a timer or an activity from the workflow, search attributes, sticky execution, local activities.
+- Not supported: queries, cancelling a timer or an activity from the workflow, search attributes, sticky execution, local activities.
 
 ## Observability
 
