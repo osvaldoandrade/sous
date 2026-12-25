@@ -19,18 +19,35 @@ type sideEffect struct {
 }
 
 // replayLog is the history of a run, indexed for a replay: what the workflow
-// did before (the activities it scheduled, the timers it started, the values
-// it recorded) and the time each event gives the workflow's clock.
+// did before (the activities it scheduled, the timers it started, what it
+// canceled, the values it recorded) and the time each event gives the
+// workflow's clock.
 type replayLog struct {
 	events []cadence.HistoryEvent
 	// scheduled holds the ActivityTaskScheduled event of each activity ID,
 	// and activityOf the activity ID of each such event's ID.
 	scheduled  map[string]cadence.HistoryEvent
 	activityOf map[int64]string
+	// activityCancels are the activity IDs a decision before asked to
+	// cancel: the history has the ActivityTaskCancelRequested or
+	// RequestCancelActivityTaskFailed of that request.
+	activityCancels map[string]bool
 	// timers are the timer IDs that were started.
 	timers map[string]bool
+	// timerCancels are the timer IDs a decision before canceled: the
+	// history has the TimerCanceled or CancelTimerFailed of its cancel.
+	timerCancels map[string]bool
 	// markers are the recorded values of side effects, by their ID.
 	markers map[int]json.RawMessage
+	// started is the run's WorkflowExecutionStarted event: the task list
+	// and the timeouts the run started with.
+	started cadence.HistoryEvent
+	// initiated holds the Initiated event of each child workflow, signal
+	// and cancel request the workflow sent to another run, by the ID its
+	// decision carried as control (child-N, signal-N, cancel-N), and
+	// initiatedBy the ID of each such event's ID.
+	initiated   map[string]cadence.HistoryEvent
+	initiatedBy map[int64]string
 	// start is the workflow's clock when its function first runs, and
 	// clocks[i] its clock when it reacts to events[i]: the time of the
 	// first decision task started after the event, at which the original
@@ -42,11 +59,15 @@ type replayLog struct {
 // newReplayLog indexes the history of a run.
 func newReplayLog(history []cadence.HistoryEvent) *replayLog {
 	log := &replayLog{
-		events:     history,
-		scheduled:  map[string]cadence.HistoryEvent{},
-		activityOf: map[int64]string{},
-		timers:     map[string]bool{},
-		markers:    map[int]json.RawMessage{},
+		events:          history,
+		scheduled:       map[string]cadence.HistoryEvent{},
+		activityOf:      map[int64]string{},
+		activityCancels: map[string]bool{},
+		timers:          map[string]bool{},
+		timerCancels:    map[string]bool{},
+		markers:         map[int]json.RawMessage{},
+		initiated:       map[string]cadence.HistoryEvent{},
+		initiatedBy:     map[int64]string{},
 	}
 	for _, ev := range history {
 		log.index(ev)
@@ -64,12 +85,26 @@ func (l *replayLog) index(ev cadence.HistoryEvent) {
 			l.scheduled[ev.ActivityID] = ev
 			l.activityOf[ev.ID] = ev.ActivityID
 		}
+	case cadence.EventActivityTaskCancelRequested, cadence.EventRequestCancelActivityTaskFailed:
+		l.activityCancels[ev.ActivityID] = true
 	case cadence.EventTimerStarted:
 		l.timers[ev.TimerID] = true
+	case cadence.EventTimerCanceled, cadence.EventCancelTimerFailed:
+		l.timerCancels[ev.TimerID] = true
 	case cadence.EventMarkerRecorded:
 		var effect sideEffect
 		if ev.MarkerName == sideEffectMarker && json.Unmarshal(ev.Payload, &effect) == nil {
 			l.markers[effect.ID] = effect.Value
+		}
+	case cadence.EventWorkflowExecutionStarted:
+		if l.started.Type == "" {
+			l.started = ev
+		}
+	case cadence.EventStartChildWorkflowExecutionInitiated, cadence.EventSignalExternalWorkflowExecutionInitiated,
+		cadence.EventRequestCancelExternalWorkflowExecutionInitiated:
+		if _, seen := l.initiated[ev.Control]; !seen && ev.Control != "" {
+			l.initiated[ev.Control] = ev
+			l.initiatedBy[ev.ID] = ev.Control
 		}
 	default:
 	}

@@ -1,0 +1,73 @@
+{
+  "name": "workflow-unreachable",
+  "description": "Describes a workflow of a Cadence domain the manifest lists, in a runtime that reaches no Cadence, and answers what the failure says: the same code, message and retryable in every runtime.",
+  "manifest": {
+    "schema": "cs.function.script.v1",
+    "handler": "default",
+    "limits": {
+      "timeoutMs": 2000,
+      "memoryMb": 64,
+      "maxConcurrency": 1
+    },
+    "capabilities": {
+      "kv": {
+        "prefixes": [
+          "ctr:"
+        ],
+        "ops": [
+          "get",
+          "set",
+          "del",
+          "incr",
+          "setIf"
+        ]
+      },
+      "codeq": {
+        "publishTopics": [
+          "jobs.*"
+        ]
+      },
+      "http": {
+        "allowHosts": [
+          "example.com"
+        ],
+        "timeoutMs": 1500
+      },
+      "cadence": {
+        "domains": [
+          "orders"
+        ]
+      }
+    }
+  },
+  "files": {
+    "cs-js": {
+      "function.js": "export default function () {\n  try {\n    cs.cadence.describeWorkflow({ domain: \"orders\", workflowId: \"order-7\" })\n  } catch (e) {\n    return { code: e.code, message: e.message.slice(e.code.length + 2), retryable: e.retryable }\n  }\n  return { described: true }\n}"
+    }
+  },
+  "filesFrom": {
+    "cs-python": {
+      "function.py": "workflow-unreachable/function.py"
+    },
+    "cs-wasm": {
+      "module.wasm": "workflow-unreachable/module.wasm"
+    }
+  },
+  "trigger": {
+    "type": "api",
+    "source": {}
+  },
+  "event": {},
+  "expected": {
+    "status": "success",
+    "responseShape": {
+      "statusCode": 200
+    },
+    "bodyJson": {
+      "code": "CS_CADENCE_UNAVAILABLE",
+      "message": "cs.cadence.describeWorkflow: this runtime does not reach Cadence (cs_cadence_poller.cadence.addr)",
+      "retryable": true
+    },
+    "logs": []
+  }
+}

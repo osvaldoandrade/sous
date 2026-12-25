@@ -12,7 +12,9 @@
 //   - Delete stops the function on every path and frees its name (see
 //     Service.Delete). Drafts, publishes and aliases need a function that
 //     exists and is not deleted: they take a Live, which only Service.Live
-//     gives.
+//     gives. A Live names the incarnation of the function it found, so that
+//     a publish stores nothing for a function created again under the name
+//     while it ran.
 //
 // Errors use the typed CS_* codes of internal/errors, so that the status a
 // client receives is uniform.
@@ -108,8 +110,8 @@ type Options struct {
 	MaxBundleBytes int
 	// Now tells the time; time.Now when nil.
 	Now func() time.Time
-	// NewID returns a new random token for a draft ID; 32 random hex
-	// digits when nil.
+	// NewID returns a new random token, for a draft ID or the generation
+	// of a function; 32 random hex digits when nil.
 	NewID func() string
 }
 
@@ -140,10 +142,17 @@ type Live struct {
 	id ID
 	// runtime is the runtime the versions of the function run on.
 	runtime string
+	// incarnation tells the function found apart from the others of its
+	// name.
+	incarnation domain.Incarnation
 }
 
 // ID returns the name of the function.
 func (l Live) ID() ID { return l.id }
+
+// Incarnation returns what tells the function found apart from those that
+// had its name before it, or have it after its delete.
+func (l Live) Incarnation() domain.Incarnation { return l.incarnation }
 
 // Runtime returns the runtime the versions of the function run on: cs-js
 // for a function whose record names none, as one created before functions
@@ -163,7 +172,7 @@ func (s *Service) Live(ctx context.Context, id ID) (Live, error) {
 	if rec.DeletedAtMS != nil {
 		return Live{}, domain.NotFound("function")
 	}
-	return Live{id: id, runtime: rec.Runtime}, nil
+	return Live{id: id, runtime: rec.Runtime, incarnation: rec.Incarnation()}, nil
 }
 
 // randomHex returns 32 random hex digits.

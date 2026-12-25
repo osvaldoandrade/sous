@@ -35,7 +35,8 @@ func (c *cli) fnTestCommand() *cobra.Command {
 			"manifest names, with the limits and the capability checks of the platform, and\n" +
 			"print its outcome as cs invoke prints it; its log goes to standard error.\n\n" +
 			"Without --stack the run is offline, as the tenant local: a call of the function\n" +
-			"to cs.kv, cs.codeq or cs.http fails with an error that says so.\n\n" +
+			"to cs.kv, cs.codeq, cs.http or Cadence (cs.cadence.startWorkflow and the calls\n" +
+			"beside it) fails with an error that says so.\n\n" +
 			"With --stack the function still runs on this machine, and those calls reach the\n" +
 			"services of a Sous installation: the one whose server the file configures, such\n" +
 			"as the file make stack-config prints for the local stack. The file holds the\n" +
@@ -44,7 +45,11 @@ func (c *cli) fnTestCommand() *cobra.Command {
 			"writes the keys of that tenant, the ones its deployed functions see, and\n" +
 			"cs.codeq.publish publishes to its topics; the platform's own topics are refused.\n" +
 			"cs.http.fetch makes real requests, under the manifest's allowHosts, the egress\n" +
-			"policy of the tenant and the block of private addresses.\n\n" +
+			"policy of the tenant and the block of private addresses. The calls to Cadence\n" +
+			"start and talk to real workflows, of the Cadence the file names\n" +
+			"(cs_cadence_poller.cadence.addr), on the domains it gives the tenant\n" +
+			"(cs_cadence_poller.tenant_domains); a file that names no Cadence fails them with\n" +
+			"CS_CADENCE_UNAVAILABLE.\n\n" +
 			"cs.invoke works in neither: cs fn test runs one function, and a function that\n" +
 			"calls others is tested with cs fn deploy and cs invoke. A cs-python function\n" +
 			"needs a python3 on the PATH.",

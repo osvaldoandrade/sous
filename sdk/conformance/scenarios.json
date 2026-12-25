@@ -3450,10 +3450,10 @@
     },
     {
       "name": "workers",
-      "description": "The life of two Cadence worker bindings in a namespace of their own, which the control plane keeps whether Cadence runs or not: created, refused under a taken name with 409, read, listed and paged, updated, deleted, and not found after. The bindings are disabled, so no poller reaches for Cadence.",
+      "description": "The life of two Cadence worker bindings in a namespace of their own, which the control plane keeps whether Cadence runs or not: created, refused under a taken name with 409, read, listed and paged, updated, deleted, and not found after. The bindings are disabled, so no poller reaches for Cadence. They name sous-test, the domain the stack gives the tenant: a binding of a domain the tenant is not given is refused with 403.",
       "namespace": "conf-${run}",
       "vars": {
-        "domain": "conformance-${run}",
+        "domain": "sous-test",
         "fn": "conf-${run}-activity"
       },
       "steps": [
@@ -3549,6 +3549,31 @@
             "error": {
               "status": 409,
               "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        },
+        {
+          "name": "a domain the tenant is not given",
+          "call": "workers.create",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "conformance-${run}",
+              "enabled": false,
+              "name": "bind-c",
+              "tasklist": "tasks",
+              "worker_id": "conf-${run}"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 403,
+              "code": "CS_AUTHZ_DENIED"
             }
           }
         },
@@ -3729,6 +3754,12 @@
           "call": "workers.delete",
           "args": {
             "name": "bind-b"
+          }
+        },
+        {
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-c"
           }
         },
         {

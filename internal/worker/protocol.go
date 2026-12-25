@@ -125,6 +125,12 @@ type callMessage struct {
 	Cond *domain.KVCondition `json:"cond,omitempty"`
 	// Call is the call of another function that cs.invoke makes.
 	Call *domain.FunctionCall `json:"call,omitempty"`
+	// Workflow is the request of a call of the workflow API of Cadence, as
+	// JSON of its type in the domain, such as domain.WorkflowStart.
+	Workflow json.RawMessage `json:"workflow,omitempty"`
+	// WaitMS is how long the invoker waits for a run to close, for
+	// opResultOfWorkflow.
+	WaitMS int64 `json:"wait_ms,omitempty"`
 }
 
 const (
@@ -148,6 +154,23 @@ const (
 	// from the process; the called function ends with the invocation at the
 	// latest, and when its caller is canceled.
 	opInvoke = "invoke"
+)
+
+// The calls of the workflow API of Cadence. Workflow holds the request of
+// each; the invoker makes it on the tenant of the invocation it gave the
+// process, not on one the process names, and answers what Cadence answered as
+// JSON: a domain.WorkflowRun for a start, a domain.WorkflowDescription, and
+// {"answer": base64} for what a workflow answered.
+const (
+	opStartWorkflow           = "cadence.startWorkflow"
+	opSignalWorkflow          = "cadence.signalWorkflow"
+	opSignalWithStartWorkflow = "cadence.signalWithStartWorkflow"
+	opQueryWorkflow           = "cadence.queryWorkflow"
+	opCancelWorkflow          = "cadence.cancelWorkflow"
+	opTerminateWorkflow       = "cadence.terminateWorkflow"
+	opDescribeWorkflow        = "cadence.describeWorkflow"
+	// opResultOfWorkflow waits WaitMS at the most.
+	opResultOfWorkflow = "cadence.workflowResult"
 )
 
 // cancelRequested is the value of the reply to a heartbeat whose activity the

@@ -1,8 +1,9 @@
 //! A host for the tests of the crate, which answers the calls as cs-wasm
 //! does: through the stand-ins of the imports, with statuses, buffers from
 //! cs_alloc and the last failure. Keys under `ok:` are allowed; requests go
-//! to api.example.com; functions under billing/ may be called; and the
-//! invocation is a Cadence activity once a test says so.
+//! to api.example.com; functions under billing/ may be called; the
+//! workflows of the Cadence domain orders may be started and talked to; and
+//! the invocation is a Cadence activity once a test says so.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -28,6 +29,8 @@ pub(crate) struct State {
     pub(crate) cancel_requested: bool,
     /// The details of the heartbeats recorded.
     pub(crate) heartbeats: Vec<Vec<u8>>,
+    /// The calls of the workflow API: the import and the request.
+    pub(crate) workflow_calls: Vec<(String, Value)>,
 }
 
 /// What the host of a test saw.
@@ -238,6 +241,55 @@ impl Host for Fake {
         }
         Ok(())
     }
+
+    fn cadence_workflow(
+        &mut self,
+        import: &str,
+        request: &[u8],
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        let request = json_of(request).ok_or_else(|| {
+            failure(
+                CS_ERR_INVALID_ARG,
+                "CS_VALIDATION_FAILED",
+                "the request is not a JSON object of the members of the call",
+                false,
+            )
+        })?;
+        self.0
+            .state()
+            .workflow_calls
+            .push((import.to_string(), request.clone()));
+        if request["domain"] != "orders" {
+            return Err(failure(
+                CS_ERR_CAP_DENIED,
+                "CS_RUNTIME_CAPABILITY_DENIED",
+                "the Cadence domain is not one of capabilities.cadence.domains",
+                false,
+            ));
+        }
+        let answer = match import {
+            "cs_cadence_start_workflow" | "cs_cadence_signal_with_start_workflow" => {
+                Some(json!({"workflowId": request["workflowId"], "runId": "run-1"}))
+            }
+            "cs_cadence_query_workflow" if request["queryType"] == "silent" => None,
+            "cs_cadence_query_workflow" => Some(json!({"state": "paid", "args": request["args"]})),
+            "cs_cadence_describe_workflow" => Some(json!({
+                "workflowId": request["workflowId"], "runId": "run-1", "workflowType": "OrderFlow", "taskList": "orders",
+                "status": "CLOSED", "closeStatus": "COMPLETED", "startTimeMs": 1, "closeTimeMs": 2, "memo": {"owner": "rust"}
+            })),
+            "cs_cadence_workflow_result" if request["workflowId"] == "failed" => {
+                return Err(failure(
+                    CS_ERR_HOST_FAILURE,
+                    "CS_CADENCE_WORKFLOW_FAILED",
+                    "the run run-1 of workflow failed failed",
+                    false,
+                ));
+            }
+            "cs_cadence_workflow_result" => Some(json!({"total": 9})),
+            _ => None,
+        };
+        Ok(answer.map(|a| a.to_string().into_bytes()))
+    }
 }
 
 #[cfg(test)]
@@ -438,6 +490,135 @@ mod tests {
             assert_eq!(last_error(), Some(error));
         }
         assert_eq!(seen.state().heartbeats.len(), 3);
+    }
+
+    #[test]
+    fn a_function_starts_and_talks_to_workflows() {
+        use cadence::{WorkflowRef, WorkflowStart};
+
+        let seen = install();
+        let start = WorkflowStart {
+            input: Some(json!({"sku": "a-1"})),
+            task_start_to_close_timeout_seconds: Some(15.0),
+            workflow_id_reuse_policy: Some("RejectDuplicate".into()),
+            memo: Some([("owner".to_string(), json!("rust"))].into()),
+            ..WorkflowStart::new("orders", "order-7", "OrderFlow", "orders", 3600.0)
+        };
+        let run = cadence::start_workflow(&start).expect("a start");
+        assert_eq!(
+            (run.workflow_id.as_str(), run.run_id.as_str()),
+            ("order-7", "run-1")
+        );
+        let order = WorkflowRef::new("orders", run.workflow_id).with_run_id(run.run_id);
+        cadence::signal_workflow(&order, "paid", Some(&json!({"amount": 7}))).expect("a signal");
+        let cart = cadence::signal_with_start_workflow(
+            &WorkflowStart::new("orders", "cart-1", "CartFlow", "orders", 60.0),
+            "add",
+            None,
+        )
+        .expect("a signal with a start");
+        assert_eq!(cart.workflow_id, "cart-1");
+        let state: Option<Value> =
+            cadence::query_workflow_json(&order, "state", Some(&json!(["full"]))).expect("a query");
+        assert_eq!(state, Some(json!({"state": "paid", "args": ["full"]})));
+        assert_eq!(
+            cadence::query_workflow(&order, "silent", None).expect("a query of nothing"),
+            None
+        );
+        cadence::cancel_workflow(&order, Some("late")).expect("a cancellation");
+        cadence::terminate_workflow(&order, Some("stuck"), Some(&json!({"step": 3})))
+            .expect("a termination");
+        let described = cadence::describe_workflow(&WorkflowRef::new("orders", "order-7"))
+            .expect("a description");
+        assert_eq!(
+            (
+                described.status.as_str(),
+                described.close_status.as_deref(),
+                described.close_time_ms,
+                described.memo.get("owner")
+            ),
+            ("CLOSED", Some("COMPLETED"), Some(2), Some(&json!("rust")))
+        );
+        let total: Option<Value> =
+            cadence::workflow_result_json(&order, Some(1500)).expect("a result");
+        assert_eq!(total, Some(json!({"total": 9})));
+
+        let calls = seen.state().workflow_calls.clone();
+        let requests: Vec<(&str, &Value)> = calls.iter().map(|(i, r)| (i.as_str(), r)).collect();
+        assert_eq!(
+            requests[0],
+            (
+                "cs_cadence_start_workflow",
+                &json!({
+                    "domain": "orders", "workflowId": "order-7", "workflowType": "OrderFlow", "taskList": "orders",
+                    "input": {"sku": "a-1"}, "executionStartToCloseTimeoutSeconds": 3600.0,
+                    "taskStartToCloseTimeoutSeconds": 15.0, "workflowIdReusePolicy": "RejectDuplicate",
+                    "memo": {"owner": "rust"}
+                })
+            )
+        );
+        assert_eq!(
+            requests[1],
+            (
+                "cs_cadence_signal_workflow",
+                &json!({"domain": "orders", "workflowId": "order-7", "runId": "run-1", "signalName": "paid", "input": {"amount": 7}})
+            )
+        );
+        assert_eq!(
+            requests[2],
+            (
+                "cs_cadence_signal_with_start_workflow",
+                &json!({"domain": "orders", "workflowId": "cart-1", "workflowType": "CartFlow", "taskList": "orders",
+                    "executionStartToCloseTimeoutSeconds": 60.0, "signalName": "add"})
+            )
+        );
+        assert_eq!(
+            requests[5],
+            (
+                "cs_cadence_cancel_workflow",
+                &json!({"domain": "orders", "workflowId": "order-7", "runId": "run-1", "cause": "late"})
+            )
+        );
+        assert_eq!(
+            requests[6],
+            (
+                "cs_cadence_terminate_workflow",
+                &json!({"domain": "orders", "workflowId": "order-7", "runId": "run-1", "reason": "stuck", "details": {"step": 3}})
+            )
+        );
+        assert_eq!(
+            requests[8],
+            (
+                "cs_cadence_workflow_result",
+                &json!({"domain": "orders", "workflowId": "order-7", "runId": "run-1", "timeoutMs": 1500})
+            )
+        );
+    }
+
+    #[test]
+    fn a_workflow_call_that_fails_says_why() {
+        use cadence::{WorkflowRef, WorkflowStart};
+
+        install();
+        let refused = cadence::start_workflow(&WorkflowStart::new("billing", "w", "T", "t", 1.0))
+            .expect_err("another domain");
+        assert_eq!(
+            (refused.code(), refused.retryable()),
+            (code::CS_RUNTIME_CAPABILITY_DENIED, Some(false))
+        );
+        let failed = cadence::workflow_result(&WorkflowRef::new("orders", "failed"), None)
+            .expect_err("a run that failed");
+        assert_eq!(
+            (failed.code(), failed.retryable()),
+            (code::CS_CADENCE_WORKFLOW_FAILED, Some(false))
+        );
+        assert_eq!(last_error(), Some(failed));
+        let not_json: Result<Option<Vec<u32>>, _> =
+            cadence::query_workflow_json(&WorkflowRef::new("orders", "w"), "state", None);
+        assert_eq!(
+            not_json.expect_err("an answer of another shape").code(),
+            code::CS_VALIDATION_FAILED
+        );
     }
 
     #[test]

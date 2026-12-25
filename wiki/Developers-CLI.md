@@ -188,7 +188,7 @@ cs fn test reconcile --data '{"id":"o_1"}' --trigger schedule --env MODE=test -o
 - `--env NAME=VALUE` gives the function its variables (`cs.env`).
 - `--stack <file>` gives the function the services of a stack, and `--tenant` says whom it runs as there.
 
-Without `--stack` the run is offline: it has none of the services of the platform, and the function runs as the tenant `local`. A call to `cs.kv`, `cs.codeq` or `cs.http` fails with an error that says it is not available and how to get it, after the checks of the manifest, so that a capability the manifest lacks still fails as it would on the platform.
+Without `--stack` the run is offline: it has none of the services of the platform, and the function runs as the tenant `local`. A call to `cs.kv`, `cs.codeq`, `cs.http` or the workflow API of Cadence (`cs.cadence.startWorkflow` and the calls beside it) fails with an error that says it is not available and how to get it, after the checks of the manifest, so that a capability the manifest lacks still fails as it would on the platform.
 
 ### On the services of a stack: --stack
 
@@ -202,6 +202,7 @@ cs fn test reconcile --stack .stack/run/sous.yaml --tenant acme-dev --data '{"id
 - `cs.kv` reads and writes the keys of the tenant in the storage, the ones the deployed functions of the tenant see, so a key a run stores is there for the next run and for a deployed function.
 - `cs.codeq.publish` publishes to the topics of the tenant on the queue, with the codeQ credential the installation keeps for the tenant. A subscription of the installation runs its function for the message. The platform's own topics are refused, as the invoker refuses them.
 - `cs.http.fetch` makes real requests, under the manifest's `allowHosts`, the [egress policy](Operators-Security#egress-allowlists) of the tenant and the block of private addresses: the same three checks, by the same code, as on the platform. A function cannot reach `localhost` here either.
+- The calls to Cadence, `cs.cadence.startWorkflow` and the calls beside it ([Workflow Clients](Programming-Model-Workflow-Clients)), start and talk to real workflows of the Cadence the file names (`cs_cadence_poller.cadence.addr`), on the domains it gives the tenant (`cs_cadence_poller.tenant_domains`). A file that names no Cadence fails them with `CS_CADENCE_UNAVAILABLE`.
 - `cs.invoke` does not work, on a stack as offline: `cs fn test` runs one function. A function that calls others is tested with `cs fn deploy` and `cs invoke`. `cs.cadence.heartbeat` fails as offline too, since the run is no activity of Cadence.
 
 The function runs as `--tenant`, which by default is `CS_TENANT` or the tenant of the profile in use, in the namespace of `--namespace`; without a tenant from any of them the command says to pass one. Its result, its error and its log are cut to the sizes the file sets (`cs_invoker_pool.limits`).

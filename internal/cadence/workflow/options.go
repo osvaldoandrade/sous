@@ -23,6 +23,10 @@ type activityOptions struct {
 	StartToCloseTimeoutSeconds    float64      `json:"startToCloseTimeoutSeconds"`
 	HeartbeatTimeoutSeconds       float64      `json:"heartbeatTimeoutSeconds"`
 	RetryPolicy                   *retryPolicy `json:"retryPolicy"`
+	// WaitForCancellation makes the promise of an activity the workflow
+	// canceled settle by how the activity ends, and not at the cancel. It
+	// is the workflow's own: the decision does not carry it.
+	WaitForCancellation bool `json:"waitForCancellation"`
 }
 
 // retryPolicy is the retry policy of an activity, as the workflow writes it.
@@ -38,7 +42,13 @@ type retryPolicy struct {
 // activityOptionsOf reads the options a workflow passed, an object or
 // nothing.
 func activityOptionsOf(v any) (activityOptions, error) {
-	var opts activityOptions
+	return optionsOf[activityOptions](v)
+}
+
+// optionsOf reads the options a workflow passed to a call, an object or
+// nothing, into the options of that call.
+func optionsOf[T any](v any) (T, error) {
+	var opts T
 	if v == nil {
 		return opts, nil
 	}
@@ -74,17 +84,24 @@ func (o activityOptions) decision(id, activityType string, input []byte) cadence
 			d.StartToCloseTimeout = defaultActivityTimeout
 		}
 	}
-	if p := o.RetryPolicy; p != nil {
-		d.RetryPolicy = &cadence.RetryPolicy{
-			InitialInterval:          seconds(p.InitialIntervalSeconds),
-			BackoffCoefficient:       p.BackoffCoefficient,
-			MaximumInterval:          seconds(p.MaximumIntervalSeconds),
-			MaximumAttempts:          p.MaximumAttempts,
-			NonRetriableErrorReasons: p.NonRetriableErrorReasons,
-			ExpirationInterval:       seconds(p.ExpirationIntervalSeconds),
-		}
-	}
+	d.RetryPolicy = o.RetryPolicy.policy()
 	return d
+}
+
+// policy is the retry policy of a decision, or nil when the workflow gave
+// none.
+func (p *retryPolicy) policy() *cadence.RetryPolicy {
+	if p == nil {
+		return nil
+	}
+	return &cadence.RetryPolicy{
+		InitialInterval:          seconds(p.InitialIntervalSeconds),
+		BackoffCoefficient:       p.BackoffCoefficient,
+		MaximumInterval:          seconds(p.MaximumIntervalSeconds),
+		MaximumAttempts:          p.MaximumAttempts,
+		NonRetriableErrorReasons: p.NonRetriableErrorReasons,
+		ExpirationInterval:       seconds(p.ExpirationIntervalSeconds),
+	}
 }
 
 func seconds(s float64) time.Duration {

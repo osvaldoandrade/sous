@@ -6,7 +6,8 @@ import (
 )
 
 // Frontend is the Cadence frontend as the poller and the invoker use it: the
-// long polls for tasks, the answers to them and the heartbeats of activities.
+// long polls for tasks, the answers to them, queries included, and the
+// heartbeats of activities.
 // The gRPC client of internal/cadence/frontend implements it; tests use fakes.
 type Frontend interface {
 	// PollActivityTask long-polls a task list for an activity. A nil task
@@ -24,13 +25,17 @@ type Frontend interface {
 	// running, with details of its progress. It reports whether the
 	// workflow requested the cancellation of the activity.
 	RecordActivityTaskHeartbeat(ctx context.Context, taskToken, details []byte) (cancelRequested bool, err error)
-	// PollDecisionTask long-polls a task list for a decision, with the
-	// whole history of its run. A nil task with a nil error means the long
-	// poll ended without one.
+	// PollDecisionTask long-polls a task list for a decision or a query,
+	// with the whole history of its run. A nil task with a nil error means
+	// the long poll ended without one.
 	PollDecisionTask(ctx context.Context, req PollRequest) (*DecisionTask, error)
 	// RespondDecisionTaskCompleted answers a decision task with the
-	// decisions of the workflow, in order.
-	RespondDecisionTaskCompleted(ctx context.Context, taskToken []byte, decisions []Decision) error
+	// decisions of the workflow, in order, and the answers to the queries
+	// Cadence attached to the task, by query ID.
+	RespondDecisionTaskCompleted(ctx context.Context, taskToken []byte, decisions []Decision, queryResults map[string]QueryResult) error
+	// RespondQueryTaskCompleted answers a query task (a DecisionTask with
+	// a Query) with the answer to its query, or with why it failed.
+	RespondQueryTaskCompleted(ctx context.Context, taskToken []byte, result QueryResult) error
 	// RespondDecisionTaskFailed answers a decision task whose workflow could
 	// not decide, because it failed, with details of why. Cadence retries
 	// the decision.

@@ -38,8 +38,10 @@ type VersionConfig struct {
 	Env            map[string]string `json:"env"`
 	// Capabilities are those of the manifest in the bundle, which the
 	// runtime enforces: kv, codeq and http in the shape of the manifest's,
-	// and invoke, {"functions": [...]}, the functions of the tenant the
-	// function may call with cs.invoke, when the manifest lists any. A
+	// invoke, {"functions": [...]}, the functions of the tenant the function
+	// may call with cs.invoke, when the manifest lists any, and cadence,
+	// {"domains": [...]}, the Cadence domains of the tenant whose workflows
+	// the function may start and talk to, when the manifest lists any. A
 	// publish request may leave them out and gets the manifest's; one that
 	// names others is refused with CS_VALIDATION_FAILED for
 	// config.capabilities.

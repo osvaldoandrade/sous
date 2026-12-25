@@ -130,6 +130,18 @@ var guests = map[string]func() []byte{
 		g.call("cs_last_error", wasmmod.I32Const(buf)).expect(0, `{"step":2}`)
 		return g.answerBuffer(buf)
 	},
+	"workflow-domain-refused": func() []byte {
+		g := newGuest()
+		g.call("cs_cadence_describe_workflow", g.text(`{"domain":"billing","workflowId":"order-7"}`), wasmmod.I32Const(buf)).expect(-2, `{"step":1}`)
+		g.call("cs_last_error", wasmmod.I32Const(buf)).expect(0, `{"step":2}`)
+		return g.answerBuffer(buf)
+	},
+	"workflow-unreachable": func() []byte {
+		g := newGuest()
+		g.call("cs_cadence_describe_workflow", g.text(`{"domain":"orders","workflowId":"order-7"}`), wasmmod.I32Const(buf)).expect(-3, `{"step":1}`)
+		g.call("cs_last_error", wasmmod.I32Const(buf)).expect(0, `{"step":2}`)
+		return g.answerBuffer(buf)
+	},
 	"capability-denied": func() []byte {
 		g := newGuest()
 		g.call("cs_kv_get2", g.text("forbidden:key"), wasmmod.I32Const(buf)).drop()
@@ -167,6 +179,8 @@ var abi = func() map[string]wasmmod.Import {
 		"cs_fail":              {Params: []wasmmod.ValueType{i32, i32}},
 		"cs_fail_last":         {},
 		"cs_cadence_heartbeat": {Params: []wasmmod.ValueType{i32, i32}, Results: status},
+
+		"cs_cadence_describe_workflow": {Params: []wasmmod.ValueType{i32, i32, i32}, Results: status},
 	}
 	for name, imp := range out {
 		imp.Name = name

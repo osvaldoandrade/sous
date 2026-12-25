@@ -16,24 +16,33 @@ import (
 const failMarker = "__csWorkflowFail"
 
 // bindWorkflowAPI installs cs.workflow, the workflow API, and cs.cadence,
-// which keeps scheduleActivity under the name activities see.
+// which keeps scheduleActivity under the name activities see. A query handler
+// may make only the calls that neither decide nor wait (guarded).
 func bindWorkflowAPI(rt *goja.Runtime, a *activation) error {
 	wf := rt.NewObject()
 	for name, fn := range map[string]func(goja.FunctionCall) goja.Value{
-		"scheduleActivity": a.scheduleActivity,
-		"sleep":            a.sleep,
-		"now":              a.now,
-		"random":           a.randomNumber,
-		"sideEffect":       a.sideEffect,
-		"waitForSignal":    a.waitForSignal,
-		"fail":             a.failWorkflow,
+		"scheduleActivity":  a.scheduleActivity,
+		"sleep":             a.sleep,
+		"now":               a.now,
+		"random":            a.randomNumber,
+		"setQueryHandler":   a.setQueryHandler,
+		"sideEffect":        a.sideEffect,
+		"waitForSignal":     a.waitForSignal,
+		"fail":              a.failWorkflow,
+		"cancelRequested":   a.cancelRequested,
+		"isCancelRequested": a.isCancelRequested,
+		"canceled":          a.canceledWorkflow,
+		"signalExternal":    a.signalExternal,
+		"cancelExternal":    a.cancelExternal,
+		"executeChild":      a.executeChild,
+		"continueAsNew":     a.continueAsNew,
 	} {
-		if err := wf.Set(name, fn); err != nil {
+		if err := wf.Set(name, a.guarded(name, fn)); err != nil {
 			return err
 		}
 	}
 	cad := rt.NewObject()
-	if err := cad.Set("scheduleActivity", a.scheduleActivity); err != nil {
+	if err := cad.Set("scheduleActivity", a.guarded("scheduleActivity", a.scheduleActivity)); err != nil {
 		return err
 	}
 	cs := rt.NewObject()
@@ -66,7 +75,8 @@ func bindConsole(rt *goja.Runtime, a *activation) {
 // options): a promise of the activity's result, which rejects with an Error
 // when the activity fails, times out or is canceled. The activity is
 // scheduled unless the history has it already; the activities of a run are
-// named act-0, act-1, ... in the order the workflow schedules them.
+// named act-0, act-1, ... in the order the workflow schedules them. The
+// promise's cancel() cancels the activity (cancelActivity).
 func (a *activation) scheduleActivity(call goja.FunctionCall) goja.Value {
 	a.step()
 	activityType := call.Argument(0).String()
@@ -83,19 +93,21 @@ func (a *activation) scheduleActivity(call goja.FunctionCall) goja.Value {
 	}
 	id := fmt.Sprintf("act-%d", a.activities)
 	a.activities++
+	cancel := func() { a.cancelActivity(id, activityType, opts.WaitForCancellation) }
 	if scheduled, ok := a.log.scheduled[id]; ok {
 		if scheduled.ActivityType != activityType {
 			a.fail(fmt.Errorf("workflow: nondeterministic activity at %s: history had %q, code requested %q", id, scheduled.ActivityType, activityType))
 		}
-		return a.await(id)
+		return a.cancelable(a.await(id), cancel)
 	}
 	decision := opts.decision(id, activityType, input)
 	a.decisions = append(a.decisions, cadence.Decision{Type: cadence.DecisionScheduleActivityTask, ScheduleActivityTask: &decision})
-	return a.await(id)
+	return a.cancelable(a.await(id), cancel)
 }
 
 // sleep is cs.workflow.sleep(ms): a promise that resolves once a Cadence
-// timer of ms milliseconds, rounded up to whole seconds, fired.
+// timer of ms milliseconds, rounded up to whole seconds, fired. Its cancel()
+// cancels the timer (cancelTimer).
 func (a *activation) sleep(call goja.FunctionCall) goja.Value {
 	a.step()
 	ms := call.Argument(0).ToFloat()
@@ -110,7 +122,7 @@ func (a *activation) sleep(call goja.FunctionCall) goja.Value {
 			TimerID: id, StartToFire: time.Duration(seconds) * time.Second,
 		}})
 	}
-	return a.await(id)
+	return a.cancelable(a.await(id), func() { a.cancelTimer(id) })
 }
 
 // now is cs.workflow.now(): the workflow's time, in milliseconds since the

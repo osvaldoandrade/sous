@@ -34,6 +34,15 @@ type Store interface {
 	DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error
 }
 
+// Domains tells which Cadence domains each tenant owns. Cadence keeps
+// nothing apart but its domains, so a binding may name only a domain of its
+// tenant. domain.CadenceDomains, which the operator gives in the
+// configuration, is one.
+type Domains interface {
+	// Owns reports whether the domain is one of the tenant's.
+	Owns(tenant, domain string) bool
+}
+
 // Options are the settings of the worker bindings.
 type Options struct {
 	// MaxInflightTasksDefault is the limit of tasks in flight of a binding
@@ -42,6 +51,9 @@ type Options struct {
 	// CodecKnown reports whether the poller has a codec of that name. Nil
 	// knows the codecs every poller has: json, msgpack and raw.
 	CodecKnown func(name string) bool
+	// Domains are the Cadence domains of each tenant. Nil gives no tenant a
+	// domain, so that every binding is refused.
+	Domains Domains
 }
 
 // Service holds the use cases of worker bindings.
@@ -59,16 +71,23 @@ func New(store Store, trail audit.Trail, opts Options) *Service {
 	if opts.CodecKnown == nil {
 		opts.CodecKnown = builtinCodec
 	}
+	if opts.Domains == nil {
+		opts.Domains = domain.CadenceDomains(nil)
+	}
 	return &Service{store: store, trail: trail, opts: opts}
 }
 
 // CreateWorker validates req and creates the worker binding in the
-// namespace. A name that is taken is domain.ErrExists (409
-// CS_ALREADY_EXISTS) and changes nothing: UpdateWorker changes a binding.
-// Of creates of one name at once, one stores its binding.
+// namespace. A domain the tenant does not own is 403 CS_AUTHZ_DENIED. A name
+// that is taken is domain.ErrExists (409 CS_ALREADY_EXISTS) and changes
+// nothing: UpdateWorker changes a binding. Of creates of one name at once,
+// one stores its binding.
 func (s *Service) CreateWorker(ctx context.Context, tenant, namespace string, req WorkerRequest) (domain.WorkerBinding, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	if err := validateWorker(req, s.opts.CodecKnown); err != nil {
+		return domain.WorkerBinding{}, err
+	}
+	if err := s.owned(tenant, req.Domain); err != nil {
 		return domain.WorkerBinding{}, err
 	}
 	switch _, err := s.store.GetWorkerBinding(ctx, tenant, namespace, req.Name); {
@@ -94,7 +113,10 @@ const updateAttempts = 8
 
 // UpdateWorker replaces the settings of an existing worker binding with
 // those of req. It fails with domain.ErrNotFound when there is none, and
-// when the binding is deleted while it is updated: the delete wins.
+// when the binding is deleted while it is updated: the delete wins. A domain
+// the tenant does not own is 403 CS_AUTHZ_DENIED, whatever the binding holds:
+// a binding stored with such a domain is updated only to a domain of its
+// tenant, or deleted.
 func (s *Service) UpdateWorker(ctx context.Context, tenant, namespace, name string, req WorkerRequest) (domain.WorkerBinding, error) {
 	current, err := s.GetWorker(ctx, tenant, namespace, name)
 	if err != nil {
@@ -102,6 +124,9 @@ func (s *Service) UpdateWorker(ctx context.Context, tenant, namespace, name stri
 	}
 	req.Name = name
 	if err := validateWorker(req, s.opts.CodecKnown); err != nil {
+		return domain.WorkerBinding{}, err
+	}
+	if err := s.owned(tenant, req.Domain); err != nil {
 		return domain.WorkerBinding{}, err
 	}
 	rec := s.binding(tenant, namespace, req)
@@ -124,6 +149,18 @@ func (s *Service) UpdateWorker(ctx context.Context, tenant, namespace, name stri
 // taken is the refusal of a name that a binding has.
 func taken(name string) error {
 	return domain.Exists(fmt.Sprintf("a worker binding named %q exists: change it with PUT", name))
+}
+
+// owned refuses a Cadence domain that the tenant does not own, 403
+// CS_AUTHZ_DENIED. The refusal is the same whether another tenant owns the
+// domain or none does.
+func (s *Service) owned(tenant, cadenceDomain string) error {
+	if s.opts.Domains.Owns(tenant, cadenceDomain) {
+		return nil
+	}
+	return cserrors.New(cserrors.CSAuthzDenied, fmt.Sprintf(
+		"tenant %q does not own the Cadence domain %q: the operator gives each tenant its domains in cs_cadence_poller.tenant_domains",
+		tenant, cadenceDomain))
 }
 
 // GetWorker reads a worker binding.

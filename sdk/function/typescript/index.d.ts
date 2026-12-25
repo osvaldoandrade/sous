@@ -310,6 +310,68 @@ interface CsFetchResponse {
   arrayBuffer(): ArrayBuffer;
 }
 
+/** A run of a workflow: the one runId names, or, without it, the open run of
+ * workflowId, or else its last one. */
+interface CsWorkflowRef {
+  domain: string;
+  workflowId: string;
+  runId?: string;
+}
+
+/** A run a start started. */
+interface CsWorkflowRun {
+  workflowId: string;
+  runId: string;
+}
+
+/** How Cadence starts a run again after it failed or timed out, as the retry
+ * policy of an activity of cs.workflow.scheduleActivity. */
+interface CsWorkflowRetryPolicy {
+  initialIntervalSeconds?: number;
+  backoffCoefficient?: number;
+  maximumIntervalSeconds?: number;
+  maximumAttempts?: number;
+  nonRetriableErrorReasons?: string[];
+  expirationIntervalSeconds?: number;
+}
+
+/** A start of a run of a workflow. */
+interface CsWorkflowStart {
+  domain: string;
+  workflowId: string;
+  workflowType: string;
+  /** Where the decisions of the run go, for a worker of the workflow. */
+  taskList: string;
+  /** Sent as its JSON; null or left out sends none. */
+  input?: unknown;
+  /** How long the run may take. */
+  executionStartToCloseTimeoutSeconds: number;
+  /** How long a decision task may take; 10 when left out. */
+  taskStartToCloseTimeoutSeconds?: number;
+  /** Whether an ID an earlier run used may start another; Cadence applies
+   * AllowDuplicateFailedOnly when left out. */
+  workflowIdReusePolicy?: "AllowDuplicateFailedOnly" | "AllowDuplicate" | "RejectDuplicate" | "TerminateIfRunning";
+  retryPolicy?: CsWorkflowRetryPolicy;
+  /** A cron expression: Cadence starts a run at every time it names. */
+  cronSchedule?: string;
+  /** Values Cadence keeps with the run, which describeWorkflow shows. */
+  memo?: Record<string, unknown>;
+}
+
+/** What Cadence knows of a run. Times are Unix milliseconds. */
+interface CsWorkflowDescription {
+  workflowId: string;
+  runId: string;
+  workflowType: string;
+  taskList: string;
+  status: "OPEN" | "CLOSED";
+  /** How a closed run ended; null while it is open. */
+  closeStatus: "COMPLETED" | "FAILED" | "CANCELED" | "TERMINATED" | "CONTINUED_AS_NEW" | "TIMED_OUT" | null;
+  startTimeMs: number;
+  closeTimeMs: number | null;
+  memo: Record<string, unknown>;
+}
+
 declare namespace cs {
   /**
    * Calls a function of the tenant and waits for its answer. ref is
@@ -394,13 +456,48 @@ declare namespace cs {
     ): CsFetchResponse;
   }
 
-  /** Only for functions bound as Cadence activities. */
+  /**
+   * Cadence: the heartbeats of the activity the invocation runs, and the
+   * workflows of the domains the manifest lists in
+   * capabilities.cadence.domains, which must be domains of the tenant. A
+   * call to another domain throws CS_RUNTIME_CAPABILITY_DENIED; one Cadence
+   * cannot serve throws CS_CADENCE_UNAVAILABLE, which calling again may
+   * cure; a domain, workflow or run Cadence does not have, or a run that
+   * closed already for a signal, a cancellation or a termination, throws
+   * CS_NOT_FOUND.
+   */
   namespace cadence {
     /** Records details, as JSON, as the progress of the activity. Throws
      * CS_CADENCE_CANCELED once the workflow asked to cancel the activity,
      * and CS_CADENCE_HEARTBEAT_FAILED when Cadence cannot be told. Only
      * when the trigger is "cadence". */
     function heartbeat(details?: unknown): void;
+    /** Starts a run of a workflow and returns it. Throws CS_ALREADY_EXISTS
+     * when an open run holds the workflow ID, or workflowIdReusePolicy
+     * refuses it. */
+    function startWorkflow(start: CsWorkflowStart): CsWorkflowRun;
+    /** Sends a signal to the run runId names, or to the open run of
+     * workflowId. */
+    function signalWorkflow(signal: CsWorkflowRef & { signalName: string; input?: unknown }): void;
+    /** Sends a signal to the open run of workflowId, which it starts first
+     * when the ID has none, and returns the run the signal went to. */
+    function signalWithStartWorkflow(start: CsWorkflowStart & { signalName: string; signalInput?: unknown }): CsWorkflowRun;
+    /** Asks a run a query and returns what the workflow answered, decoded
+     * from JSON, or null. Throws CS_CADENCE_QUERY_FAILED when the workflow
+     * answered with a failure. */
+    function queryWorkflow(query: CsWorkflowRef & { queryType: string; args?: unknown }): unknown;
+    /** Asks a run to cancel itself; asking twice is no failure. */
+    function cancelWorkflow(cancel: CsWorkflowRef & { cause?: string }): void;
+    /** Ends a run at once. */
+    function terminateWorkflow(terminate: CsWorkflowRef & { reason?: string; details?: unknown }): void;
+    /** What Cadence knows of a run. */
+    function describeWorkflow(run: CsWorkflowRef): CsWorkflowDescription;
+    /** Waits until a run closes, timeoutMs at the most and never past half a
+     * second before this function's deadline, and returns what it completed
+     * with, decoded from JSON, or null. Throws CS_CADENCE_WORKFLOW_FAILED
+     * when it failed, timed out, was canceled or was terminated, and
+     * CS_RUNTIME_TIMEOUT when it is still open as the wait ends. */
+    function workflowResult(run: CsWorkflowRef & { timeoutMs?: number }): unknown;
     /** Throws in an activity: it is cs.workflow.scheduleActivity, which
      * only a workflow function (manifest cadence.kind "workflow") has. */
     function scheduleActivity(...args: unknown[]): never;

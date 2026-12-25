@@ -1,7 +1,10 @@
 // Package frontend is the client of the Cadence frontend over its gRPC API,
 // uber.cadence.api.v1 (the code in internal/cadence/apiv1 is generated from
 // the official IDL). It implements cadence.Frontend: the long polls of the
-// poller, its answers, and the heartbeats of the activities functions run.
+// poller, its answers, and the heartbeats of the activities functions run;
+// and cadence.Workflows: the starts, signals, queries, cancellations and
+// terminations of workflows that functions ask for, their descriptions and
+// their results.
 package frontend
 
 import (

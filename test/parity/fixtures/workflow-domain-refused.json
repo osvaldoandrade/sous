@@ -1,0 +1,73 @@
+{
+  "name": "workflow-domain-refused",
+  "description": "Describes a workflow of a Cadence domain the manifest does not list, and answers what the refusal says: the same code, message and retryable in every runtime, before Cadence is asked.",
+  "manifest": {
+    "schema": "cs.function.script.v1",
+    "handler": "default",
+    "limits": {
+      "timeoutMs": 2000,
+      "memoryMb": 64,
+      "maxConcurrency": 1
+    },
+    "capabilities": {
+      "kv": {
+        "prefixes": [
+          "ctr:"
+        ],
+        "ops": [
+          "get",
+          "set",
+          "del",
+          "incr",
+          "setIf"
+        ]
+      },
+      "codeq": {
+        "publishTopics": [
+          "jobs.*"
+        ]
+      },
+      "http": {
+        "allowHosts": [
+          "example.com"
+        ],
+        "timeoutMs": 1500
+      },
+      "cadence": {
+        "domains": [
+          "orders"
+        ]
+      }
+    }
+  },
+  "files": {
+    "cs-js": {
+      "function.js": "export default function () {\n  try {\n    cs.cadence.describeWorkflow({ domain: \"billing\", workflowId: \"order-7\" })\n  } catch (e) {\n    return { code: e.code, message: e.message.slice(e.code.length + 2), retryable: e.retryable }\n  }\n  return { described: true }\n}"
+    }
+  },
+  "filesFrom": {
+    "cs-python": {
+      "function.py": "workflow-domain-refused/function.py"
+    },
+    "cs-wasm": {
+      "module.wasm": "workflow-domain-refused/module.wasm"
+    }
+  },
+  "trigger": {
+    "type": "api",
+    "source": {}
+  },
+  "event": {},
+  "expected": {
+    "status": "success",
+    "responseShape": {
+      "statusCode": 200
+    },
+    "bodyJson": {
+      "code": "CS_RUNTIME_CAPABILITY_DENIED",
+      "message": "cs.cadence.describeWorkflow: the Cadence domain \"billing\" is not one of capabilities.cadence.domains",
+      "retryable": false
+    },
+    "logs": []
+  }
+}

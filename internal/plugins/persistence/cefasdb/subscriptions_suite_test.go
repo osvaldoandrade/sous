@@ -434,7 +434,7 @@ func testSubscriptionStoredWithoutItsClaim(t *testing.T, a, b *Store) {
 	} {
 		sub := domain.Subscription{Tenant: tenant, Namespace: "default", Name: name, Topic: "topic-" + name, Enabled: true}
 		must(a.claimTopic(ctx, sub))
-		check(t, a.putJSON(ctx, "subscription binding", subscriptions.row(tenant, "default", name), sub, 0))
+		check(t, a.putJSON(ctx, "subscription binding", subscriptions.row(tenant, "default", name), sub))
 		check(t, change(sub))
 		if !topicFree(t, b, tenant, sub.Topic) {
 			t.Fatalf("the topic of a subscription stored without its claim is not free once it is %s", name)

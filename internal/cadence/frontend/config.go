@@ -1,4 +1,4 @@
-package main
+package frontend
 
 import (
 	"crypto/tls"
@@ -8,28 +8,28 @@ import (
 	"os"
 	"strings"
 
-	"github.com/osvaldoandrade/sous/internal/cadence/frontend"
 	"github.com/osvaldoandrade/sous/internal/config"
 )
 
-// newCadence builds the client of the Cadence frontend that
-// cs_cadence_poller.cadence names, or none when it names no address. It
-// connects on its first call.
-func newCadence(cfg config.Config) (*frontend.Client, error) {
+// NewFromConfig returns the client of the Cadence frontend that
+// cs_cadence_poller.cadence of cfg names, or nil when it names no address:
+// the installation has no Cadence. It connects on its first call. The server
+// builds it for its roles, and cs fn test --stack for the functions it runs.
+func NewFromConfig(cfg config.Config) (*Client, error) {
 	settings := cfg.CSCadencePoller.Cadence
 	if strings.TrimSpace(settings.Addr) == "" {
 		return nil, nil
 	}
-	secure, err := cadenceTLS(settings.TLS)
+	secure, err := tlsOf(settings.TLS)
 	if err != nil {
 		return nil, fmt.Errorf("cs_cadence_poller.cadence.tls: %w", err)
 	}
-	return frontend.New(frontend.Options{Addr: strings.TrimSpace(settings.Addr), Identity: settings.Identity, TLS: secure})
+	return New(Options{Addr: strings.TrimSpace(settings.Addr), Identity: settings.Identity, TLS: secure})
 }
 
-// cadenceTLS is the TLS of the connection to the frontend, or nil for a plain
-// one.
-func cadenceTLS(settings config.CadenceTLS) (*tls.Config, error) {
+// tlsOf is the TLS of the connection to the frontend that settings say, or
+// nil for a plain one.
+func tlsOf(settings config.CadenceTLS) (*tls.Config, error) {
 	if !settings.Enabled {
 		return nil, nil
 	}

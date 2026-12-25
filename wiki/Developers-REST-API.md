@@ -337,11 +337,12 @@ Stops the function on every path and frees its name. Required action:
    request deletes stays deleted.
 3. Its aliases, versions and drafts are removed, and the record last.
 
-A function created again under the name starts without aliases or versions.
-Its version numbers go on from the last number the deleted function gave out
-and are never reused: the counter survives the delete, so a version number
-always names the same code. Bundles and SBOMs are stored under their digests
-and are not removed.
+A function created again under the name starts without aliases or versions,
+and a publish of the deleted function that was still under way stores no
+version and moves no alias for it (section 1.4). Its version numbers go on
+from the last number the deleted function gave out and are never reused: the
+counter survives the delete, so a version number always names the same code.
+Bundles and SBOMs are stored under their digests and are not removed.
 
 Response `204 No Content`, without a body.
 
@@ -496,6 +497,12 @@ abandoned publish is never used, so versions can have gaps.
 Required action: `cs:function:publish`. The function must exist and not be
 deleted, or the answer is `404 CS_NOT_FOUND`; so does a `draft_id` that does
 not exist or whose record expired.
+
+A delete of the function can cross a publish that found it. When the delete
+comes before the version is stored, the publish answers `404 CS_NOT_FOUND`.
+Whenever it comes, a function created again under the name meanwhile gets
+nothing of the publish: no version, and no alias moved; and the versions that
+function publishes take numbers that no other version had.
 
 Request body (`PublishVersionRequest`):
 
@@ -1361,6 +1368,11 @@ POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers
 Required action: `cs:cadence:worker:create`. A name that is taken returns
 `409 CS_ALREADY_EXISTS` and changes nothing; `PUT` (1.10.4) changes a
 binding. Of bindings of one name created at the same time, one is stored.
+The `domain` is one of the Cadence domains that the operator gives the
+tenant in `cs_cadence_poller.tenant_domains`; another returns
+`403 CS_AUTHZ_DENIED`, whose message names the domain, whether another
+tenant has it or none does (see
+[Domains](Event-Sources-Cadence-Activities#domains)).
 
 Request body (`CreateWorkerBindingRequest`):
 
@@ -1447,7 +1459,10 @@ name of the path is the binding's, and a name in the body is ignored. The
 settings of the body replace those of the binding: send `"enabled": false`
 to pause it. Response `200`: the updated `WorkerBinding`. A binding that does
 not exist returns `404 CS_NOT_FOUND`, and so does one that a `DELETE` removes
-while it is updated: the binding stays deleted.
+while it is updated: the binding stays deleted. A `domain` the tenant does
+not own returns `403 CS_AUTHZ_DENIED`, as for a create, also for a binding
+stored with it: such a binding is updated to a domain of its tenant, or
+deleted.
 
 #### 1.10.5 Delete worker binding
 

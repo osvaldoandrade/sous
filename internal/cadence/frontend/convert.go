@@ -26,7 +26,10 @@ func historyEvent(ev *apiv1.HistoryEvent) cadence.HistoryEvent {
 	out := cadence.HistoryEvent{ID: ev.GetEventId(), Time: ev.GetEventTime().AsTime(), Type: eventType(ev)}
 	switch a := ev.GetAttributes().(type) {
 	case *apiv1.HistoryEvent_WorkflowExecutionStartedEventAttributes:
-		out.Payload = a.WorkflowExecutionStartedEventAttributes.GetInput().GetData()
+		attrs := a.WorkflowExecutionStartedEventAttributes
+		out.Payload, out.Tasklist = attrs.GetInput().GetData(), attrs.GetTaskList().GetName()
+		out.ExecutionStartToCloseTimeout = attrs.GetExecutionStartToCloseTimeout().AsDuration()
+		out.TaskStartToCloseTimeout = attrs.GetTaskStartToCloseTimeout().AsDuration()
 	case *apiv1.HistoryEvent_WorkflowExecutionSignaledEventAttributes:
 		attrs := a.WorkflowExecutionSignaledEventAttributes
 		out.SignalName, out.Payload = attrs.GetSignalName(), attrs.GetInput().GetData()
@@ -53,6 +56,19 @@ func historyEvent(ev *apiv1.HistoryEvent) cadence.HistoryEvent {
 	case *apiv1.HistoryEvent_MarkerRecordedEventAttributes:
 		attrs := a.MarkerRecordedEventAttributes
 		out.MarkerName, out.Payload = attrs.GetMarkerName(), attrs.GetDetails().GetData()
+	case *apiv1.HistoryEvent_TimerCanceledEventAttributes:
+		out.TimerID = a.TimerCanceledEventAttributes.GetTimerId()
+	case *apiv1.HistoryEvent_CancelTimerFailedEventAttributes:
+		out.TimerID = a.CancelTimerFailedEventAttributes.GetTimerId()
+	case *apiv1.HistoryEvent_ActivityTaskCancelRequestedEventAttributes:
+		out.ActivityID = a.ActivityTaskCancelRequestedEventAttributes.GetActivityId()
+	case *apiv1.HistoryEvent_RequestCancelActivityTaskFailedEventAttributes:
+		out.ActivityID = a.RequestCancelActivityTaskFailedEventAttributes.GetActivityId()
+	case *apiv1.HistoryEvent_WorkflowExecutionCancelRequestedEventAttributes:
+		attrs := a.WorkflowExecutionCancelRequestedEventAttributes
+		out.Cause, out.Identity = attrs.GetCause(), attrs.GetIdentity()
+	default:
+		otherRunEvent(ev, &out)
 	}
 	return out
 }
@@ -115,6 +131,21 @@ func wireDecision(d cadence.Decision) (*apiv1.Decision, error) {
 				Failure: &apiv1.Failure{Reason: d.FailWorkflowExecution.Reason, Details: d.FailWorkflowExecution.Details},
 			},
 		}}, nil
+	case d.Type == cadence.DecisionCancelTimer && d.CancelTimer != nil:
+		return &apiv1.Decision{Attributes: &apiv1.Decision_CancelTimerDecisionAttributes{
+			CancelTimerDecisionAttributes: &apiv1.CancelTimerDecisionAttributes{TimerId: d.CancelTimer.TimerID},
+		}}, nil
+	case d.Type == cadence.DecisionRequestCancelActivityTask && d.RequestCancelActivityTask != nil:
+		return &apiv1.Decision{Attributes: &apiv1.Decision_RequestCancelActivityTaskDecisionAttributes{
+			RequestCancelActivityTaskDecisionAttributes: &apiv1.RequestCancelActivityTaskDecisionAttributes{ActivityId: d.RequestCancelActivityTask.ActivityID},
+		}}, nil
+	case d.Type == cadence.DecisionCancelWorkflowExecution && d.CancelWorkflowExecution != nil:
+		return &apiv1.Decision{Attributes: &apiv1.Decision_CancelWorkflowExecutionDecisionAttributes{
+			CancelWorkflowExecutionDecisionAttributes: &apiv1.CancelWorkflowExecutionDecisionAttributes{Details: payload(d.CancelWorkflowExecution.Details)},
+		}}, nil
+	}
+	if wire, ok, err := wireOtherRunDecision(d); ok {
+		return wire, err
 	}
 	return nil, fmt.Errorf("a %q decision without its attributes", d.Type)
 }
@@ -122,9 +153,10 @@ func wireDecision(d cadence.Decision) (*apiv1.Decision, error) {
 // scheduleActivity converts the attributes of a ScheduleActivityTask
 // decision. An empty task list is left out: Cadence then uses the workflow's.
 func scheduleActivity(s *cadence.ScheduleActivityTaskDecision) *apiv1.ScheduleActivityTaskDecisionAttributes {
-	attrs := &apiv1.ScheduleActivityTaskDecisionAttributes{
+	return &apiv1.ScheduleActivityTaskDecisionAttributes{
 		ActivityId:             s.ActivityID,
 		ActivityType:           &apiv1.ActivityType{Name: s.ActivityType},
+		TaskList:               optionalTaskList(s.Tasklist),
 		Input:                  payload(s.Input),
 		ScheduleToCloseTimeout: duration(s.ScheduleToCloseTimeout),
 		ScheduleToStartTimeout: duration(s.ScheduleToStartTimeout),
@@ -132,10 +164,15 @@ func scheduleActivity(s *cadence.ScheduleActivityTaskDecision) *apiv1.ScheduleAc
 		HeartbeatTimeout:       duration(s.HeartbeatTimeout),
 		RetryPolicy:            retryPolicy(s.RetryPolicy),
 	}
-	if s.Tasklist != "" {
-		attrs.TaskList = &apiv1.TaskList{Name: s.Tasklist, Kind: apiv1.TaskListKind_TASK_LIST_KIND_NORMAL}
+}
+
+// optionalTaskList is the task list named, or nothing when the name is
+// empty: Cadence then uses the workflow's.
+func optionalTaskList(name string) *apiv1.TaskList {
+	if name == "" {
+		return nil
 	}
-	return attrs
+	return &apiv1.TaskList{Name: name, Kind: apiv1.TaskListKind_TASK_LIST_KIND_NORMAL}
 }
 
 func retryPolicy(p *cadence.RetryPolicy) *apiv1.RetryPolicy {

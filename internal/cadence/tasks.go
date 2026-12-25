@@ -1,9 +1,10 @@
 // Package cadence is what Sous knows of a Cadence workflow service: the tasks
 // it hands out, the history of a workflow run, the decisions and answers a
 // worker gives back, the port the poller and the invoker reach it through
-// (Frontend), and the codecs of activity payloads. It does no I/O itself: the
-// gRPC client of the Cadence frontend (internal/cadence/frontend) implements
-// the port.
+// (Frontend), the port of the workflow API that the calls of functions use
+// (Workflows), and the codecs of activity payloads. It does no I/O itself:
+// the gRPC client of the Cadence frontend (internal/cadence/frontend)
+// implements the ports.
 package cadence
 
 import "time"
@@ -62,4 +63,13 @@ type DecisionTask struct {
 	// StartedEventID is the ID of the DecisionTaskStarted event of this
 	// decision, the last event of History.
 	StartedEventID int64
+	// Query makes the task a query task: Cadence asks the workflow a
+	// question and wants no decision. The worker replays the history,
+	// answers with RespondQueryTaskCompleted and drops the decisions. nil
+	// for a decision task.
+	Query *Query
+	// Queries are the queries Cadence attached to a decision task, by
+	// their ID, so that they see every event before them: the worker
+	// answers them with its decisions, in RespondDecisionTaskCompleted.
+	Queries map[string]Query
 }

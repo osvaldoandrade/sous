@@ -43,8 +43,55 @@ export function host(ctx: CsContext): unknown {
     cs.cadence.heartbeat({ step: 1 });
   }
 
-  return { value, count, one, won, swapped, ok, status, text, json, bytes, buffer, raw, secret, names, id, charged, answered };
+  const run: CsWorkflowRun = cs.cadence.startWorkflow({
+    domain: "orders",
+    workflowId: "order-" + ctx.activation_id,
+    workflowType: "OrderFlow",
+    taskList: "orders",
+    input: { sku: "a-1" },
+    executionStartToCloseTimeoutSeconds: 3600,
+    taskStartToCloseTimeoutSeconds: 10,
+    workflowIdReusePolicy: "RejectDuplicate",
+    retryPolicy: { initialIntervalSeconds: 1, backoffCoefficient: 2, maximumAttempts: 3, nonRetriableErrorReasons: ["bad"] },
+    cronSchedule: "*/5 * * * *",
+    memo: { owner: "shop" },
+  });
+  const ref = { domain: "orders", workflowId: run.workflowId, runId: run.runId };
+  cs.cadence.signalWorkflow({ ...ref, signalName: "paid", input: { amount: 7 } });
+  const signaled: CsWorkflowRun = cs.cadence.signalWithStartWorkflow({
+    domain: "orders",
+    workflowId: "cart-1",
+    workflowType: "CartFlow",
+    taskList: "carts",
+    executionStartToCloseTimeoutSeconds: 600,
+    signalName: "add",
+    signalInput: { sku: "b-2" },
+  });
+  const state: unknown = cs.cadence.queryWorkflow({ ...ref, queryType: "state", args: ["full"] });
+  const described: CsWorkflowDescription = cs.cadence.describeWorkflow({ domain: "orders", workflowId: run.workflowId });
+  const open: boolean = described.status === "OPEN" && described.closeStatus === null && described.closeTimeMs === null;
+  const started: number = described.startTimeMs;
+  const result: unknown = cs.cadence.workflowResult({ ...ref, timeoutMs: 2000 });
+  cs.cadence.cancelWorkflow({ ...ref, cause: "customer left" });
+  cs.cadence.terminateWorkflow({ domain: "orders", workflowId: run.workflowId, reason: "stuck", details: { step: 3 } });
+
+  return {
+    value, count, one, won, swapped, ok, status, text, json, bytes, buffer, raw, secret, names, id, charged, answered,
+    signaled, state, open, started, result,
+  };
 }
+
+// @ts-expect-error a start says how long the run may take.
+export const noTimeout = () => cs.cadence.startWorkflow({ domain: "d", workflowId: "w", workflowType: "T", taskList: "t" });
+
+// @ts-expect-error a policy of reuse is one Cadence has.
+export const badPolicy = () => cs.cadence.startWorkflow({ domain: "d", workflowId: "w", workflowType: "T", taskList: "t", executionStartToCloseTimeoutSeconds: 1, workflowIdReusePolicy: "Sometimes" });
+
+// @ts-expect-error a signal has a name.
+export const noSignalName = () => cs.cadence.signalWorkflow({ domain: "d", workflowId: "w" });
+
+// @ts-expect-error a description has no result.
+export const noResult = (d: CsWorkflowDescription) => d.result;
 
 // @ts-expect-error incr adds a number.
 export const badIncr = () => cs.kv.incr("ctr:n", "1");

@@ -54,7 +54,7 @@ func function(t *testing.T, manifest string, files map[string][]byte) fundir.Fun
 const jsManifest = `{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default",
 "limits":{"timeoutMs":%d,"memoryMb":64,"maxConcurrency":1},
 "capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000},
-"invoke":{"functions":["notify"]}}}`
+"invoke":{"functions":["notify"]},"cadence":{"domains":["orders"]}}}`
 
 func js(t *testing.T, code string) fundir.Function {
 	t.Helper()
@@ -158,8 +158,17 @@ func TestOfflineServicesFailClearly(t *testing.T) {
 		{`await cs.codeq.publish("jobs.x", {})`, "cs.codeq.publish is not available"},
 		{`await cs.http.fetch("https://api.example.com/x")`, "cs.http.fetch is not available"},
 		{`await cs.invoke("notify@prod", {})`, "cs.invoke is not available"},
+		{`cs.cadence.startWorkflow({domain: "orders", workflowId: "w", workflowType: "T", taskList: "l", executionStartToCloseTimeoutSeconds: 60})`, "cs.cadence.startWorkflow is not available"},
+		{`cs.cadence.signalWorkflow({domain: "orders", workflowId: "w", signalName: "s"})`, "cs.cadence.signalWorkflow is not available"},
+		{`cs.cadence.signalWithStartWorkflow({domain: "orders", workflowId: "w", workflowType: "T", taskList: "l", executionStartToCloseTimeoutSeconds: 60, signalName: "s"})`, "cs.cadence.signalWithStartWorkflow is not available"},
+		{`cs.cadence.queryWorkflow({domain: "orders", workflowId: "w", queryType: "q"})`, "cs.cadence.queryWorkflow is not available"},
+		{`cs.cadence.cancelWorkflow({domain: "orders", workflowId: "w"})`, "cs.cadence.cancelWorkflow is not available"},
+		{`cs.cadence.terminateWorkflow({domain: "orders", workflowId: "w"})`, "cs.cadence.terminateWorkflow is not available"},
+		{`cs.cadence.describeWorkflow({domain: "orders", workflowId: "w"})`, "cs.cadence.describeWorkflow is not available"},
+		{`cs.cadence.workflowResult({domain: "orders", workflowId: "w"})`, "cs.cadence.workflowResult is not available"},
 		{`await cs.kv.get("other")`, "prefix"},
 		{`await cs.invoke("other")`, "capabilities.invoke"},
+		{`cs.cadence.describeWorkflow({domain: "other", workflowId: "w"})`, "capabilities.cadence.domains"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.call, func(t *testing.T) {
@@ -167,7 +176,7 @@ func TestOfflineServicesFailClearly(t *testing.T) {
 			if res.Invocation.Status != "error" || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, tt.want) {
 				t.Fatalf("got %+v", res.Invocation.Error)
 			}
-			if !strings.HasSuffix(tt.call, `("other")`) && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
+			if strings.HasSuffix(tt.want, "is not available") && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
 				t.Fatalf("the error does not say what to do: %q", res.Invocation.Error.Message)
 			}
 		})
@@ -229,7 +238,8 @@ func TestRunReportsAFunctionThatFails(t *testing.T) {
 
 const pyManifest = `{"schema":"cs.function.script.v1","runtime":"cs-python","entry":"function.py","handler":"default",
 "limits":{"timeoutMs":5000,"memoryMb":64,"maxConcurrency":1},
-"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000}}}`
+"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000},
+"cadence":{"domains":["orders"]}}}`
 
 // A cs-python function runs as cs fn test runs a cs-js one: it gets its
 // event, its trigger and its variables, and offline every service of the
@@ -257,7 +267,10 @@ def handler(event, ctx):
 		{`cs.kv.delete("k:1")`, "cs.kv.del is not available"},
 		{`cs.codeq.publish("jobs.x", {})`, "cs.codeq.publish is not available"},
 		{`cs.http.fetch("https://api.example.com/x")`, "cs.http.fetch is not available"},
+		{`cs.cadence.start_workflow("orders", "w", "T", "l", execution_start_to_close_timeout_seconds=60)`, "cs.cadence.startWorkflow is not available"},
+		{`cs.cadence.describe_workflow("orders", "w")`, "cs.cadence.describeWorkflow is not available"},
 		{`cs.kv.get("other")`, "prefix"},
+		{`cs.cadence.describe_workflow("other", "w")`, "capabilities.cadence.domains"},
 	} {
 		t.Run(tt.call, func(t *testing.T) {
 			f := function(t, pyManifest, map[string][]byte{"function.py": []byte("import cs\ndef handler(event, ctx):\n    " + tt.call + "\n")})
@@ -265,7 +278,7 @@ def handler(event, ctx):
 			if res.Invocation.Status != "error" || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, tt.want) {
 				t.Fatalf("got %+v", res.Invocation.Error)
 			}
-			if tt.want != "prefix" && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
+			if strings.HasSuffix(tt.want, "is not available") && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
 				t.Fatalf("the error does not say what to do: %q", res.Invocation.Error.Message)
 			}
 		})
@@ -284,7 +297,7 @@ func TestOfflineErrorsSayHowToGetTheServices(t *testing.T) {
 		}
 		return res.Invocation.Error.Message
 	}
-	for _, call := range []string{`await cs.kv.get("k:1")`, `await cs.codeq.publish("jobs.x", {})`, `await cs.http.fetch("https://api.example.com/x")`} {
+	for _, call := range []string{`await cs.kv.get("k:1")`, `await cs.codeq.publish("jobs.x", {})`, `await cs.http.fetch("https://api.example.com/x")`, `cs.cadence.describeWorkflow({domain: "orders", workflowId: "w"})`} {
 		if msg := failure(call); !strings.Contains(msg, "--stack") {
 			t.Errorf("%s: the error does not name --stack: %q", call, msg)
 		}

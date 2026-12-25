@@ -172,6 +172,15 @@ func importOf(name string) wasmmod.Import {
 		"cs_invoke":            {{i32, i32, i32}, {i32}},
 		"cs_fail_last":         {nil, nil},
 		"cs_cadence_heartbeat": {{i32, i32}, {i32}},
+
+		"cs_cadence_start_workflow":             {{i32, i32, i32}, {i32}},
+		"cs_cadence_signal_workflow":            {{i32, i32}, {i32}},
+		"cs_cadence_signal_with_start_workflow": {{i32, i32, i32}, {i32}},
+		"cs_cadence_query_workflow":             {{i32, i32, i32}, {i32}},
+		"cs_cadence_cancel_workflow":            {{i32, i32}, {i32}},
+		"cs_cadence_terminate_workflow":         {{i32, i32}, {i32}},
+		"cs_cadence_describe_workflow":          {{i32, i32, i32}, {i32}},
+		"cs_cadence_workflow_result":            {{i32, i32, i32}, {i32}},
 	}
 	sig, ok := types[name]
 	if !ok {

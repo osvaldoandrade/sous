@@ -121,6 +121,7 @@ func TestFromAnswerGivesTheNextStep(t *testing.T) {
 	}{
 		{Answer{Status: 401, Code: api.CodeAuthnExpiredToken}, "log in again with cs auth login"},
 		{Answer{Status: 403, Code: api.CodeAuthzDenied}, "cs auth whoami"},
+		{Answer{Status: 403, Code: api.CodeAuthzDenied}, "what the operator gives the tenant"},
 		{Answer{Status: 404, Code: api.CodeNotFound}, "--namespace"},
 		{Answer{Status: 429, Code: api.CodeRateLimited, RetryAfter: 1500 * time.Millisecond}, "repeat the command after 2s"},
 		{Answer{Status: 429, Code: api.CodeConcurrencyLimit}, "repeat the command later"},

@@ -8,6 +8,7 @@
 - [Functions](Programming-Model-Functions)
 - [Triggers and Schedules](Programming-Model-Triggers-and-Schedules)
 - [Workflows](Programming-Model-Workflows)
+- [Workflow Clients](Programming-Model-Workflow-Clients)
 
 ## Developers
 - [Prerequisites](Developers-Prerequisites)

@@ -81,6 +81,22 @@ func InvokeCheck(caps *domain.ManifestInvokeCaps, callerNamespace string) func(n
 	}
 }
 
+// CadenceDomainCheck returns the check every runtime applies to the domain of
+// a call of the workflow API of Cadence (cs.cadence.startWorkflow and the
+// calls beside it), named call, against the manifest's
+// capabilities.cadence.domains. A refusal is a capability denial. Whether
+// the domain is still one of the tenant's is for whoever serves the call to
+// check (CadenceWorkflows).
+func CadenceDomainCheck(caps *domain.ManifestCadenceCaps) func(call, cadenceDomain string) error {
+	return func(call, cadenceDomain string) error {
+		if !caps.Allows(cadenceDomain) {
+			return cserrors.New(cserrors.CSRuntimeCapDenied,
+				fmt.Sprintf("%s: the Cadence domain %q is not one of capabilities.cadence.domains", call, cadenceDomain))
+		}
+		return nil
+	}
+}
+
 // HeartbeatCheck is the check every runtime applies to a heartbeat of the
 // invocation req: only a Cadence activity sends one, by the token of its
 // task.

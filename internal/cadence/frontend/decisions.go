@@ -12,9 +12,10 @@ import (
 // poller for ever.
 const maxHistoryPages = 10_000
 
-// PollDecisionTask long-polls a task list for a decision, and reads the rest
-// of the run's history when the frontend sent only its first page. A nil task
-// with a nil error means the frontend answered the long poll without one.
+// PollDecisionTask long-polls a task list for a decision or a query, and reads
+// the rest of the run's history when the frontend sent only its first page. A
+// nil task with a nil error means the frontend answered the long poll without
+// one.
 func (c *Client) PollDecisionTask(ctx context.Context, req cadence.PollRequest) (*cadence.DecisionTask, error) {
 	pollCtx, cancel := context.WithTimeout(ctx, c.pollTimeout)
 	defer cancel()
@@ -47,6 +48,8 @@ func (c *Client) PollDecisionTask(ctx context.Context, req cadence.PollRequest) 
 		History:                historyEvents(events),
 		PreviousStartedEventID: resp.GetPreviousStartedEventId().GetValue(),
 		StartedEventID:         resp.GetStartedEventId(),
+		Query:                  workflowQuery(resp.GetQuery()),
+		Queries:                workflowQueries(resp.GetQueries()),
 	}, nil
 }
 
@@ -74,17 +77,18 @@ func (c *Client) historyAfter(ctx context.Context, domain string, run *apiv1.Wor
 }
 
 // RespondDecisionTaskCompleted answers a decision task with the decisions of
-// the workflow.
-func (c *Client) RespondDecisionTaskCompleted(ctx context.Context, taskToken []byte, decisions []cadence.Decision) error {
+// the workflow and the answers to the queries attached to the task.
+func (c *Client) RespondDecisionTaskCompleted(ctx context.Context, taskToken []byte, decisions []cadence.Decision, queryResults map[string]cadence.QueryResult) error {
 	wire, err := wireDecisions(decisions)
 	if err != nil {
 		return err
 	}
 	return c.call(ctx, "respond decision task completed", func(ctx context.Context) error {
 		_, err := c.worker.RespondDecisionTaskCompleted(ctx, &apiv1.RespondDecisionTaskCompletedRequest{
-			TaskToken: taskToken,
-			Decisions: wire,
-			Identity:  c.identity,
+			TaskToken:    taskToken,
+			Decisions:    wire,
+			Identity:     c.identity,
+			QueryResults: wireQueryResults(queryResults),
 		})
 		return err
 	})

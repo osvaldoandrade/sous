@@ -1,7 +1,8 @@
 // Package poller is the Cadence role of the server. It keeps one set of
-// long polls per enabled worker binding, runs the function of each activity
-// it is handed on the invoker, runs the workflow function of each decision
-// task in process, and answers Cadence with the outcomes.
+// long polls per enabled worker binding whose tenant owns its domain, runs
+// the function of each activity it is handed on the invoker, runs the
+// workflow function of each decision task in process, and answers Cadence
+// with the outcomes.
 package poller
 
 import (
@@ -14,6 +15,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -31,12 +33,19 @@ type poller struct {
 	// client is the Cadence frontend the poller takes tasks from and
 	// answers them to.
 	client cadence.Frontend
-	logger *observability.Logger
-	now    func() time.Time
+	// domains are the Cadence domains of each tenant: a binding whose tenant
+	// does not own its domain is not polled.
+	domains domain.CadenceDomains
+	logger  *observability.Logger
+	now     func() time.Time
 
-	// mu guards running, the bindings whose poll loops run, by bindingKey.
+	// mu guards running, the bindings whose poll loops run, by bindingKey,
+	// and unowned.
 	mu      sync.Mutex
 	running map[string]*runningBinding
+	// unowned are the enabled bindings left out because their tenant does
+	// not own their domain, by bindingKey, with that domain.
+	unowned map[string]string
 
 	// activities are the activities accepted and not yet answered.
 	activities *inflight
@@ -95,7 +104,8 @@ func (p *poller) drain(grace time.Duration) bool {
 }
 
 // newPoller builds the poller of the bindings in deps.Store, which talks to
-// Cadence through deps.Cadence.
+// Cadence through deps.Cadence and polls only the domains deps.CadenceDomains
+// gives the tenants.
 func newPoller(deps roles.Deps, logger *observability.Logger) *poller {
 	return &poller{
 		cfg:        deps.Config,
@@ -104,9 +114,11 @@ func newPoller(deps roles.Deps, logger *observability.Logger) *poller {
 		invoker:    deps.Invoker,
 		metrics:    deps.Metrics,
 		client:     deps.Cadence,
+		domains:    deps.CadenceDomains,
 		logger:     logger,
 		now:        time.Now,
 		running:    make(map[string]*runningBinding),
+		unowned:    make(map[string]string),
 		activities: newInflight(),
 	}
 }

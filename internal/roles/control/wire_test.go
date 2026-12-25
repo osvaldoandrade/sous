@@ -97,8 +97,19 @@ func sameJSON[D, A any](t *testing.T, of func(D) A) {
 	}
 }
 
+// withoutGeneration is the function f without its generation, which tells
+// the functions of a name apart inside Sous and which the API leaves out.
+func withoutGeneration(f domain.Function) domain.Function {
+	f.Generation = ""
+	return f
+}
+
 func TestTheWireFormOfARecordIsItsJSON(t *testing.T) {
-	sameJSON(t, functionOf)
+	for _, rec := range []domain.Function{{}, filled[domain.Function]()} {
+		if got, want := mustJSON(t, functionOf(rec)), mustJSON(t, withoutGeneration(rec)); !bytes.Equal(got, want) {
+			t.Errorf("domain.Function:\n got  %s\n want %s", got, want)
+		}
+	}
 	sameJSON(t, versionOf)
 	sameJSON(t, versionConfigOf)
 	sameJSON(t, aliasOf)
@@ -147,7 +158,7 @@ func TestTheAnswersThatWereMapsKeepTheirBytes(t *testing.T) {
 		{"invoke queued", api.InvokeQueued{ActivationID: "act_1", Status: api.InvokeStatusQueued}, map[string]any{"activation_id": "act_1", "status": "queued"}},
 		{"draft", draftUploadedOf(receipt), map[string]any{"draft_id": receipt.DraftID, "sha256": receipt.SHA256, "size_bytes": receipt.SizeBytes, "expires_at_ms": receipt.ExpiresAtMS}},
 		{"publish", versionPublishedOf(published), map[string]any{"version": published.Version, "sha256": published.SHA256, "published_at_ms": published.PublishedAtMS}},
-		{"function detail", functionDetailOf(view), map[string]any{"function": view.Function, "aliases": view.Aliases, "latest_version": view.LatestVersion}},
+		{"function detail", functionDetailOf(view), map[string]any{"function": withoutGeneration(view.Function), "aliases": view.Aliases, "latest_version": view.LatestVersion}},
 		{"bare function detail", functionDetailOf(functions.View{}), map[string]any{"function": domain.Function{}, "aliases": []domain.Alias(nil), "latest_version": (*domain.Version)(nil)}},
 		// The list of aliases is a page of a list since v1 lists page.
 		{"aliases", listOf(view.Aliases, aliasOf, "next"), map[string]any{"items": view.Aliases, "next_cursor": "next"}},

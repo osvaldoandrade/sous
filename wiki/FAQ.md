@@ -118,20 +118,25 @@ harness — is documented under
 
 ## Does Sous support child workflows or signals?
 
-Signals, yes; child workflows, no. Sous runs Cadence workflows written as
+Both. Sous runs Cadence workflows written as
 cs-js functions: the Cadence poller (the `cadence` role of `cs-server`)
 replays a workflow against the history of its run for each decision task
 of a workflow binding, and runs the activities it schedules, through an
 activity binding, on an invoker. The workflow API, `cs.workflow`, schedules activities (with
 timeouts and retry policies, one at a time or several with
-`Promise.all`), starts durable timers, waits for signals, records side
-effects, and completes or fails the run. Activities can send heartbeats
-and learn of their cancellation. A workflow written with a Cadence
-client library can also call Sous functions as activities.
+`Promise.all`) and cancels them, starts and cancels durable timers,
+waits for signals, records side effects, answers queries, learns that
+someone asked to cancel the run, and completes, fails or cancels the run.
+It also starts child workflows, signals other runs and asks Cadence to
+cancel them, and continues the run as new. Activities can send heartbeats
+and learn of their cancellation. A workflow written with a Cadence client
+library can also call Sous functions as activities. And any function,
+under any trigger, can be a client of Cadence: it starts workflows of the
+domains of its tenant, signals, queries, cancels and terminates their
+runs, and waits for their results
+([Workflow Clients](Programming-Model-Workflow-Clients)).
 
-Child workflows, continue-as-new, queries, cancelling an activity or a
-timer from a Sous workflow, search attributes and local activities are
-not implemented. [Programming Model: Workflows](Programming-Model-Workflows)
+Search attributes and local activities are not implemented. [Programming Model: Workflows](Programming-Model-Workflows)
 describes what exists, and [Building a Workflow](Tutorial-Building-a-Workflow)
 runs a workflow end to end on a local Cadence.
 

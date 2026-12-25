@@ -4,8 +4,8 @@
 //  1. the request: a draft ID and a configuration within the limits;
 //  2. the draft: not expired, and its files still the ones uploaded. A
 //     draft that a publish consumed answers with the version it became;
-//  3. the manifest: parsed and valid, and the capabilities the request
-//     names, if any, its own;
+//  3. the manifest: parsed and valid, the capabilities the request names,
+//     if any, its own, and the Cadence domains it names the tenant's;
 //  4. determinism: a workflow calls no API that breaks replay;
 //  5. imports: frozen into the bundle, which must still fit the size cap;
 //  6. configuration: what the request leaves out comes from the manifest,
@@ -18,6 +18,12 @@
 // began can be repeated with the same draft and does not create a second
 // version, and one repeated after it ended, whose answer was lost, gets the
 // version it created.
+//
+// The function a publish is given was found live before step 1. Its delete,
+// and the create of another function under its name, can come between any
+// two steps: the storage stores the version, and moves the alias, only for
+// the function given, so that such a publish fails as not found, and the
+// function created again gets nothing of it.
 package publish
 
 import (
@@ -42,7 +48,10 @@ type Versions interface {
 	// under. Repeating it returns the same number.
 	ReserveVersion(ctx context.Context, tenant, namespace, function, draftID string) (int64, error)
 	// PublishVersion makes a version exist with its bundle and SBOM, or not
-	// at all, and then moves the alias. Repeating it succeeds.
+	// at all, and then moves the alias. Repeating it succeeds. The version
+	// appears, and the alias moves, only while the function is the one
+	// p.Incarnation names, and is not deleted: otherwise it fails with
+	// domain.ErrNotFound, and no read sees the version, nor the alias moved.
 	PublishVersion(ctx context.Context, p Publication) error
 	// GetVersion reads a version of a function.
 	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error)
@@ -80,7 +89,11 @@ type Publication struct {
 	Tenant    string
 	Namespace string
 	Function  string
-	DraftID   string
+	// Incarnation is that of the function the publish was given live:
+	// nothing of the publication is stored for another function of the
+	// name.
+	Incarnation domain.Incarnation
+	DraftID     string
 	// Version carries the number that ReserveVersion gave the draft.
 	Version domain.Version
 	Bundle  []byte
@@ -100,7 +113,7 @@ type Signed struct {
 	Config domain.VersionConfig
 }
 
-// Options are the limits and the clock of a publish.
+// Options are the limits, the clock and the Cadence domains of a publish.
 type Options struct {
 	// MaxBundleBytes is the largest bundle a version may have, imports
 	// included.
@@ -110,6 +123,10 @@ type Options struct {
 	DraftTTL time.Duration
 	// Now tells the time; time.Now when nil.
 	Now func() time.Time
+	// CadenceDomains are the Cadence domains of each tenant, the only ones
+	// the manifest of a version of the tenant may name. Nil gives no tenant
+	// any.
+	CadenceDomains domain.CadenceDomains
 }
 
 // Service publishes drafts.
@@ -176,6 +193,9 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 	if err := checkCapabilities(req.Config.Capabilities, manifest); err != nil {
 		return Result{}, err
 	}
+	if err := checkCadenceDomains(id.Tenant, manifest, s.opts.CadenceDomains); err != nil {
+		return Result{}, err
+	}
 	if err := checkDeterminism(manifest, files); err != nil {
 		return Result{}, err
 	}
@@ -194,7 +214,7 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 		return Result{}, fmt.Errorf("verify the signature: %w", err)
 	}
 	return s.commit(ctx, candidate{
-		id: id, draftID: draft.DraftID, alias: req.Alias, config: cfg, signature: sig,
+		id: id, incarnation: fn.Incarnation(), draftID: draft.DraftID, alias: req.Alias, config: cfg, signature: sig,
 		manifest: manifest, files: files, bundle: frozen,
 	})
 }

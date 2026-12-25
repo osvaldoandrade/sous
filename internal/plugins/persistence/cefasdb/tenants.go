@@ -32,7 +32,7 @@ func (s *Store) GetEgressPolicy(ctx context.Context, tenant string) (domain.Egre
 // of the change.
 func (s *Store) PutEgressPolicy(ctx context.Context, tenant string, policy domain.EgressPolicy) error {
 	policy.UpdatedAtMS = s.db.now().UnixMilli()
-	return s.putJSON(ctx, "egress policy", tenantPartition(tenant).row(egressPolicyRow), policy, 0)
+	return s.putJSON(ctx, "egress policy", tenantPartition(tenant).row(egressPolicyRow), policy)
 }
 
 // GetSigningKey reads the active signing key of a tenant.

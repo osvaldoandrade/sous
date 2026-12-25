@@ -149,10 +149,71 @@ class env:
     @staticmethod
     def list() -> builtins.list[str]: ...
 
-# The Cadence activity the invocation runs.
+# A run of a workflow that a start started.
+class WorkflowRun(TypedDict):
+    workflowId: str
+    runId: str
+
+# What Cadence knows of a run. status is "OPEN" or "CLOSED"; closeStatus is
+# how a closed run ended, "COMPLETED", "FAILED", "CANCELED", "TERMINATED",
+# "CONTINUED_AS_NEW" or "TIMED_OUT", and None while it is open. Times are Unix
+# milliseconds, closeTimeMs None while the run is open.
+class WorkflowDescription(TypedDict):
+    workflowId: str
+    runId: str
+    workflowType: str
+    taskList: str
+    status: str
+    closeStatus: str | None
+    startTimeMs: int
+    closeTimeMs: int | None
+    memo: dict[str, Any]
+
+# The Cadence activity the invocation runs, and the workflows of the domains
+# of capabilities.cadence.domains, which must be domains of the tenant. A call
+# to another domain raises HostError CS_RUNTIME_CAPABILITY_DENIED; one Cadence
+# cannot serve CS_CADENCE_UNAVAILABLE, which calling again may cure; a domain,
+# workflow or run Cadence does not have, or a run that closed already for a
+# signal, a cancellation or a termination, CS_NOT_FOUND. A run is the one
+# run_id names, or, without it, the open run of workflow_id, or else its last
+# one. input, signal_input, args and details are any JSON value; None sends
+# none. retry_policy is a dict of the members of the host contract:
+# initialIntervalSeconds, backoffCoefficient, maximumIntervalSeconds,
+# maximumAttempts, nonRetriableErrorReasons, expirationIntervalSeconds.
 class cadence:
     @staticmethod
     def heartbeat(details: Any = None) -> None: ...
+    # Starts a run of a workflow and returns it. Raises CS_ALREADY_EXISTS when
+    # an open run holds the workflow ID, or workflow_id_reuse_policy
+    # ("AllowDuplicateFailedOnly", "AllowDuplicate", "RejectDuplicate" or
+    # "TerminateIfRunning") refuses it.
+    @staticmethod
+    def start_workflow(domain: str, workflow_id: str, workflow_type: str, task_list: str, input: Any = None, *, execution_start_to_close_timeout_seconds: float, task_start_to_close_timeout_seconds: float = 0, workflow_id_reuse_policy: str | None = None, retry_policy: dict[str, Any] | None = None, cron_schedule: str | None = None, memo: dict[str, Any] | None = None) -> WorkflowRun: ...
+    @staticmethod
+    def signal_workflow(domain: str, workflow_id: str, signal_name: str, input: Any = None, *, run_id: str | None = None) -> None: ...
+    # Sends a signal to the open run of workflow_id, which it starts first
+    # when the ID has none, and returns the run the signal went to.
+    @staticmethod
+    def signal_with_start_workflow(domain: str, workflow_id: str, workflow_type: str, task_list: str, signal_name: str, signal_input: Any = None, *, input: Any = None, execution_start_to_close_timeout_seconds: float, task_start_to_close_timeout_seconds: float = 0, workflow_id_reuse_policy: str | None = None, retry_policy: dict[str, Any] | None = None, cron_schedule: str | None = None, memo: dict[str, Any] | None = None) -> WorkflowRun: ...
+    # What the workflow answered, decoded from JSON, or None. Raises
+    # CS_CADENCE_QUERY_FAILED when it answered with a failure.
+    @staticmethod
+    def query_workflow(domain: str, workflow_id: str, query_type: str, args: Any = None, *, run_id: str | None = None) -> Any: ...
+    # Asking twice is no failure.
+    @staticmethod
+    def cancel_workflow(domain: str, workflow_id: str, *, run_id: str | None = None, cause: str | None = None) -> None: ...
+    @staticmethod
+    def terminate_workflow(domain: str, workflow_id: str, *, run_id: str | None = None, reason: str | None = None, details: Any = None) -> None: ...
+    @staticmethod
+    def describe_workflow(domain: str, workflow_id: str, *, run_id: str | None = None) -> WorkflowDescription: ...
+    # Waits until the run closes, timeout_ms at the most and never past half a
+    # second before the deadline of the invocation, and returns what it
+    # completed with, decoded from JSON, or None. Raises
+    # CS_CADENCE_WORKFLOW_FAILED when it failed, timed out, was canceled or
+    # was terminated, and CS_RUNTIME_TIMEOUT when it is still open as the wait
+    # ends.
+    @staticmethod
+    def workflow_result(domain: str, workflow_id: str, *, run_id: str | None = None, timeout_ms: int = 0) -> Any: ...
 
 # What a function invoke called answered, under the response rule: a dict
 # with activationId, statusCode, headers, body and isBase64Encoded, which a

@@ -35,7 +35,7 @@
 //! | [`http`] | `cs_http_fetch2` |
 //! | [`env`](mod@env) | `cs_env_get`, `cs_env_list` |
 //! | [`invoke`] | `cs_invoke` |
-//! | [`cadence`] | `cs_cadence_heartbeat` |
+//! | [`cadence`] | `cs_cadence_heartbeat`, `cs_cadence_start_workflow`, `cs_cadence_signal_workflow`, `cs_cadence_signal_with_start_workflow`, `cs_cadence_query_workflow`, `cs_cadence_cancel_workflow`, `cs_cadence_terminate_workflow`, `cs_cadence_describe_workflow`, `cs_cadence_workflow_result` |
 //! | [`fail`], [`last_error`] | `cs_fail`, `cs_last_error` |
 //!
 //! # Failures

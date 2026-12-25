@@ -287,5 +287,10 @@ function manifestCapabilities(manifest: FunctionManifest): Record<string, unknow
   if (functions !== null && functions.length > 0) {
     capabilities["invoke"] = { functions };
   }
+  // So is cadence, when the manifest lists domains under it.
+  const domains = list(part(declared["cadence"])["domains"]);
+  if (domains !== null && domains.length > 0) {
+    capabilities["cadence"] = { domains };
+  }
   return capabilities;
 }

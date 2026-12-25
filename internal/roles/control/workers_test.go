@@ -15,6 +15,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -71,7 +72,12 @@ type workerAPI struct {
 }
 
 func newWorkerAPI(t *testing.T, actions ...string) *workerAPI {
-	s := newControlServer(workerStore(), &testutil.FakeMessaging{})
+	return workerAPIOn(t, workerStore(), actions...)
+}
+
+// workerAPIOn is newWorkerAPI over store.
+func workerAPIOn(t *testing.T, store persistence.Provider, actions ...string) *workerAPI {
+	s := newControlServer(store, &testutil.FakeMessaging{})
 	principal := authz.Principal{Sub: "u1", Tenant: "acme", Roles: actions}
 	return &workerAPI{t: t, router: s.router(oneToken{token: "t", principal: principal})}
 }
@@ -175,7 +181,54 @@ func TestTheWorkerBindingRoutesRefuse(t *testing.T) {
 	api.want(http.StatusForbidden, http.MethodDelete, "/flows", "", nil)
 }
 
-const paymentsBinding = `{"name":"payments","domain":"payments","tasklist":%q,"worker_id":"w1","activity_map":{"Charge":{"function":"charge"}}}`
+// A worker binding names only a Cadence domain of its tenant: a create, or a
+// PUT, which also enables a binding, that names another domain is 403
+// CS_AUTHZ_DENIED and changes nothing. A binding stored with such a domain,
+// as from before the operator gave each tenant its domains, may still be
+// moved to a domain of its tenant, or deleted.
+func TestTheWorkerBindingRoutesRefuseADomainTheTenantDoesNotOwn(t *testing.T) {
+	store := workerStore()
+	paused := domain.WorkerBinding{
+		Tenant: "acme", Namespace: "default", Name: "orders", Domain: "orders", Tasklist: "orders", WorkerID: "w1",
+		ActivityMap: map[string]domain.Ref{"Ship": {Function: "ship"}}, Kind: domain.CadenceBindingKindActivity,
+	}
+	if err := store.PutWorkerBinding(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
+	api := workerAPIOn(t, store, "cs:cadence:worker:create", "cs:cadence:worker:read", "cs:cadence:worker:update", "cs:cadence:worker:delete")
+	body := func(cadenceDomain string, enabled bool) string {
+		return fmt.Sprintf(`{"name":"orders","domain":%q,"tasklist":"orders","worker_id":"w1","enabled":%t,"activity_map":{"Ship":{"function":"ship"}}}`, cadenceDomain, enabled)
+	}
+	for _, c := range []struct {
+		what, method, path, domain string
+	}{
+		{"a create of a domain no tenant owns", http.MethodPost, "", "orders"},
+		{"a create of a domain of another tenant", http.MethodPost, "", "d"},
+		{"an update that enables a binding of a domain no tenant owns", http.MethodPut, "/orders", "orders"},
+		{"an update to a domain of another tenant", http.MethodPut, "/orders", "d"},
+	} {
+		status, answer := api.call(c.method, c.path, body(c.domain, true))
+		refusal := decodeEnvelope(t, answer).Error
+		if status != http.StatusForbidden || refusal.Code != cserrors.CSAuthzDenied ||
+			!strings.Contains(refusal.Message, fmt.Sprintf("%q", c.domain)) || !strings.Contains(refusal.Message, "cs_cadence_poller.tenant_domains") {
+			t.Fatalf("%s: %d %s, want 403 %s naming the domain and cs_cadence_poller.tenant_domains", c.what, status, answer, cserrors.CSAuthzDenied)
+		}
+	}
+	var read domain.WorkerBinding
+	api.want(http.StatusOK, http.MethodGet, "/orders", "", &read)
+	if read.Domain != "orders" || read.Enabled {
+		t.Fatalf("after the refusals the binding reads %+v, want it paused in its domain", read)
+	}
+
+	var moved domain.WorkerBinding
+	api.want(http.StatusOK, http.MethodPut, "/orders", body("payments", true), &moved)
+	if moved.Domain != "payments" || !moved.Enabled {
+		t.Fatalf("the binding moved to a domain of its tenant = %+v", moved)
+	}
+	api.want(http.StatusNoContent, http.MethodDelete, "/orders", "", nil)
+}
+
+const paymentsBinding = `{"name":"payments","domain":"d","tasklist":%q,"worker_id":"w1","activity_map":{"Charge":{"function":"charge"}}}`
 
 // Two bindings of one name created at once: one is stored and the other is
 // told that the name is taken. A check made before the write sees neither.

@@ -98,9 +98,10 @@ Capability families the manifest must declare:
 - `codeq` — codeQ topics on which the function may publish.
 - `http` — outbound hosts the function may fetch from, plus a per-call timeout.
 
-One capability family is optional, and a manifest without it grants nothing of it:
+Two capability families are optional, and a manifest without one grants nothing of it:
 
 - `invoke` — `{"functions": [...]}`, the functions of the tenant the function may call: each the name of a function in the namespace the caller runs in, or `namespace/function`, at most 64. The configuration of a version names it as `capabilities.invoke` only when the manifest lists at least one function, so that a manifest without it keeps the configuration, and the signature, it had.
+- `cadence` — `{"domains": [...]}`, the Cadence domains whose workflows the function may start and talk to, at most 64, each a domain the configuration gives its tenant (`cs_cadence_poller.tenant_domains`): the control plane refuses to publish a version that names another, with `CS_AUTHZ_DENIED`. The configuration of a version names it as `capabilities.cadence` only when the manifest lists at least one domain. See [Workflow Clients](Programming-Model-Workflow-Clients).
 The manifest has two more optional fields:
 
 - `durability` — `sync` (the default) or `async`: when the activation of a call whose caller waits is written. See [Durability of activations](#durability-of-activations).
@@ -113,7 +114,7 @@ There is no implicit filesystem, no implicit process spawn, no implicit network.
 
 Every side effect flows through host APIs surfaced as `cs.*`, and every host API checks the running version's manifest before it acts.
 
-`cs-python` is different: it runs the host's CPython as a separate interpreter process, with resource limits and an audit hook that refuses process spawn and sockets. The function has no `cs.*` host APIs. On Linux the interpreter runs in namespaces of its own, which keep it from the host's files, from every other process and from the network; elsewhere, or with `cs_invoker_pool.isolation.python: none`, it runs as the server's user and reads what that user reads. See [Security](Operators-Security#the-runtimes).
+`cs-python` is different: it runs the host's CPython as a separate interpreter process, with resource limits and an audit hook that refuses process spawn and sockets. The function reaches the same host APIs through the module `cs` (see [Host calls: the module cs](Creating-Functions-Python#host-calls-the-module-cs)), whose calls the runner checks against the manifest as it does those of cs-js. On Linux the interpreter runs in namespaces of its own, which keep it from the host's files, from every other process and from the network; elsewhere, or with `cs_invoker_pool.isolation.python: none`, it runs as the server's user and reads what that user reads. See [Security](Operators-Security#the-runtimes).
 
 See [Reference: Schemas](Reference-Schemas) for the full manifest specification and field-by-field semantics.
 
@@ -223,7 +224,7 @@ An audit of past behavior can replay against the exact manifest that was in forc
 The two layers run on different machines, against different inputs, at different moments in the request path:
 
 - **Role enforcement** happens at the trigger boundary, before the function runs. For HTTP, that is the gateway; for a schedule, that is the invoker, when it takes the tick from the queue; for Cadence, that is the poller. A caller that fails the role check never runs the function.
-- **Capability enforcement** happens at the runtime boundary, in the process that runs the function (a function process of its own by default, the invoker with `cs_invoker_pool.isolation.mode: none`), immediately before each host API call; for a function in a process of its own, the invoker checks again each call that the process hands it (keys, codeQ, `cs.invoke`, heartbeats) against the manifest of the bundle it resolved. A function that issues `cs.http.fetch` against an undeclared host never produces an outbound connection — the runtime rejects the call before any DNS resolution occurs.
+- **Capability enforcement** happens at the runtime boundary, in the process that runs the function (a function process of its own by default, the invoker with `cs_invoker_pool.isolation.mode: none`), immediately before each host API call; for a function in a process of its own, the invoker checks again each call that the process hands it (keys, codeQ, `cs.invoke`, heartbeats, calls to workflows) against the manifest of the bundle it resolved. A function that issues `cs.http.fetch` against an undeclared host never produces an outbound connection — the runtime rejects the call before any DNS resolution occurs.
 
 This split keeps the trust boundary explicit.
 
@@ -392,7 +393,7 @@ The CLI runner exercises the same adapter the cluster uses, so a function valida
 
 Cross-runtime determinism is not a free property of the runtimes themselves — it is a property of the host API surface.
 
-The handler is allowed to do anything the runtime permits, but only the host APIs (`cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`) interact with the rest of the system.
+The handler is allowed to do anything the runtime permits, but only the host APIs (`cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`, `cs.invoke`, `cs.env`) interact with the rest of the system.
 
 Two runtimes that implement the same host API surface produce indistinguishable activations for the same input.
 

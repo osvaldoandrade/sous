@@ -24,14 +24,15 @@ func (s *Store) GetBundle(ctx context.Context, tenant, namespace, function, sha 
 	return bundle, nil
 }
 
-// GetSBOM reads the SBOM of a version, which the version names by digest.
+// GetSBOM reads the SBOM of a version, which the version names by digest. A
+// version only staged has none yet.
 func (s *Store) GetSBOM(ctx context.Context, tenant, namespace, function string, version int64) ([]byte, error) {
 	p := functionPartition(tenant, namespace, function)
 	stored, found, err := s.db.get(ctx, p.row(versionRow, number(version)))
 	if err != nil {
 		return nil, readFailure("version", err)
 	}
-	if !found {
+	if !found || stored.staged() {
 		return nil, persistence.NotFound("sbom")
 	}
 	sbom, found, err := s.getContent(ctx, p, sbomRow, stored.attrs[attrSBOM])

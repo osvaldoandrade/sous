@@ -81,7 +81,7 @@ The namespaces are what separates an interpreter from the host and from other fu
 
 `cs-python` refuses process spawning, raw sockets and native loading through its audit hook; on Linux its namespaces keep it from the files, the processes and the network of the host, as described above. Its way to the outside is the module `cs`, whose calls the runner makes for it.
 
-In every runtime, user code accesses external state exclusively through the `cs.*` host functions: `cs.env.get` (`cs_env_get` in cs-wasm), `cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`, as `cs_*` imports in cs-wasm and over the bridge in cs-python. Every host function runs under the activation's tenant identity and applies the capability checks described below before performing the underlying operation. With `mode: process` the checks run in the function's process, and the invoker carries out the `cs.kv`, `cs.codeq`, `cs.invoke` and `cs.cadence.heartbeat` calls for the tenant of the invocation. Before it does, the invoker checks each call again, with the same checks, against the capabilities of the manifest of the bundle it resolved for the invocation, never against anything the process says (`internal/worker/check_unix.go`): the op and the prefix of a key, the topic of a message, the function a call names, and that only a Cadence activity sends heartbeats. A process whose checks were got around gets no more than the manifest grants, and a refused call answers the same `CS_RUNTIME_CAPABILITY_DENIED` as the check in the process.
+In every runtime, user code accesses external state exclusively through the `cs.*` host functions: `cs.env.get` (`cs_env_get` in cs-wasm), `cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`, `cs.invoke`, `cs.cadence.*`, as `cs_*` imports in cs-wasm and over the bridge in cs-python. Every host function runs under the activation's tenant identity and applies the capability checks described below before performing the underlying operation. With `mode: process` the checks run in the function's process, and the invoker carries out the `cs.kv`, `cs.codeq`, `cs.invoke` and `cs.cadence` calls for the tenant of the invocation. Before it does, the invoker checks each call again, with the same checks, against the capabilities of the manifest of the bundle it resolved for the invocation, never against anything the process says (`internal/worker/check_unix.go`): the op and the prefix of a key, the topic of a message, the function a call names, the Cadence domain of a call to a workflow, and that only a Cadence activity sends heartbeats. A call to a workflow is also held to the domains `cs_cadence_poller.tenant_domains` gives the tenant, which the control plane checks at publish too ([Workflow Clients](Programming-Model-Workflow-Clients)): Cadence keeps domains apart, not tenants. A process whose checks were got around gets no more than the manifest grants, and a refused call answers the same `CS_RUNTIME_CAPABILITY_DENIED` as the check in the process.
 
 ## Egress allowlists
 
@@ -157,6 +157,8 @@ When the invoker runs in a process of its own, the other processes of the instal
 Cross-tenant access is denied at the authorize() layer with `CS_AUTHZ_RESOURCE_MISMATCH`. The handlers never reach another tenant's records because every record is stored and read under the tenant of the checked request.
 
 Sous reaches CefasDB with one credential, which opens the data of all tenants. CefasDB does not know Sous's tenants; their separation is enforced by Sous. Give the credential to nothing but the Sous processes, and let only them reach CefasDB's port.
+
+Cadence does not know Sous's tenants either: a domain is what it keeps apart. Sous gives each tenant the domains that the operator lists in `cs_cadence_poller.tenant_domains`, each domain to one tenant at most. A worker binding names only a domain of its tenant: the control plane refuses another with `403 CS_AUTHZ_DENIED`, the same answer whether another tenant has the domain or none does, and the poller takes no task of a stored binding whose tenant does not own its domain. See [Domains](Event-Sources-Cadence-Activities#domains).
 
 ## Secrets
 
@@ -259,6 +261,7 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] Each tenant's codeQ credential is stored only in that tenant's secret `codeq/credential`.
 - [ ] Vault auth tokens are sourced from the `VAULT_TOKEN` environment variable, not from the YAML.
 - [ ] Access tokens from Tikti have a short lifetime, because Sous accepts a revoked one until it expires.
+- [ ] With Cadence, `cs_cadence_poller.tenant_domains` gives each tenant that binds workers its own domains, and `cs_cadence_bindings_unowned` is `0` on every poller.
 
 ### 5. Data controls
 

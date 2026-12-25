@@ -1,13 +1,22 @@
 package config
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/osvaldoandrade/sous/internal/domain"
+)
 
 // CadencePoller configures the Cadence role (cs_cadence_poller), and how
 // every role reaches Cadence: the poller takes tasks from it, and the invoker
 // records the heartbeats of the activities it runs.
 type CadencePoller struct {
-	Cadence        CadenceFrontend `yaml:"cadence"`
-	RefreshSeconds int             `yaml:"refresh_seconds"`
+	Cadence CadenceFrontend `yaml:"cadence"`
+	// TenantDomains are the Cadence domains of each tenant: the domains
+	// its worker bindings may poll and its functions may act on. A domain
+	// belongs to one tenant at most, and a tenant left out uses none.
+	TenantDomains  domain.CadenceDomains `yaml:"tenant_domains"`
+	RefreshSeconds int                   `yaml:"refresh_seconds"`
 	// Heartbeat bounds the heartbeats of each activity that go to Cadence:
 	// at most MaxPerSecond a second; the others get the answer of the last.
 	Heartbeat struct {
@@ -60,10 +69,13 @@ type CadenceTLS struct {
 }
 
 // validate refuses a client certificate without its key, or a key without
-// its certificate.
+// its certificate, and a domain given to two tenants.
 func (c CadencePoller) validate() error {
 	if tls := c.Cadence.TLS; (tls.CertFile == "") != (tls.KeyFile == "") {
 		return errors.New("cs_cadence_poller.cadence.tls: cert_file and key_file go together")
+	}
+	if err := c.TenantDomains.Validate(); err != nil {
+		return fmt.Errorf("cs_cadence_poller.tenant_domains: %w", err)
 	}
 	return nil
 }

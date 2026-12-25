@@ -165,6 +165,9 @@ func (p *Pool) do(ctx context.Context, req domain.InvocationRequest, call callMe
 		return p.heartbeat(ctx, req, call.Payload)
 	case opInvoke:
 		return p.invoke(ctx, req, call.Call)
+	case opStartWorkflow, opSignalWorkflow, opSignalWithStartWorkflow, opQueryWorkflow, opCancelWorkflow,
+		opTerminateWorkflow, opDescribeWorkflow, opResultOfWorkflow:
+		return p.workflow(ctx, req, call)
 	default:
 		return "", fmt.Errorf("unknown call %q", call.Op)
 	}

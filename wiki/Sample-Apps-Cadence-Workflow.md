@@ -2,7 +2,7 @@
 
 This sample is an order workflow written in cs-js and run by Sous on Cadence. It reserves the stock and prices the order at the same time, waits for a person to approve the order with a signal, waits out a cooling-off period on a durable timer, charges the order and returns a summary. The workflow and its activities are Sous functions; one task list carries both, with a workflow binding for the decision tasks and an activity binding for the activity tasks.
 
-It runs on the local Cadence of `make cadence-up`, whose domain is `sous-test`. [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) walks through starting it; [Programming Model: Workflows](Programming-Model-Workflows) describes the API.
+It runs on the local Cadence of `make cadence-up`, whose domain is `sous-test`, the domain that the configuration of the stack gives the tenant `acme-dev`. [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) walks through starting it; [Programming Model: Workflows](Programming-Model-Workflows) describes the API.
 
 ## Workflow
 
@@ -222,6 +222,16 @@ The run's decision task timeout (the CLI's `--decision_timeout`, in seconds) mus
 ```
 
 `tookMs` depends on when the signal came. A signal with `"approved": false` ends the run with `WorkflowExecutionFailed` and the reason `not_approved`.
+
+A function of the tenant starts and signals it the same way, with the calls of `cs.cadence`, when its manifest lists `sous-test` in `capabilities.cadence.domains` and the configuration gives the tenant that domain ([Workflow Clients](Programming-Model-Workflow-Clients)). The decision tasks of a run it starts get 10 seconds, unless `taskStartToCloseTimeoutSeconds` says otherwise:
+
+```js
+cs.cadence.startWorkflow({
+  domain: "sous-test", workflowId: "order-42", workflowType: "OrderWorkflow", taskList: "orders",
+  input: { orderId: "o-42", items: ["sku-1", "sku-2"] }, executionStartToCloseTimeoutSeconds: 600,
+})
+cs.cadence.signalWorkflow({ domain: "sous-test", workflowId: "order-42", signalName: "approve", input: { approved: true, by: "ana" } })
+```
 
 ## End-to-end flow
 

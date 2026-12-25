@@ -248,8 +248,12 @@ pub fn fail(error: &CsError) -> ! {
 /// lists them (`spec/cs.host.v1.json`, errors.hostCalls.codes).
 pub mod code {
     #![allow(missing_docs)]
+    pub const CS_ALREADY_EXISTS: &str = "CS_ALREADY_EXISTS";
     pub const CS_CADENCE_CANCELED: &str = "CS_CADENCE_CANCELED";
     pub const CS_CADENCE_HEARTBEAT_FAILED: &str = "CS_CADENCE_HEARTBEAT_FAILED";
+    pub const CS_CADENCE_QUERY_FAILED: &str = "CS_CADENCE_QUERY_FAILED";
+    pub const CS_CADENCE_UNAVAILABLE: &str = "CS_CADENCE_UNAVAILABLE";
+    pub const CS_CADENCE_WORKFLOW_FAILED: &str = "CS_CADENCE_WORKFLOW_FAILED";
     pub const CS_CODEQ_NOT_CONNECTED: &str = "CS_CODEQ_NOT_CONNECTED";
     pub const CS_CODEQ_PUBLISH_FAILED: &str = "CS_CODEQ_PUBLISH_FAILED";
     pub const CS_CODEQ_UNAVAILABLE: &str = "CS_CODEQ_UNAVAILABLE";
@@ -275,8 +279,12 @@ pub mod code {
 
     /// Every code above, in order.
     pub const ALL: &[&str] = &[
+        CS_ALREADY_EXISTS,
         CS_CADENCE_CANCELED,
         CS_CADENCE_HEARTBEAT_FAILED,
+        CS_CADENCE_QUERY_FAILED,
+        CS_CADENCE_UNAVAILABLE,
+        CS_CADENCE_WORKFLOW_FAILED,
         CS_CODEQ_NOT_CONNECTED,
         CS_CODEQ_PUBLISH_FAILED,
         CS_CODEQ_UNAVAILABLE,

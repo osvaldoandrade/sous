@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -38,22 +39,29 @@ type runningBinding struct {
 // refreshBindings reconciles the poll loops with the stored bindings: it
 // starts those of the enabled bindings that have none, restarts with their
 // new settings those of the bindings that changed, and stops those of the
-// bindings that are gone or disabled. Activities already accepted are not
-// affected; they answer Cadence on their own.
+// bindings that are gone or disabled. A binding whose tenant does not own its
+// domain is left out like a disabled one: no task of it is taken. Activities
+// already accepted are not affected; they answer Cadence on their own.
 func (p *poller) refreshBindings(ctx context.Context) error {
 	bindings, err := p.store.ListAllWorkerBindings(ctx)
 	if err != nil {
 		return err
 	}
 	desired := make(map[string]domain.WorkerBinding)
+	unowned := make(map[string]domain.WorkerBinding)
 	for _, b := range bindings {
-		if b.Enabled {
+		switch {
+		case !b.Enabled:
+		case !p.domains.Owns(b.Tenant, b.Domain):
+			unowned[bindingKey(b)] = b
+		default:
 			desired[bindingKey(b)] = b
 		}
 	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.leaveOut(ctx, unowned)
 	for key, run := range p.running {
 		binding, ok := desired[key]
 		switch {
@@ -71,6 +79,24 @@ func (p *poller) refreshBindings(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// leaveOut takes note of the enabled bindings that a refresh leaves out
+// because their tenant does not own their domain, and counts them in
+// cs_cadence_bindings_unowned. It logs a binding when it is first left out,
+// not at every refresh: again only for another domain, or after a refresh
+// that did not leave it out. The caller holds mu.
+func (p *poller) leaveOut(ctx context.Context, unowned map[string]domain.WorkerBinding) {
+	noted := make(map[string]string, len(unowned))
+	for key, b := range unowned {
+		if was, seen := p.unowned[key]; !seen || was != b.Domain {
+			p.logger.Warn(ctx, fmt.Sprintf("worker binding %s/%s/%s is not polled: its tenant does not own the Cadence domain %q (cs_cadence_poller.tenant_domains)",
+				b.Tenant, b.Namespace, b.Name, b.Domain))
+		}
+		noted[key] = b.Domain
+	}
+	p.unowned = noted
+	p.metrics.UnownedBindings(len(noted))
 }
 
 // startBinding starts the poll loops of a binding. A binding restarted with

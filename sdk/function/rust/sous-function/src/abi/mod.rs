@@ -106,6 +106,34 @@ mod imports {
         pub(crate) fn cs_fail_last() -> !;
         pub(crate) fn cs_invoke(request: *const u8, request_len: u32, out: *mut CsBuf) -> i32;
         pub(crate) fn cs_cadence_heartbeat(details: *const u8, details_len: u32) -> i32;
+        pub(crate) fn cs_cadence_start_workflow(
+            request: *const u8,
+            request_len: u32,
+            out: *mut CsBuf,
+        ) -> i32;
+        pub(crate) fn cs_cadence_signal_workflow(request: *const u8, request_len: u32) -> i32;
+        pub(crate) fn cs_cadence_signal_with_start_workflow(
+            request: *const u8,
+            request_len: u32,
+            out: *mut CsBuf,
+        ) -> i32;
+        pub(crate) fn cs_cadence_query_workflow(
+            request: *const u8,
+            request_len: u32,
+            out: *mut CsBuf,
+        ) -> i32;
+        pub(crate) fn cs_cadence_cancel_workflow(request: *const u8, request_len: u32) -> i32;
+        pub(crate) fn cs_cadence_terminate_workflow(request: *const u8, request_len: u32) -> i32;
+        pub(crate) fn cs_cadence_describe_workflow(
+            request: *const u8,
+            request_len: u32,
+            out: *mut CsBuf,
+        ) -> i32;
+        pub(crate) fn cs_cadence_workflow_result(
+            request: *const u8,
+            request_len: u32,
+            out: *mut CsBuf,
+        ) -> i32;
     }
 }
 
@@ -114,9 +142,11 @@ use imports::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 use host::{
-    cs_cadence_heartbeat, cs_codeq_publish, cs_env_get, cs_env_list, cs_fail, cs_fail_last,
-    cs_http_fetch2, cs_invoke, cs_kv_del, cs_kv_get2, cs_kv_incr, cs_kv_set, cs_kv_set_if,
-    cs_last_error, cs_log_write,
+    cs_cadence_cancel_workflow, cs_cadence_describe_workflow, cs_cadence_heartbeat,
+    cs_cadence_query_workflow, cs_cadence_signal_with_start_workflow, cs_cadence_signal_workflow,
+    cs_cadence_start_workflow, cs_cadence_terminate_workflow, cs_cadence_workflow_result,
+    cs_codeq_publish, cs_env_get, cs_env_list, cs_fail, cs_fail_last, cs_http_fetch2, cs_invoke,
+    cs_kv_del, cs_kv_get2, cs_kv_incr, cs_kv_set, cs_kv_set_if, cs_last_error, cs_log_write,
 };
 
 /// Room for size bytes, which the host fills: the request of `handle` and
@@ -357,6 +387,37 @@ pub unsafe fn handle(
         crate::private::Outcome::Answer(bytes) => answer(bytes),
         crate::private::Outcome::Fail(error) => crate::private::end(&error),
     }
+}
+
+/// The calls of the workflow API of Cadence that answer bytes, by the name of
+/// their import.
+pub(crate) fn cadence_workflow_answer(
+    import: &str,
+    request: &[u8],
+) -> Result<Option<Vec<u8>>, i32> {
+    let call = match import {
+        "cs_cadence_start_workflow" => cs_cadence_start_workflow,
+        "cs_cadence_signal_with_start_workflow" => cs_cadence_signal_with_start_workflow,
+        "cs_cadence_query_workflow" => cs_cadence_query_workflow,
+        "cs_cadence_describe_workflow" => cs_cadence_describe_workflow,
+        "cs_cadence_workflow_result" => cs_cadence_workflow_result,
+        _ => return Err(CS_ERR_INVALID_ARG),
+    };
+    // SAFETY: request is readable; out is a CsBuf the host may write.
+    answered(|out| unsafe { call(request.as_ptr(), len32(request), out) })
+}
+
+/// The calls of the workflow API of Cadence that answer nothing, by the name
+/// of their import.
+pub(crate) fn cadence_workflow_done(import: &str, request: &[u8]) -> Result<bool, i32> {
+    let call = match import {
+        "cs_cadence_signal_workflow" => cs_cadence_signal_workflow,
+        "cs_cadence_cancel_workflow" => cs_cadence_cancel_workflow,
+        "cs_cadence_terminate_workflow" => cs_cadence_terminate_workflow,
+        _ => return Err(CS_ERR_INVALID_ARG),
+    };
+    // SAFETY: request is readable.
+    done(unsafe { call(request.as_ptr(), len32(request)) })
 }
 
 #[cfg(test)]

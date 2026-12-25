@@ -13,11 +13,52 @@
 //   - sideEffect(fn): fn's value, recorded once in the history;
 //   - waitForSignal(name): a promise of the input of the next signal of that
 //     name;
+//   - setQueryHandler(queryType, fn): answers the queries of that type with
+//     what fn returns;
 //   - fail(reason, details): ends the run as failed.
+//
+// The promises of scheduleActivity and sleep have the method cancel(). A
+// timer or an activity whose start is a decision of the same task is not
+// started; one the history started is canceled (CancelTimer,
+// RequestCancelActivityTask) unless it ended at that point of the replay.
+// The promise rejects at once with an Error of kind "canceled", except that
+// of an activity scheduled with the option waitForCancellation, which
+// settles by how the activity ends.
+//
+// The cancellation of the run, which someone asks of Cadence
+// (WorkflowExecutionCancelRequested), is the workflow's to honor:
+//
+//   - cancelRequested(): a promise that resolves, with { cause, identity },
+//     once the run is asked to cancel;
+//   - isCancelRequested(): whether it was, at this point of the replay;
+//   - canceled(details): ends the run as canceled (CancelWorkflowExecution),
+//     asked or not.
+//
+// The calls that reach other runs:
+//
+//   - executeChild(workflowType, input, options): a promise of the result of
+//     a child workflow, with started (a promise of its { workflowId, runId }),
+//     signal(name, input) and cancel();
+//   - signalExternal(workflowId, runId, signalName, input, options): a promise
+//     that resolves once Cadence delivered the signal to the run;
+//   - cancelExternal(workflowId, runId, options): a promise that resolves once
+//     Cadence recorded the cancel request in the run;
+//   - continueAsNew(input, options): closes the run and starts a new run under
+//     the same workflow ID.
+//
+// Cadence knows no tenants, so a call may name a domain other than its run's
+// only when the Executor allows it (OtherDomain).
 //
 // Workflow code must give the same decisions for the same history; the
 // determinism linter (internal/cadence/determinism) refuses the usual
 // sources of nondeterminism at publish time.
+//
+// Queries are answered once the history is replayed: the query of a query
+// task, and the queries Cadence attached to a decision task. A handler runs
+// at once and may not decide or wait: in a handler, every call of cs.workflow
+// but now, random and setQueryHandler throws. A query without a handler, or
+// whose handler throws, is answered as failed. Every workflow answers
+// __stack_trace with what it waits for.
 package workflow
 
 import (
@@ -41,6 +82,10 @@ type Executor struct {
 	// Timeout bounds the time a run takes, which must stay below the
 	// decision task's timeout. Zero means defaultTimeout.
 	Timeout time.Duration
+	// OtherDomain says whether a workflow may name a domain other than its
+	// run's, where executeChild, signalExternal and cancelExternal take
+	// one. Nil allows none. It must be safe for concurrent use.
+	OtherDomain func(domain string) bool
 }
 
 const (
@@ -51,27 +96,35 @@ const (
 // errTooLong stops a workflow function that ran past the executor's Timeout.
 var errTooLong = errors.New("workflow: the function ran past its time limit")
 
-// Result is what a run of a workflow function decided.
+// Result is what a run of a workflow function decided, and what it answered.
 type Result struct {
 	// Decisions are the decisions to answer the decision task with, in the
 	// order the workflow made them: the closing of the run comes last.
 	Decisions []cadence.Decision
+	// QueryResult is the answer to the query of a query task (task.Query);
+	// the zero value for a decision task.
+	QueryResult cadence.QueryResult
+	// QueryResults are the answers to the queries Cadence attached to a
+	// decision task (task.Queries), by query ID.
+	QueryResults map[string]cadence.QueryResult
 	// Logs are what the function wrote with console.log.
 	Logs []string
 }
 
 // Execute replays the workflow function of functionSrc (the source of its
-// function.js) against the history of task and returns its decisions. An
-// error means the workflow could not decide: its source does not load, the
-// function threw, or the history contradicts what it does. The poller
-// answers such a task with RespondDecisionTaskFailed, and Cadence tries the
-// decision again.
+// function.js) against the history of task and returns its decisions, and the
+// answers to the queries of the task. An error means the workflow could not
+// decide: its source does not load, the function threw, or the history
+// contradicts what it does. The poller answers such a task with
+// RespondDecisionTaskFailed, and Cadence tries the decision again; a query
+// task it answers as failed.
 func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadence.DecisionTask) (Result, error) {
 	if task == nil {
 		return Result{}, errors.New("workflow executor: nil decision task")
 	}
 	rt := goja.New()
-	a := newActivation(rt, newReplayLog(task.History), task.RunID, e.maxSteps())
+	a := newActivation(rt, newReplayLog(task.History), task, e.maxSteps())
+	a.otherDomain = e.OtherDomain
 	stop := time.AfterFunc(e.timeout(ctx), func() { rt.Interrupt(errTooLong) })
 	defer stop.Stop()
 	if err := bindWorkflowAPI(rt, a); err != nil {
@@ -86,7 +139,18 @@ func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadenc
 	if runErr == nil {
 		runErr = a.replay()
 	}
-	return a.finish(val, runErr)
+	res, err := a.finish(val, runErr)
+	if err == nil {
+		a.answerQueries(task, runErr != nil || settled(val), &res)
+	}
+	return res, err
+}
+
+// settled reports whether what the workflow function returned has settled:
+// a value, or a promise that resolved or rejected.
+func settled(val goja.Value) bool {
+	p, ok := val.Export().(*goja.Promise)
+	return !ok || p.State() != goja.PromiseStatePending
 }
 
 func (e *Executor) maxSteps() int {
@@ -132,8 +196,9 @@ func workflowContext(task *cadence.DecisionTask) map[string]any {
 }
 
 // finish turns how the function ended into the result of the task: the
-// closing of the run when it returned or failed the workflow, the decisions
-// alone while it waits, and an error when it threw.
+// closing of the run when it returned, failed or canceled the workflow, or
+// continued it as new, the decisions alone while it waits, and an error when
+// it threw.
 func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
 	if a.fatal != nil {
 		return a.logsOnly(), a.fatal
@@ -156,8 +221,10 @@ func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
 	}
 }
 
-// threw is the result of a function that threw: the failure of the workflow
-// when it threw what cs.workflow.fail throws, an error otherwise.
+// threw is the result of a function that threw: the failure or the
+// cancellation of the workflow when it threw what cs.workflow.fail or
+// cs.workflow.canceled throws, its continuation as new when it threw what
+// cs.workflow.continueAsNew throws, an error otherwise.
 func (a *activation) threw(err error) (Result, error) {
 	var thrown *goja.Exception
 	if errors.As(err, &thrown) {
@@ -168,11 +235,26 @@ func (a *activation) threw(err error) (Result, error) {
 
 // rejected is the result of a function whose promise rejected with reason.
 func (a *activation) rejected(reason goja.Value) (Result, error) {
-	if obj, ok := reason.(*goja.Object); ok && obj.Get(failMarker) != nil && obj.Get(failMarker).ToBoolean() {
+	if obj, ok := marked(reason, failMarker); ok {
 		details, _ := encodeJSON(obj.Get("details"))
 		a.decisions = append(a.decisions, cadence.Decision{
 			Type:                  cadence.DecisionFailWorkflowExecution,
 			FailWorkflowExecution: &cadence.FailWorkflowDecision{Reason: obj.Get("message").String(), Details: details},
+		})
+		return a.result(), nil
+	}
+	if obj, ok := marked(reason, cancelMarker); ok {
+		details, _ := encodeJSON(obj.Get("details"))
+		a.decisions = append(a.decisions, cadence.Decision{
+			Type:                    cadence.DecisionCancelWorkflowExecution,
+			CancelWorkflowExecution: &cadence.CancelWorkflowDecision{Details: details},
+		})
+		return a.result(), nil
+	}
+	if continuation, ok := a.continuationOf(reason); ok {
+		a.decisions = append(a.decisions, cadence.Decision{
+			Type:                           cadence.DecisionContinueAsNewWorkflowExecution,
+			ContinueAsNewWorkflowExecution: &continuation,
 		})
 		return a.result(), nil
 	}
@@ -181,6 +263,16 @@ func (a *activation) rejected(reason goja.Value) (Result, error) {
 		message = reason.String()
 	}
 	return a.logsOnly(), fmt.Errorf("workflow: handler error: %s", message)
+}
+
+// marked is reason as an object when it carries marker, the property of the
+// Errors that cs.workflow.fail and cs.workflow.canceled throw.
+func marked(reason goja.Value, marker string) (*goja.Object, bool) {
+	obj, ok := reason.(*goja.Object)
+	if !ok || obj.Get(marker) == nil || !obj.Get(marker).ToBoolean() {
+		return nil, false
+	}
+	return obj, true
 }
 
 // complete closes the run with the value the function returned, as JSON.

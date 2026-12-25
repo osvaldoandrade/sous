@@ -9,7 +9,7 @@ import (
 // PutWorkerBinding stores a worker binding, whatever is stored under its
 // name.
 func (s *Store) PutWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error {
-	return s.putJSON(ctx, "worker binding", workerBindings.row(rec.Tenant, rec.Namespace, rec.Name), rec, 0)
+	return s.putJSON(ctx, "worker binding", workerBindings.row(rec.Tenant, rec.Namespace, rec.Name), rec)
 }
 
 // CreateWorkerBinding stores a new worker binding. A name that is taken is

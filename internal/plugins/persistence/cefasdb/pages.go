@@ -90,8 +90,9 @@ func (r pageRange) next(sort string) string {
 // records that keep accepts, or all when keep is nil, and the position of
 // the page after it, "" when r has no more rows. It looks at no more than
 // budget rows, or limit+1 when budget is smaller, and stops early with the
-// records it found. A row that cannot be decoded is reported and left out,
-// so that it does not take the others down.
+// records it found. A row only staged is not a record yet, and is left out.
+// A row that cannot be decoded is reported and left out, so that it does not
+// take the others down.
 func scanJSON[T any](ctx context.Context, s *Store, what string, r pageRange, after string, limit, budget int, keep func(T) bool) ([]T, string, error) {
 	from, err := r.start(after)
 	if err != nil || limit <= 0 || from >= r.high {
@@ -109,6 +110,9 @@ func scanJSON[T any](ctx context.Context, s *Store, what string, r pageRange, af
 		for _, row := range rows {
 			seen++
 			lastSeen = row.key.sort
+			if row.staged() {
+				continue
+			}
 			var value T
 			if err := json.Unmarshal(row.doc, &value); err != nil {
 				s.logger.Warn(ctx, fmt.Sprintf("skipped an unreadable record of %s at %s: %v", what, row.key.sort, err))

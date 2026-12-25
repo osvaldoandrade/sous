@@ -83,7 +83,10 @@ func (s *Store) SoftDeleteFunction(ctx context.Context, tenant, namespace, funct
 var purgedRows = []string{aliasRow, versionRow, publicationRow, draftRow}
 
 // PurgeFunction removes a function marked deleted. Its record goes last:
-// while it is there, deleting again finishes an interrupted purge.
+// while it is there, deleting again finishes an interrupted purge. The
+// versions a publish only staged go with the others, before the record, so
+// that a publish that checked the function before its delete finds nothing
+// to confirm (PublishVersion).
 func (s *Store) PurgeFunction(ctx context.Context, tenant, namespace, function string) error {
 	rec, err := s.GetFunction(ctx, tenant, namespace, function)
 	if errors.Is(err, persistence.ErrNotFound) {

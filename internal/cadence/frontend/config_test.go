@@ -1,4 +1,4 @@
-package main
+package frontend
 
 import (
 	"os"
@@ -11,20 +11,24 @@ import (
 
 // The client of the Cadence frontend is built when the configuration names
 // its address, and not otherwise.
-func TestTheCadenceFrontendIsBuiltWhenConfigured(t *testing.T) {
+func TestTheClientIsBuiltWhenTheConfigurationNamesCadence(t *testing.T) {
 	cfg := config.Config{}
-	if client, err := newCadence(cfg); err != nil || client != nil {
+	if client, err := NewFromConfig(cfg); err != nil || client != nil {
 		t.Fatalf("without an address: %v, %v; want no client", client, err)
 	}
+	cfg.CSCadencePoller.Cadence.Addr = " "
+	if client, err := NewFromConfig(cfg); err != nil || client != nil {
+		t.Fatalf("with a blank address: %v, %v; want no client", client, err)
+	}
 	cfg.CSCadencePoller.Cadence.Addr = "cadence"
-	client, err := newCadence(cfg)
+	client, err := NewFromConfig(cfg)
 	if err != nil || client == nil {
 		t.Fatalf("with an address: %v, %v", client, err)
 	}
 	_ = client.Close()
 
 	cfg.CSCadencePoller.Cadence.TLS.Enabled = true
-	client, err = newCadence(cfg)
+	client, err = NewFromConfig(cfg)
 	if err != nil || client == nil {
 		t.Fatalf("with TLS and the system's authorities: %v, %v", client, err)
 	}
@@ -35,7 +39,7 @@ func TestTheCadenceFrontendIsBuiltWhenConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.CSCadencePoller.Cadence.TLS.CAFile = notPEM
-	if _, err := newCadence(cfg); err == nil || !strings.Contains(err.Error(), "cs_cadence_poller.cadence.tls") {
+	if _, err := NewFromConfig(cfg); err == nil || !strings.Contains(err.Error(), "cs_cadence_poller.cadence.tls") {
 		t.Fatalf("with a CA file that holds no certificate: %v", err)
 	}
 }

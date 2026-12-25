@@ -378,7 +378,9 @@ paths:
         subscriptions and its activities in worker bindings are removed; then
         its aliases, versions, drafts and record. Version numbers are never
         reused: a function created again under the name goes on from the last
-        number. A function that does not exist, or whose delete finished, is
+        number, and gets no version, nor an alias moved, of a publish of the
+        deleted function still under way. A function that does not exist, or
+        whose delete finished, is
         404 CS_NOT_FOUND; deleting again finishes a delete that stopped midway.
         The answer is 204 without a body.
       security:
@@ -484,7 +486,10 @@ paths:
       summary: Publish a draft as a new version
       description: >-
         Requires the action cs:function:publish. The function must exist and
-        not be deleted, and the draft must exist (404 CS_NOT_FOUND). The draft's
+        not be deleted, and the draft must exist (404 CS_NOT_FOUND); a delete
+        of the function that comes before the version is stored is 404
+        CS_NOT_FOUND too, and a function created again under the name
+        meanwhile gets neither the version nor the alias moved. The draft's
         manifest.json is validated (400 CS_VALIDATION_MANIFEST_INVALID), and
         must name the runtime of the function, cs-js when it names none (400
         CS_VALIDATION_FAILED for manifest.runtime); a workflow function is
@@ -1330,7 +1335,10 @@ paths:
         409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. Of
         bindings of one name created at once, one is stored. The binding keeps
         its kind (activity, the default, or workflow) and its codecs; a codec
-        the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
+        the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC. The
+        domain is one that the operator gives the tenant in
+        cs_cadence_poller.tenant_domains: another is 403 CS_AUTHZ_DENIED,
+        whether another tenant has it or none does.
       security:
         - bearerAuth: []
       parameters:
@@ -1432,7 +1440,10 @@ paths:
         a binding that exists with those of the body, under the name of the
         path (a name in the body is ignored); enabled false pauses the
         binding. A binding that does not exist is 404 CS_NOT_FOUND, and so is
-        one that is deleted while it is updated: it stays deleted.
+        one that is deleted while it is updated: it stays deleted. A domain the
+        tenant does not own is 403 CS_AUTHZ_DENIED, as for a create, also for
+        a binding stored with it, which is updated to a domain of its tenant
+        or deleted.
       security:
         - bearerAuth: []
       requestBody:
@@ -2742,6 +2753,9 @@ components:
         - CS_CADENCE_RESPOND_FAILED
         - CS_CADENCE_HEARTBEAT_FAILED
         - CS_CADENCE_CANCELED
+        - CS_CADENCE_UNAVAILABLE
+        - CS_CADENCE_QUERY_FAILED
+        - CS_CADENCE_WORKFLOW_FAILED
         - CS_SCHEDULER_STATE_WRITE_FAILED
         - CS_RUNTIME_UNSUPPORTED
         - CS_VALIDATION_UNSUPPORTED_CODEC
@@ -3003,12 +3017,14 @@ components:
           description: >-
             The capabilities of the manifest in the bundle, the ones the
             runtime enforces: kv {"prefixes", "ops"}, codeq
-            {"publish_topics"}, http {"allow_hosts", "timeout_ms"}, and invoke
+            {"publish_topics"}, http {"allow_hosts", "timeout_ms"}, invoke
             {"functions"}, the functions of the tenant the function may call
-            with cs.invoke, only when the manifest lists any. A publish
-            request may leave them out, and the version gets the manifest's;
-            one that names others is 400 CS_VALIDATION_FAILED with a detail
-            for config.capabilities. A version stores and signs the
+            with cs.invoke, only when the manifest lists any, and cadence
+            {"domains"}, the Cadence domains of the tenant whose workflows the
+            function may start and talk to, only when the manifest lists any.
+            A publish request may leave them out, and the version gets the
+            manifest's; one that names others is 400 CS_VALIDATION_FAILED with
+            a detail for config.capabilities. A version stores and signs the
             manifest's.
         authz: {$ref: '#/components/schemas/VersionAuthz'}
         secrets:
@@ -3579,7 +3595,12 @@ components:
             '_' or '-', as a function name; spaces around it are dropped. Any
             other name is 400 CS_VALIDATION_NAME_INVALID.
           pattern: '^[a-z][a-z0-9_-]{2,63}$'
-        domain: {type: string, maxLength: 128}
+        domain:
+          type: string
+          maxLength: 128
+          description: >-
+            A Cadence domain of the tenant: one that the operator gives it in
+            cs_cadence_poller.tenant_domains. Another is 403 CS_AUTHZ_DENIED.
         tasklist: {type: string, maxLength: 128}
         worker_id: {type: string, maxLength: 128}
         activity_map:

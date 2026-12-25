@@ -16,7 +16,9 @@ func hintFor(e *Error) string {
 	case api.CodeAuthnMissingToken, api.CodeAuthnInvalidToken, api.CodeAuthnExpiredToken:
 		return "log in again with cs auth login"
 	case api.CodeAuthzDenied, api.CodeAuthzRoleMissing, api.CodeAuthzResourceMismatch:
-		return "the token does not grant this action; cs auth whoami lists what it grants"
+		// The token may lack the action, or the operator may not give the
+		// tenant what the action names, such as a Cadence domain.
+		return "the token, or what the operator gives the tenant, does not allow this action, as the message says; cs auth whoami lists what the token grants"
 	case api.CodeNotFound:
 		return "check the name and the namespace (--namespace); the list commands show what exists"
 	default:

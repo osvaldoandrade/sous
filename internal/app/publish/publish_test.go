@@ -37,6 +37,11 @@ func TestPublishStoresTheVersionAndConsumesTheDraft(t *testing.T) {
 		p.Version.Version != 7 || p.Version.SHA256 != res.SHA256 || p.Version.Signature != h.sigs.sig || len(p.Bundle) == 0 {
 		t.Fatalf("publication = %+v", p)
 	}
+	// The version is stored for the function the publish was given, and no
+	// other function of its name.
+	if p.Incarnation != (domain.Incarnation{Generation: fn1Generation, CreatedAtMS: fn1Created}) {
+		t.Fatalf("the publication names the function %+v", p.Incarnation)
+	}
 	var sbom map[string]any
 	if err := json.Unmarshal(p.SBOM, &sbom); err != nil || sbom["bomFormat"] != "CycloneDX" {
 		t.Fatalf("SBOM = %s, %v", p.SBOM, err)

@@ -55,7 +55,7 @@ extern "C" {
 
 /* Statuses. */
 #define CS_OK 0                 /* The call succeeded. */
-#define CS_NONE 1               /* It succeeded with nothing to answer: no value, no such secret, a condition that did not hold, no failure yet. */
+#define CS_NONE 1               /* It succeeded with nothing to answer: no value, no such secret, a condition that did not hold, a workflow that answered nothing, no failure yet. */
 #define CS_ERR_INVALID_ARG (-1) /* An argument the host cannot take: bytes beyond the memory, no room for the result, CS_VALIDATION_FAILED. */
 #define CS_ERR_CAP_DENIED (-2)  /* Refused: CS_RUNTIME_CAPABILITY_DENIED or CS_EGRESS_DENIED. */
 #define CS_ERR_HOST_FAILURE (-3) /* Anything else: the storage, codeQ or a request failed. */
@@ -140,6 +140,33 @@ CS_IMPORT(cs_invoke) int32_t cs_invoke(const uint8_t *request, uint32_t request_
  *   CS_ERR_INVALID_ARG   the details are beyond the memory or are not JSON (CS_VALIDATION_FAILED);
  *   CS_ERR_HOST_FAILURE  Cadence could not be told (CS_CADENCE_HEARTBEAT_FAILED); calling again may succeed. */
 CS_IMPORT(cs_cadence_heartbeat) int32_t cs_cadence_heartbeat(const uint8_t *details, uint32_t details_len);
+
+/* Cadence workflows: the workflow API, on a domain of capabilities.cadence.domains that is still the tenant's. Each takes the
+ * request of its call as JSON, the members the host contract gives the call (domain, workflowId, runId, ...), and those
+ * that answer bytes take out. The statuses: CS_OK; CS_ERR_INVALID_ARG for a request beyond the memory, that is not
+ * JSON of the members of the call, or misses one it needs (CS_VALIDATION_FAILED); CS_ERR_CAP_DENIED for a domain the
+ * manifest does not list, or no longer the tenant's (CS_RUNTIME_CAPABILITY_DENIED); CS_ERR_HOST_FAILURE when Cadence
+ * refused or failed the call: CS_ALREADY_EXISTS, CS_NOT_FOUND, CS_CADENCE_QUERY_FAILED, CS_CADENCE_WORKFLOW_FAILED,
+ * CS_RUNTIME_TIMEOUT or CS_CADENCE_UNAVAILABLE, which cs_last_error tells apart. */
+/* Starts a run: {domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}; answers
+ * {workflowId, runId} in out. */
+CS_IMPORT(cs_cadence_start_workflow) int32_t cs_cadence_start_workflow(const uint8_t *request, uint32_t request_len, cs_buf *out);
+/* Sends a signal: {domain, workflowId, runId, signalName, input}. */
+CS_IMPORT(cs_cadence_signal_workflow) int32_t cs_cadence_signal_workflow(const uint8_t *request, uint32_t request_len);
+/* Sends a signal to the open run of workflowId, starting one first when it has none: the members of a start, signalName
+ * and signalInput; answers {workflowId, runId} in out. */
+CS_IMPORT(cs_cadence_signal_with_start_workflow) int32_t cs_cadence_signal_with_start_workflow(const uint8_t *request, uint32_t request_len, cs_buf *out);
+/* Asks a query: {domain, workflowId, runId, queryType, args}; answers what the workflow answered in out, or CS_NONE. */
+CS_IMPORT(cs_cadence_query_workflow) int32_t cs_cadence_query_workflow(const uint8_t *request, uint32_t request_len, cs_buf *out);
+/* Asks a run to cancel itself: {domain, workflowId, runId, cause}; asking twice is no failure. */
+CS_IMPORT(cs_cadence_cancel_workflow) int32_t cs_cadence_cancel_workflow(const uint8_t *request, uint32_t request_len);
+/* Ends a run at once: {domain, workflowId, runId, reason, details}. */
+CS_IMPORT(cs_cadence_terminate_workflow) int32_t cs_cadence_terminate_workflow(const uint8_t *request, uint32_t request_len);
+/* Describes a run: {domain, workflowId, runId}; answers {workflowId, runId, workflowType, taskList, status, closeStatus,
+ * startTimeMs, closeTimeMs, memo} in out. */
+CS_IMPORT(cs_cadence_describe_workflow) int32_t cs_cadence_describe_workflow(const uint8_t *request, uint32_t request_len, cs_buf *out);
+/* Waits until a run closes: {domain, workflowId, runId, timeoutMs}; answers what it completed with in out, or CS_NONE. */
+CS_IMPORT(cs_cadence_workflow_result) int32_t cs_cadence_workflow_result(const uint8_t *request, uint32_t request_len, cs_buf *out);
 
 /* The first ABI, for the modules built against it: the answer packed as (ptr << 32) | len, 0 for nothing or a failure. */
 CS_IMPORT(cs_kv_get) uint64_t cs_kv_get(const uint8_t *key, uint32_t key_len);

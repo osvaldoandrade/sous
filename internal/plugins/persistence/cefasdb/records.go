@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -51,13 +50,13 @@ func writeFailure(what string, err error) error {
 	return failure(cserrors.CSStorageWriteFailed, "failed to write "+what, err)
 }
 
-// putJSON stores a record unconditionally.
-func (s *Store) putJSON(ctx context.Context, what string, key rowKey, value any, ttl time.Duration) error {
+// putJSON stores a record unconditionally, until it is deleted.
+func (s *Store) putJSON(ctx context.Context, what string, key rowKey, value any) error {
 	doc, err := json.Marshal(value)
 	if err != nil {
 		return cserrors.Wrap(cserrors.CSInternal, "failed to encode "+what, err)
 	}
-	_, err = s.db.put(ctx, row{key: key, doc: doc, expires: s.db.expiry(ttl)}, condition{})
+	_, err = s.db.put(ctx, row{key: key, doc: doc}, condition{})
 	return writeFailure(what, err)
 }
 
@@ -83,14 +82,14 @@ func (s *Store) createJSON(ctx context.Context, what string, key rowKey, value a
 	return persistence.Exists(what + " already exists")
 }
 
-// getJSON reads a record into value and returns its row. A missing one is
-// persistence.NotFound(what).
+// getJSON reads a record into value and returns its row. A missing one, or
+// one only staged, is persistence.NotFound(what).
 func (s *Store) getJSON(ctx context.Context, what string, key rowKey, value any) (row, error) {
 	r, found, err := s.db.get(ctx, key)
 	if err != nil {
 		return row{}, readFailure(what, err)
 	}
-	if !found {
+	if !found || r.staged() {
 		return row{}, persistence.NotFound(what)
 	}
 	if err := json.Unmarshal(r.doc, value); err != nil {
@@ -156,21 +155,22 @@ func removeJSON[T any](ctx context.Context, s *Store, what string, key rowKey, r
 }
 
 // removeRecord deletes the record at key and the rows of extra, which belong to
-// it. A record that is not there is persistence.NotFound(what). Two deletes of
-// one record at the same time may both succeed.
+// it. A record that is not there, or only staged, is persistence.NotFound(what).
+// Two deletes of one record at the same time may both succeed.
 func (s *Store) removeRecord(ctx context.Context, what string, key rowKey, extra ...rowKey) error {
-	_, found, err := s.db.get(ctx, key)
+	r, found, err := s.db.get(ctx, key)
 	if err != nil {
 		return readFailure(what, err)
 	}
-	if !found {
+	if !found || r.staged() {
 		return persistence.NotFound(what)
 	}
 	return writeFailure(what, s.db.remove(ctx, append([]rowKey{key}, extra...)...))
 }
 
-// listJSON reads the records whose names start with parts. One that cannot be
-// decoded is reported and left out, so that it does not take the others down.
+// listJSON reads the records whose names start with parts. A row only staged
+// is not a record yet, and is left out. One that cannot be decoded is reported
+// and left out, so that it does not take the others down.
 func listJSON[T any](ctx context.Context, s *Store, what string, p partition, parts ...string) ([]T, error) {
 	low, high := p.under(parts...)
 	rows, err := s.db.list(ctx, p, low, high, 0)
@@ -179,6 +179,9 @@ func listJSON[T any](ctx context.Context, s *Store, what string, p partition, pa
 	}
 	out := make([]T, 0, len(rows))
 	for _, r := range rows {
+		if r.staged() {
+			continue
+		}
 		var value T
 		if err := json.Unmarshal(r.doc, &value); err != nil {
 			s.logger.Warn(ctx, fmt.Sprintf("skipped an unreadable record of %s at %s: %v", what, r.key.sort, err))

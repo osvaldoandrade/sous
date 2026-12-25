@@ -18,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -43,6 +44,9 @@ type server struct {
 	// reading is how the invocations of the control plane read what they
 	// name. Its other reads keep the bounds of the storage.
 	reading invocation.Reading
+	// cadenceDomains are the Cadence domains of each tenant: a worker
+	// binding names only a domain of its tenant.
+	cadenceDomains domain.CadenceDomains
 }
 
 // Run serves the control plane role until ctx ends.
@@ -66,7 +70,7 @@ func Run(ctx context.Context, deps roles.Deps) error {
 		time.Duration(cfg.CSControl.Limits.ActTTLSeconds)*time.Second,
 		cfg.Plugins.Audit.HistoryLimit,
 	)
-	s := &server{cfg: cfg, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, logger: logger, recorder: recorder, metrics: deps.Metrics, tracing: deps.Tracing, runtimes: wiredRuntimes(deps.Runtimes), reading: deps.Reading}
+	s := &server{cfg: cfg, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, logger: logger, recorder: recorder, metrics: deps.Metrics, tracing: deps.Tracing, runtimes: wiredRuntimes(deps.Runtimes), reading: deps.Reading, cadenceDomains: deps.CadenceDomains}
 	go s.reconcileSchedules(ctx, scheduleReconcileInterval)
 	logger.Info(ctx, "cs-control starting on "+cfg.CSControl.HTTP.Addr)
 	timeouts := cfg.ControlTimeouts()

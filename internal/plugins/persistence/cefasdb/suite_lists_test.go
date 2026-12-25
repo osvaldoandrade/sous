@@ -151,13 +151,15 @@ func testListNamespaces(t *testing.T, a, b *Store) {
 }
 
 func testListVersions(t *testing.T, a, b *Store) {
-	ctx, tenant := context.Background(), newTenant()
+	ctx, tenant, stranger := context.Background(), newTenant(), newTenant()
+	check(t, a.CreateFunction(ctx, pay(tenant)))
+	check(t, a.CreateFunction(ctx, pay(stranger)))
 	for i := range 5 {
 		draft := fmt.Sprint("d", i)
 		n := must(a.ReserveVersion(ctx, tenant, "default", "pay", draft))
 		check(t, a.PublishVersion(ctx, publication(tenant, draft, n, []byte(draft), "")))
 	}
-	other := publication(newTenant(), "x", 1, []byte("x"), "")
+	other := publication(stranger, "x", 1, []byte("x"), "")
 	check(t, a.PublishVersion(ctx, other))
 	all, pages := walk(t, 2, func(after string, limit int) ([]domain.Version, string, error) {
 		return b.ListVersions(ctx, tenant, "default", "pay", after, limit)

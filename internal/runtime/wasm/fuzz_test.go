@@ -15,6 +15,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/testutil/cadencefake"
 	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
 )
 
@@ -24,6 +25,8 @@ func fuzzedImports() []string {
 	return []string{
 		exportKVGet2, exportHTTPFetch2, exportEnvGet, exportEnvList, exportLastError,
 		exportKVIncr, exportKVSetIf, exportFail, exportInvoke, exportCadenceHeartbeat,
+		exportStartWorkflow, exportSignalWorkflow, exportSignalWithStartWorkflow, exportQueryWorkflow,
+		exportCancelWorkflow, exportTerminateWorkflow, exportDescribeWorkflow, exportWorkflowResult,
 	}
 }
 
@@ -74,6 +77,12 @@ func FuzzTheImportsTakeWhatAModulePasses(f *testing.F) {
 	f.Add(activityPick+9, []byte(`"fail"`), uint32(0), uint32(6), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
 	f.Add(activityPick+9, []byte(`half way`), uint32(0), uint32(8), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
 	f.Add(activityPick+9, []byte{}, uint32(65534), uint32(5), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	start := []byte(`{"domain":"orders","workflowId":"w","workflowType":"T","taskList":"t","executionStartToCloseTimeoutSeconds":1}`)
+	f.Add(uint8(10), start, uint32(0), uint32(len(start)), uint32(512), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(uint8(11), []byte(`{"domain":"orders","workflowId":"w","signalName":"s"}`), uint32(0), uint32(52), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(uint8(13), []byte(`{"domain":"orders","workflowId":"w","queryType":"q"}`), uint32(0), uint32(51), uint32(512), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(uint8(16), []byte(`{"domain":"billing","workflowId":"w"}`), uint32(0), uint32(37), uint32(512), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
+	f.Add(uint8(17), []byte(`{"domain":"orders","workflowId":"w"}`), uint32(0), uint32(36), uint32(65534), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
 
 	ctx := context.Background()
 	runtime := wazero.NewRuntime(ctx)
@@ -142,8 +151,16 @@ func fuzzBridge(ctx context.Context, asActivity bool) *hostBridge {
 	caps := atomicManifest().Capabilities
 	caps.HTTP.AllowHosts = []string{"example.com"}
 	caps.Invoke = &domain.ManifestInvokeCaps{Functions: []string{"charge"}}
+	caps.Cadence = &domain.ManifestCadenceCaps{Domains: []string{"orders"}}
 	invoker := &callsInvoker{result: domain.InvocationResult{ActivationID: "act-callee", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}}}
-	services := rt.Services{KV: kv, CodeQ: rt.NopCodeQ{}, Cadence: fuzzCadence{}, HTTP: &http.Client{Transport: refusingTransport{}}, Invoker: invoker, MaxLogBytes: rt.DefaultMaxLogBytes}
+	workflows := &cadencefake.Workflows{
+		Run: domain.WorkflowRun{WorkflowID: "w", RunID: "r"}, Answer: []byte(`{"state":1}`),
+		Description: domain.WorkflowDescription{WorkflowID: "w", RunID: "r", Status: domain.WorkflowOpen}, Result: []byte(`"done"`),
+	}
+	services := rt.Services{
+		KV: kv, CodeQ: rt.NopCodeQ{}, Cadence: fuzzCadence{}, Workflows: workflows, HTTP: &http.Client{Transport: refusingTransport{}},
+		Invoker: invoker, MaxLogBytes: rt.DefaultMaxLogBytes,
+	}
 	request := invocation(0)
 	if asActivity {
 		request = activity(0)
@@ -159,6 +176,9 @@ func callImport(ctx context.Context, b *hostBridge, name string, mod api.Module,
 		exportKVGet2: b.kvGet2, exportHTTPFetch2: b.httpFetch2, exportEnvGet: b.envGet, exportEnvList: b.envList,
 		exportLastError: b.lastError, exportKVIncr: b.kvIncr, exportKVSetIf: b.kvSetIf, exportFail: b.fail,
 		exportInvoke: b.invoke, exportCadenceHeartbeat: b.cadenceHeartbeat,
+		exportStartWorkflow: b.startWorkflow, exportSignalWorkflow: b.signalWorkflow, exportSignalWithStartWorkflow: b.signalWithStartWorkflow,
+		exportQueryWorkflow: b.queryWorkflow, exportCancelWorkflow: b.cancelWorkflow, exportTerminateWorkflow: b.terminateWorkflow,
+		exportDescribeWorkflow: b.describeWorkflow, exportWorkflowResult: b.workflowResult,
 	}[name]
 	fn(ctx, mod, stack)
 	return api.DecodeI32(stack[0]), nil
@@ -193,6 +213,8 @@ func checkWrites(t *testing.T, name string, code int32, stack []uint64, before, 
 	out := map[string]uint64{
 		exportKVGet2: stack[2], exportHTTPFetch2: stack[2], exportEnvGet: stack[2], exportEnvList: stack[0], exportLastError: stack[0],
 		exportKVIncr: stack[4], exportInvoke: stack[2],
+		exportStartWorkflow: stack[2], exportSignalWithStartWorkflow: stack[2], exportQueryWorkflow: stack[2],
+		exportDescribeWorkflow: stack[2], exportWorkflowResult: stack[2],
 	}
 	if at, ok := out[name]; ok {
 		allowed = append(allowed, [2]uint64{at, at + bufSize})

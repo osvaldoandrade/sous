@@ -1,7 +1,8 @@
-// Package hostservices serves the calls of functions to cs.kv and cs.codeq
-// from the storage and the queue of the platform: the adapters between its
-// providers and the ports of the runtimes (runtime.KVProvider and
-// runtime.CodeQProvider). It also turns the egress policy a tenant stored
+// Package hostservices serves the calls of functions to cs.kv, cs.codeq and
+// the workflow API of Cadence from the storage, the queue and the Cadence of
+// the platform: the adapters between its providers and the ports of the
+// runtimes (runtime.KVProvider, runtime.CodeQProvider and
+// runtime.CadenceWorkflows). It also turns the egress policy a tenant stored
 // into what the runtimes hold cs.http to.
 //
 // Whoever runs functions against an installation gives its runtimes these:

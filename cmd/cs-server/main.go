@@ -26,6 +26,7 @@ import (
 	"syscall"
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
+	"github.com/osvaldoandrade/sous/internal/cadence/frontend"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -89,7 +90,9 @@ func run(configPath, rolesFlag string) error {
 		stop()
 	}()
 
-	deps := roles.Deps{Config: cfg, Metrics: newMetrics(cfg), Runtimes: newRuntimes}
+	// The worker bindings of a tenant keep to the Cadence domains the
+	// configuration gives it.
+	deps := roles.Deps{Config: cfg, Metrics: newMetrics(cfg), Runtimes: newRuntimes, CadenceDomains: cfg.CSCadencePoller.TenantDomains}
 	tracing, endTracing, err := newTracing(ctx, cfg, wanted)
 	if err != nil {
 		return err
@@ -117,7 +120,7 @@ func run(configPath, rolesFlag string) error {
 	if deps.Installation, err = invoke.NewInstallation(cfg, newAuthN); err != nil {
 		return err
 	}
-	cadenceFrontend, err := newCadence(cfg)
+	cadenceFrontend, err := frontend.NewFromConfig(cfg)
 	if err != nil {
 		return err
 	}
@@ -125,6 +128,7 @@ func run(configPath, rolesFlag string) error {
 		defer closeOnExit("the cadence frontend", cadenceFrontend)
 		deps.Cadence = cadenceFrontend
 		deps.CadenceHeartbeats = cadence.NewHeartbeats(cadenceFrontend, cfg.CSCadencePoller.Heartbeat.MaxPerSecond, nil)
+		deps.CadenceWorkflows = cadenceFrontend
 	}
 
 	// The roles that have a caller waiting run functions on the invoker of

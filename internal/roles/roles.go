@@ -14,6 +14,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -61,6 +62,18 @@ type Deps struct {
 	// cs_cadence_poller.heartbeat.max_per_second allows. Nil when there is
 	// no Cadence: a heartbeat then fails.
 	CadenceHeartbeats runtime.CadenceProvider
+	// CadenceDomains are the Cadence domains of each tenant, which the
+	// composition root takes from cs_cadence_poller.tenant_domains: the
+	// domains its worker bindings may name, its workflows may reach, and
+	// its functions may list in their manifests and call. Nil gives no
+	// tenant a domain.
+	CadenceDomains domain.CadenceDomains
+	// CadenceWorkflows is the workflow API of the Cadence frontend, built
+	// from cs_cadence_poller.cadence, which the invoker role serves the
+	// calls of functions to Cadence from (cs.cadence.startWorkflow and the
+	// calls beside it), on the domains of each tenant. Nil when there is no
+	// Cadence: such a call then fails with CS_CADENCE_UNAVAILABLE.
+	CadenceWorkflows cadence.Workflows
 	// Reading is how the roles read what an invocation names: the caches
 	// that the roles of the process share, and the budget of each read
 	// (server.invocation_reads). A change made through Store makes the

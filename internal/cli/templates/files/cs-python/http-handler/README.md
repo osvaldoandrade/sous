@@ -12,8 +12,9 @@ https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-Python.
 ## Platform
 
 `import cs` gives the function the platform: `cs.log`, `cs.kv`,
-`cs.codeq.publish`, `cs.http.fetch`, `cs.env` and `cs.cadence.heartbeat`,
-within the capabilities of `manifest.json`. What the function prints is a
+`cs.codeq.publish`, `cs.http.fetch`, `cs.env`, `cs.invoke`, and `cs.cadence`
+for a heartbeat and for the calls that start and talk to workflows, within
+the capabilities of `manifest.json`. What the function prints is a
 line of its log. A call that fails raises `cs.HostError`; raise
 `cs.CsError(code, message, retryable=...)` to fail with a code of your own.
 

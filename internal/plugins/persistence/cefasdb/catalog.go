@@ -118,8 +118,9 @@ func (s *Store) ListNamespaces(ctx context.Context, tenant, after string, limit 
 }
 
 // ListVersions reads a page of the versions of a function, in the order of
-// their numbers.
+// their numbers. Versions only staged are left out; they are few, and a
+// page looks at twice its size before it stops short.
 func (s *Store) ListVersions(ctx context.Context, tenant, namespace, function, after string, limit int) ([]domain.Version, string, error) {
 	r := span(functionPartition(tenant, namespace, function), versionRow)
-	return scanJSON[domain.Version](ctx, s, "versions", r, after, limit, 0, nil)
+	return scanJSON[domain.Version](ctx, s, "versions", r, after, limit, 2*limit+1, nil)
 }

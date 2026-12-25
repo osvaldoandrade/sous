@@ -36,9 +36,9 @@ func TestTheWorkflowOfADeletedFunctionDoesNotRun(t *testing.T) {
 		Tenant: "t1", Namespace: "n1", Name: "wf", Kind: domain.CadenceBindingKindWorkflow,
 		ActivityMap: map[string]domain.Ref{"EchoWorkflow": {Function: "echo-wf", Alias: "prod"}},
 	}
-	decisions, err := p.runWorkflowDecision(context.Background(), binding, &workflow.Executor{},
+	res, err := p.runWorkflow(context.Background(), binding, &workflow.Executor{},
 		&cadence.DecisionTask{TaskToken: []byte("t"), WorkflowType: "EchoWorkflow"})
-	if err == nil || len(decisions) != 0 || bundleReads != 0 {
-		t.Fatalf("the workflow of a deleted function made %d decisions and its bundle was read %d times", len(decisions), bundleReads)
+	if err == nil || len(res.Decisions) != 0 || bundleReads != 0 {
+		t.Fatalf("the workflow of a deleted function made %d decisions and its bundle was read %d times", len(res.Decisions), bundleReads)
 	}
 }

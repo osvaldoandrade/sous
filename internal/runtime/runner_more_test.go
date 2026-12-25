@@ -245,6 +245,7 @@ func TestRunnerExecuteKVCodeQHTTPAndCadence(t *testing.T) {
 	host := strings.Split(strings.TrimPrefix(httpSrv.URL, "http://"), ":")[0]
 	manifest := baseManifest()
 	manifest.Capabilities.HTTP.AllowHosts = []string{host}
+	manifest.Capabilities.HTTP.TimeoutMS = 2000
 
 	kv := &recordingKV{data: map[string]string{}}
 	codeq := &recordingCodeQ{}
@@ -259,7 +260,7 @@ export default async function handle(event, ctx) {
   const got = cs.kv.get("ctr:key")
   cs.kv.del("ctr:key")
   cs.codeq.publish("jobs.run", { tenant: "t_abc123", got })
-  const resp = cs.http.fetch(event.url, { method: "POST", body: "x", headers: {"X-Test": "yes"}, timeoutMs: 25 })
+  const resp = cs.http.fetch(event.url, { method: "POST", body: "x", headers: {"X-Test": "yes"}, timeoutMs: 2000 })
   cs.cadence.heartbeat({ step: 1 })
   return {
     statusCode: 201,
@@ -269,11 +270,14 @@ export default async function handle(event, ctx) {
 }
 `
 	b := buildBundle(t, manifest, js)
-	req := invocationReq("cadence", map[string]any{"url": httpSrv.URL}, time.Now().Add(time.Second))
+	// The fetch and the function have time to spare: the test is about what
+	// reaches the services, and a loaded machine answers a local request in
+	// more than the few milliseconds it takes on a quiet one.
+	req := invocationReq("cadence", map[string]any{"url": httpSrv.URL}, time.Now().Add(5*time.Second))
 	req.CadenceTaskToken = []byte("task-1")
 	out := r.Execute(t.Context(), b, req)
 	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != http.StatusCreated {
-		t.Fatalf("unexpected execution output: %+v", out)
+		t.Fatalf("unexpected execution output: %+v, error %+v", out, out.Error)
 	}
 	if got := heartbeats.recorded(); len(got) != 1 || got[0] != `task-1 {"step":1}` {
 		t.Fatalf("cadence got the heartbeats %q, want the one of task-1", got)

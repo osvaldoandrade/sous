@@ -130,6 +130,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y redis-server
           sudo systemctl stop redis-server
+      # The tests run cs-python functions too, whose interpreters run in user
+      # namespaces of their own, as in the stack job.
+      - name: Allow user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Start Cadence
         run: make cadence-up
       - name: Start the stack

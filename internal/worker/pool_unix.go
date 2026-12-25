@@ -91,6 +91,11 @@ type Config struct {
 	// Cadence records the heartbeats of the activities functions run
 	// (cs.cadence.heartbeat). Nil makes a heartbeat fail.
 	Cadence runtime.CadenceProvider
+	// Workflows serves the calls of functions to the workflow API of Cadence
+	// (cs.cadence.startWorkflow and the calls beside it), for the tenant of
+	// the invocation a process runs, on the domains of that tenant alone.
+	// Nil makes such a call fail with CS_CADENCE_UNAVAILABLE.
+	Workflows runtime.CadenceWorkflows
 	// Invoker runs the functions that functions call (cs.invoke), for the
 	// invocation the process runs. Nil makes such a call fail with
 	// CS_INVOKER_UNAVAILABLE.

@@ -1,6 +1,6 @@
 # Event Sources: Cadence Workflows
 
-A Sous workflow is a cs-js function that the Cadence poller runs for the decision tasks of a Cadence task list. On every decision task the poller replays the function against the history of the run and answers Cadence with the decisions the function makes past the end of that history: schedule an activity, start a timer, record a value, complete or fail the run. The activities it schedules are ordinary Sous functions, run by an activity binding (see [Cadence Activities](Event-Sources-Cadence-Activities)), or activities of any other Cadence worker.
+A Sous workflow is a cs-js function that the Cadence poller runs for the decision tasks of a Cadence task list. On every decision task the poller replays the function against the history of the run and answers Cadence with the decisions the function makes past the end of that history: schedule or cancel an activity, start or cancel a timer, record a value, start a child workflow, signal another run or ask Cadence to cancel it, complete, fail or cancel the run, or continue it as new. It also answers the queries of the run. The activities it schedules are ordinary Sous functions, run by an activity binding (see [Cadence Activities](Event-Sources-Cadence-Activities)), or activities of any other Cadence worker.
 
 This page is the operational side: the workflow binding, the decision loop, the decisions, the failure answers and the limits. [Programming Model: Workflows](Programming-Model-Workflows) describes the workflow API, `cs.workflow`, and how to write a workflow.
 
@@ -37,7 +37,7 @@ export default async function order(input, ctx) {
 
 ## The workflow binding
 
-A worker binding with `"kind": "workflow"` makes the poller long-poll the task list for decision tasks instead of activity tasks. Its `activity_map` maps workflow types to workflow functions. Bindings are managed through the [REST API](Developers-REST-API#110-cadence-worker-bindings); the fields are described in [Cadence Activities](Event-Sources-Cadence-Activities#worker-bindings).
+A worker binding with `"kind": "workflow"` makes the poller long-poll the task list for decision tasks instead of activity tasks. Its `activity_map` maps workflow types to workflow functions. Bindings are managed through the [REST API](Developers-REST-API#110-cadence-worker-bindings); the fields are described in [Cadence Activities](Event-Sources-Cadence-Activities#worker-bindings). A workflow binding names a domain of its tenant, as an activity binding does: one of the domains that `cs_cadence_poller.tenant_domains` gives the tenant (see [Domains](Event-Sources-Cadence-Activities#domains)). The control plane refuses another with `403 CS_AUTHZ_DENIED`, and the poller takes no decision task of a stored binding whose tenant does not own its domain.
 
 ```json
 {
@@ -76,7 +76,7 @@ A workflow's activities go to the workflow's own task list unless `scheduleActiv
 Each poll loop of a workflow binding (`pollDecisionLoop` in `internal/roles/poller/decision.go`) does this for every decision task:
 
 1. **Poll.** `PollForDecisionTask` on the binding's domain and task list, named by its `worker_id`. The frontend client reads every page of the run's history, so the task carries the whole history. Sous does not use sticky execution.
-2. **Resolve.** The workflow type is looked up in `activity_map` and resolved as an activity is (see [Cadence Activities](Event-Sources-Cadence-Activities#resolution)), with one more check: the function must not be deleted. The alias is resolved again on every decision task.
+2. **Resolve.** The workflow type is looked up in `activity_map` and resolved as an activity is (see [Cadence Activities](Event-Sources-Cadence-Activities#resolution)), with one more check: the function must not be deleted. A run keeps the version its first decision resolved, which that decision records in a `SousVersion` marker before the decisions of the function (see [Versions of a run](#versions-of-a-run)).
 3. **Read the bundle.** The bundle comes through the same resolver as the invoker's. It is used only when it matches the version's digest and, for a signed version, while its signature verifies. The poller reads its manifest, refuses a function whose `cadence.kind` is not `workflow`, and takes the entry file named by the manifest.
 4. **Replay.** The executor (`internal/cadence/workflow`) runs the function from the start in a fresh JavaScript runtime, with the run's input and context. Then the events of the history reach the function in their order: each event that ends something (an activity, a timer) settles the promise the function awaits for it, and each signal is handed to its wait. Every API call the function makes that the history already has is matched to it; every call the history does not have yet is a new decision.
 5. **Answer.** `RespondDecisionTaskCompleted` with the new decisions, in the order the function made them; the closing of the run comes last. When the run could not decide, `RespondDecisionTaskFailed` (see [Failure answers](#failure-answers)).
@@ -106,14 +106,41 @@ sequenceDiagram
 | The function calls | Decision | What the history then holds |
 |---|---|---|
 | `cs.workflow.scheduleActivity(type, input, options)` | `ScheduleActivityTask`, with the ID `act-0`, `act-1`, ... in the order of the calls | `ActivityTaskScheduled`, then `ActivityTaskCompleted`, `Failed`, `TimedOut` or `Canceled` |
+| `cancel()` of the promise of `scheduleActivity` | `RequestCancelActivityTask`; none when the activity ended, or when its `ScheduleActivityTask` is a decision of the same task, which is dropped instead | `ActivityTaskCancelRequested`, then `ActivityTaskCanceled` at once when no worker started the activity; also `RequestCancelActivityTaskFailed` when the activity ended before the decision task started |
 | `cs.workflow.sleep(ms)` | `StartTimer`, with the ID `timer-0`, `timer-1`, ..., for `ms` rounded up to whole seconds, at least one | `TimerStarted`, then `TimerFired` |
+| `cancel()` of the promise of `sleep` | `CancelTimer`; none when the timer fired, or when its `StartTimer` is a decision of the same task, which is dropped instead | `TimerCanceled`, or `CancelTimerFailed` when the timer fired before the decision task started |
 | `cs.workflow.sideEffect(fn)` | `RecordMarker` named `SideEffect`, whose details hold the value `fn` returned | `MarkerRecorded` |
 | `cs.workflow.waitForSignal(name)` | none | `WorkflowExecutionSignaled`, when someone signals the run |
 | `cs.workflow.now()`, `cs.workflow.random()` | none | nothing |
+| `cs.workflow.setQueryHandler(type, fn)` | none | nothing; the run answers the queries of that type (see [Queries](#queries)) |
 | returns a value, or a promise that resolves | `CompleteWorkflowExecution`, with the value as JSON | `WorkflowExecutionCompleted` |
 | `cs.workflow.fail(reason, details)`, uncaught | `FailWorkflowExecution`, with the reason and the details as JSON | `WorkflowExecutionFailed` |
+| `cs.workflow.cancelRequested()`, `cs.workflow.isCancelRequested()` | none | `WorkflowExecutionCancelRequested`, when someone asks to cancel the run |
+| `cs.workflow.canceled(details)`, uncaught | `CancelWorkflowExecution`, with the details as JSON | `WorkflowExecutionCanceled` |
+| `cs.workflow.executeChild(type, input, options)` | `StartChildWorkflowExecution`, with the control `child-0`, `child-1`, ... in the order of the calls | `StartChildWorkflowExecutionInitiated`, then `ChildWorkflowExecutionStarted` or `StartChildWorkflowExecutionFailed`, then `ChildWorkflowExecutionCompleted`, `Failed`, `Canceled`, `TimedOut` or `Terminated` |
+| `cs.workflow.signalExternal(...)`, or `signal(name, input)` of a child | `SignalExternalWorkflowExecution`, with the control `signal-0`, `signal-1`, ...; a child's with `childWorkflowOnly` | `SignalExternalWorkflowExecutionInitiated`, then `ExternalWorkflowExecutionSignaled` or `SignalExternalWorkflowExecutionFailed` |
+| `cs.workflow.cancelExternal(...)`, or `cancel()` of a child | `RequestCancelExternalWorkflowExecution`, with the control `cancel-0`, `cancel-1`, ...; a child's with `childWorkflowOnly` | `RequestCancelExternalWorkflowExecutionInitiated`, then `ExternalWorkflowExecutionCancelRequested` or `RequestCancelExternalWorkflowExecutionFailed` |
+| `cs.workflow.continueAsNew(input, options)`, uncaught | `ContinueAsNewWorkflowExecution`, with the input as JSON | `WorkflowExecutionContinuedAsNew`, and a new run |
 
 An activity scheduled with no timeout gets five minutes to start and five to run (schedule-to-start and start-to-close). The options of `scheduleActivity`, including the retry policy, are listed in [Programming Model: Workflows](Programming-Model-Workflows#the-workflow-api).
+
+## Calls to other runs
+
+A workflow reaches other runs with three decisions: it starts a child (`StartChildWorkflowExecution`), signals a run (`SignalExternalWorkflowExecution`) and asks Cadence to cancel one (`RequestCancelExternalWorkflowExecution`). Each call has a name in the run, `child-<n>`, `signal-<n>` or `cancel-<n>`, numbered in the order the function makes the calls of its kind, and its decision carries the name in its `control` field. Cadence copies the control into the `...Initiated` event it records for the decision, and links the events that follow to that event by its ID. So a replay finds each call in the history by its name: it does not decide the call again, and settles its promise by the events that follow. A history that has another workflow type under the name of a child, another signal name under the name of a signal, or another workflow ID under the name of a cancel request contradicts the code, and fails the decision task (`workflow: nondeterministic child workflow at child-<n>: ...`, `nondeterministic signal at signal-<n>: ...`, `nondeterministic cancel request at cancel-<n>: ...`).
+
+- **A child** starts in the run's domain, on the run's task list and with the run's execution and decision task timeouts, as the run's `WorkflowExecutionStarted` event has them, unless the options of `executeChild` name others. Its workflow ID is `<runId>-child-<n>` unless the options name one, and its parent close policy is `TERMINATE`, as the Go client starts children, unless the options say `abandon` or `requestCancel`. A Sous child is run by the workflow binding of its task list, like any workflow.
+- **The signal and the cancel request of a child** go once the child started (`ChildWorkflowExecutionStarted`), with `childWorkflowOnly`, which makes Cadence refuse them unless the run they reach is a child of the workflow. They name no run ID, so they reach the current run of the child's workflow ID.
+- **`signalExternal` and `cancelExternal`** go at once, to the run they name, or to the current run of the workflow ID when the run ID is empty.
+
+A cancel request only asks: the run that gets it has a `WorkflowExecutionCancelRequested` event, and decides how it ends.
+
+### Domains
+
+Cadence knows no tenants. A workflow may name a domain other than its run's, in `executeChild`, `signalExternal` and `cancelExternal`, only when the tenant of its binding owns that domain, by `cs_cadence_poller.tenant_domains` (see the [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). A call that names another domain throws a `TypeError`: `executeChild: the domain "<domain>" is not one this workflow may use`, which fails the decision task unless the function catches it. A tenant that the configuration leaves out reaches the domain of its runs alone.
+
+## Continue as new
+
+`cs.workflow.continueAsNew(input, options)` throws an error; when the function ends with it, the poller answers with a `ContinueAsNewWorkflowExecution` decision, after the decisions the function made before. Cadence closes the run with `WorkflowExecutionContinuedAsNew` and starts a new run under the same workflow ID, whose `WorkflowExecutionStarted` event names the run it continues (`continued_execution_run_id`). The decision names the run's workflow type, and its task list and timeouts as its `WorkflowExecutionStarted` event has them, unless the options name others. The new run starts with a history of its own: a workflow that runs for ever continues as new now and then, so that the cost of its decision tasks stays bounded.
 
 ## Payloads
 
@@ -123,20 +150,50 @@ An activity scheduled with no timeout gets five minutes to start and five to run
 - **Activity result.** The result payload is decoded from JSON. A payload that is not JSON is passed as a string, and an empty one as `undefined`. The result of a Sous activity is the function's response, `{ statusCode, headers, body }`, so the data is in `body`. The workflow gets that object only when the activity's binding keeps the `json` output codec.
 - **Signal input.** Decoded like an activity result.
 - **Result.** The value the function returns is encoded as JSON.
+- **Child input and result.** The input given to `executeChild` is sent as JSON, and the result of the child is decoded like an activity result. A Sous child gets the input as its own `input`, and its result is the value it returned.
+- **Signals sent.** The input given to `signalExternal`, or to `signal` of a child, is sent as JSON.
+- **Continuation input.** The input given to `continueAsNew` is the input of the new run, as JSON.
+
+## Queries
+
+A client asks a run a query with `QueryWorkflow` of the Cadence API, or with `cadence workflow query` and `cadence workflow stack` of the Cadence CLI. The workflow answers with the handlers it set with `cs.workflow.setQueryHandler` (see [Programming Model: Workflows](Programming-Model-Workflows#setqueryhandlerquerytype-fn)). A query reaches the poller in one of two ways, both through the long polls of the workflow binding:
+
+- **A query task.** Cadence hands a query to a worker at once when the run is closed, when no decision task of the run is pending or running, or when the client asked for eventual consistency, the default. The long poll returns a task that carries the query. The poller resolves the workflow as for a decision task, replays the whole history, runs the handler and answers `RespondQueryTaskCompleted`. The decisions of the replay are dropped.
+- **Queries on a decision task.** A query with strong consistency (`QUERY_CONSISTENCY_LEVEL_STRONG`) waits while a decision task of the run is pending or running, so that it sees every event before it, and Cadence hands it with the next decision task. The poller answers it in `RespondDecisionTaskCompleted`, along with the decisions. Cadence does this when the domain allows consistent queries (the dynamic setting `history.EnableConsistentQueryByDomain`, which the Cadence of `make cadence-up` turns on); otherwise it refuses a strong query.
+
+The answer is the JSON of what the handler returned. A query fails, and the client gets the message as the error of its query, when:
+
+- the run has no handler for its type: `unknown query type "<type>"; the workflow answers <types>`;
+- the handler throws, calls a function of `cs.workflow` that decides or waits, returns a promise that rejects or has not settled, or returns what cannot be encoded as JSON: `query "<type>" failed: ...`;
+- the workflow cannot be resolved or replayed, for any of the reasons that fail a decision task (see [Failure answers](#failure-answers)). The poller logs these.
+
+A query never fails a decision task, and never adds a decision. Every workflow answers `__stack_trace`, the query of `cadence workflow stack`, with what the run waits for, one line each, such as `activity act-1 (Charge)`, `timer timer-0` and `signal approve`; with nothing once its function has returned.
 
 ## Failure answers
 
 A run that cannot decide fails its decision task: the poller answers `RespondDecisionTaskFailed` with the cause `WORKFLOW_WORKER_UNHANDLED_FAILURE` and the error as details, and logs `workflow <type> of run <id> could not decide: ...`. Cadence records `DecisionTaskFailed` and schedules the decision task again. The run stays open until a decision succeeds, someone terminates it, or its execution timeout ends it. This happens when:
 
-- the function throws, or its promise rejects, with anything other than what `cs.workflow.fail` throws; an activity failure that the function does not catch is such a rejection;
+- the function throws, or its promise rejects, with anything other than what `cs.workflow.fail`, `cs.workflow.canceled` or `cs.workflow.continueAsNew` throws; an activity failure that the function does not catch is such a rejection;
 - the history contradicts the code: at an activity ID, the history has another activity type than the one the function schedules there;
+- the history contradicts the code at a child workflow, a signal or a cancel request (see [Calls to other runs](#calls-to-other-runs)), or the function names a domain its tenant does not own (see [Domains](#domains)) and does not catch the `TypeError`;
 - the function makes more than 10,000 calls of the workflow API in one run, or runs for more than 5 seconds;
 - the source does not load, has no default export, or returns a value that cannot be encoded as JSON;
 - the workflow type is not in `activity_map`, the function is deleted, the version does not resolve or does not allow the poller (`role_missing`), the bundle does not verify, or its manifest does not say it is a workflow.
 
-A fix to the function's code, or to its binding, lets the next attempt of the decision task succeed.
+The next attempt of the decision task succeeds once the cause is gone: the binding maps the workflow type again, or, while the run has not completed its first decision, a new version fixes the code. A run that completed its first decision keeps its version (see [Versions of a run](#versions-of-a-run)): a fix of the code reaches the runs that start after it, and a run that keeps failing once it is reset to its first decision.
 
 A run that ends by design calls `cs.workflow.fail(reason, details)`: the poller answers with a `FailWorkflowExecution` decision and the run closes as failed. Whether Cadence starts the workflow again is up to the retry policy the run was started with.
+
+## Cancellation
+
+A workflow cancels the timers and the activities it started, and honors a request to cancel its run; [Programming Model: Workflows](Programming-Model-Workflows#cancellation) describes the API. What reaches Cadence:
+
+- A timer or an activity canceled in the decision task that starts it never does: the executor drops its decision.
+- `CancelTimer` cancels a timer that runs (`TimerCanceled`). For a timer that fired before the decision task started, Cadence records `CancelTimerFailed`.
+- `RequestCancelActivityTask` records `ActivityTaskCancelRequested`. Cadence cancels at once an activity that no worker started (`ActivityTaskCanceled`, with the details `ACTIVITY_ID_NOT_STARTED`) and sends a decision task; an activity that runs learns of the request from its next heartbeat (see [Cadence Activities](Event-Sources-Cadence-Activities#cancellation)). For an activity that ended before the decision task started, Cadence records `RequestCancelActivityTaskFailed` too.
+- `RequestCancelWorkflowExecution`, which any Cadence client sends, records `WorkflowExecutionCancelRequested`, with its cause and the identity of the client, and sends a decision task, whose replay resolves `cancelRequested`. The run stays open until the workflow ends it. `CancelWorkflowExecution` closes it as canceled (`WorkflowExecutionCanceled`), whether or not someone asked.
+
+A cancel is decided at the point of the replay where the function calls it, from what the history holds up to there, so every replay of the run makes the same cancel decisions, and none twice: the events Cadence recorded for a cancel decision tell the replays that it was made.
 
 ## Determinism requirements
 
@@ -144,8 +201,15 @@ Every replay of a run must make the same calls of the workflow API, in the same 
 
 - **At publish**, the [Determinism Linter](Development-Tools-Determinism-Linter) refuses a workflow that calls `Date.now`, `new Date()`, `performance.now`, `Math.random`, `crypto.getRandomValues`, `setTimeout`, `setInterval`, `setImmediate` or a bare `fetch(`, with `422 CS_WORKFLOW_NON_DETERMINISTIC`. The workflow API has the deterministic replacements: `cs.workflow.now()`, `cs.workflow.random()`, `cs.workflow.sideEffect(fn)` and `cs.workflow.sleep(ms)`.
 - **At replay**, the executor checks each activity against the history. An activity whose type differs from the one the history has at its ID fails the decision task with `workflow: nondeterministic activity at act-<n>: history had "<type>", code requested "<type>"`.
+- **At replay** too, it checks each child workflow, signal and cancel request against the history, by its name in the run (see [Calls to other runs](#calls-to-other-runs)).
 
-The replay check sees only activity types. A change that keeps the types but changes their order, or the timers, or the branches taken, replays without an error and may misbehave. A workflow binding that names an alias moves running runs to the new version at their next decision task; pin a version, or publish the change under a new workflow type, when a new version would decide differently.
+The replay checks see only the activity types, and the workflow types, signal names and workflow IDs of the calls to other runs. A change that keeps the types but changes their order, or the timers, or the branches taken, replays without an error and may misbehave. A run keeps the version it started with, so a new version under the alias of a binding reaches only the runs that start after it, never a run whose history it would replay differently (see [Versions of a run](#versions-of-a-run)).
+
+## Versions of a run
+
+A run keeps the version of the workflow function it started with. The poller answers the first decision task it completes for a run with one more decision, before those of the function: a `RecordMarker` named `SousVersion`, whose details name the function and the version that ran, such as `{"function":"order-workflow","version":3}`. From then on every decision task and query task of the run runs that version, whatever the binding names, by its alias or its number. The poller checks it as it checks the version a binding names: the binding must still map the workflow type, the function must not be deleted, the version must allow the poller, and its bundle must match its digest and, for a signed version, its signature. A run whose version fails a check fails its decision tasks, and its queries, until the cause is gone or someone terminates it.
+
+The replay of the workflow ignores the marker. A decision task that fails records nothing, so the next attempt of the first decision of a run resolves the binding again. A run that started before Sous recorded the marker has none, and runs the version the binding names at each decision task. A new run takes the version the binding names when its first decision runs: a new start, or a run that continues as new, whose history starts empty, or the run that Cadence's reset to the first decision completed starts (`--reset_type FirstDecisionCompleted`), whose history stops before the marker. Its activities run again, since its history has none of their ends.
 
 ## Limits
 
@@ -154,15 +218,18 @@ The replay check sees only activity types. A change that keeps the types but cha
 - Every decision task replays the whole history, so the cost of a decision grows with the history of the run.
 - Workflows run in cs-js only.
 - `console.log` and `console.error` work; the executor keeps their lines for the run, and they are not shipped anywhere.
-- Not supported: child workflows, ContinueAsNew, queries, cancelling a timer or an activity from the workflow, search attributes, sticky execution, local activities.
+- Not supported: search attributes, sticky execution, local activities.
 
 ## Observability
 
 A decision task is not an activation: it leaves no activation record and no invocation metric. The history of the run in Cadence is the record; a `DecisionTaskFailed` event carries the error. The poller's warnings:
 
 - `cadence decision poll failed: ...`: a long poll failed; it is repeated after 200 ms.
+- `worker binding <tenant>/<namespace>/<name> is not polled: ...`: the binding names a domain its tenant does not own, and the poller leaves it out; `cs_cadence_bindings_unowned` counts it (see [Cadence Activities](Event-Sources-Cadence-Activities#observability)).
 - `workflow <type> of run <id> could not decide: ...`: the decision task was failed, with the reason.
 - `respond decision completed failed: ...` and `respond decision failed failed: ...`: the answer to Cadence failed.
+- `query <query type> of workflow <type> of run <id> could not be answered: ...`: the workflow of a query task could not be resolved or replayed; the query was answered as failed, with the reason.
+- `respond query task completed failed: ...`: the answer to a query task failed.
 
 The activities of a workflow are activations, with `trigger.type` `cadence` and the run's IDs in `trigger.source`.
 
@@ -170,5 +237,6 @@ The activities of a workflow are activations, with `trigger.type` `cadence` and 
 
 - [Programming Model: Workflows](Programming-Model-Workflows): the workflow API, replay and failure handling.
 - [Cadence Activities](Event-Sources-Cadence-Activities): activity bindings, heartbeats and cancellation.
+- [Workflow Clients](Programming-Model-Workflow-Clients): starting a workflow from a function, and signaling, querying, cancelling and terminating its runs.
 - [Sample App: Cadence Workflow](Sample-Apps-Cadence-Workflow) and [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow): workflows end to end.
 - [Determinism Linter](Development-Tools-Determinism-Linter): the publish-time check.
