@@ -156,20 +156,68 @@ struct State {
 
 struct Cached {
     value: String,
-    refresh_at: Instant,
-    expires_at: Instant,
-    /// `expires_at` on the clock of the system, as an [`AccessToken`] gives
-    /// it.
-    system_expires_at: SystemTime,
+    /// When the token is renewed, and when it expires, by [`Clock::now`].
+    refresh_at: SystemTime,
+    expires_at: SystemTime,
+    /// When it expires as an [`AccessToken`] gives it: on the clock given,
+    /// or else on the wall clock of the system.
+    reported_expires_at: SystemTime,
 }
 
 impl Cached {
     fn access_token(&self) -> AccessToken {
         AccessToken {
             token: self.value.clone(),
-            expires_at: self.system_expires_at,
+            expires_at: self.reported_expires_at,
         }
     }
+}
+
+/// The clock of an [`ApiKey`].
+struct Clock {
+    /// The clock of the caller's, when it gave one.
+    given: Option<Box<dyn Fn() -> SystemTime + Send + Sync>>,
+    /// When the source was made, on the monotonic clock of the system and on
+    /// its wall clock: without a clock given, the source reads the monotonic
+    /// clock as a time from there, which no change of the wall clock moves.
+    origin: (Instant, SystemTime),
+}
+
+impl Clock {
+    fn system() -> Clock {
+        Clock {
+            given: None,
+            origin: (Instant::now(), SystemTime::now()),
+        }
+    }
+
+    /// The time the source decides by when a token is renewed and whether
+    /// one it keeps is still valid.
+    fn now(&self) -> SystemTime {
+        match &self.given {
+            Some(now) => now(),
+            None => self.origin.1 + self.origin.0.elapsed(),
+        }
+    }
+
+    /// The start of an exchange, which the lifetime of its token counts
+    /// from: by [`now`](Clock::now), and on the clock its expiry is reported
+    /// on, the wall clock of the system when none was given.
+    fn start(&self) -> (SystemTime, SystemTime) {
+        match &self.given {
+            Some(now) => {
+                let at = now();
+                (at, at)
+            }
+            None => (self.now(), SystemTime::now()),
+        }
+    }
+}
+
+/// `at` and `then` after it. A clock of the caller's may read a time that a
+/// lifetime later cannot be held: that time is then `at` itself.
+fn later(at: SystemTime, then: Duration) -> SystemTime {
+    at.checked_add(then).unwrap_or(at)
 }
 
 /// The longest lifetime of a token, as in the Go SDK. With it, the times a
@@ -261,9 +309,7 @@ pub struct ApiKey {
     /// How long before its expiry a token is renewed, when the caller said;
     /// a fifth of its lifetime, a minute at most, when `None`.
     renew_before: Option<Duration>,
-    /// The clock that the expiry an [`AccessToken`] gives is on; the
-    /// system's when `None`.
-    clock: Option<Box<dyn Fn() -> SystemTime + Send + Sync>>,
+    clock: Clock,
     /// [`EXCHANGE_TIMEOUT`], which tests shorten.
     exchange_timeout: Duration,
     state: Mutex<State>,
@@ -312,7 +358,7 @@ impl ApiKey {
             http: None,
             user_agent: HeaderValue::from_static(SDK_USER_AGENT),
             renew_before: None,
-            clock: None,
+            clock: Clock::system(),
             exchange_timeout: EXCHANGE_TIMEOUT,
             state: Mutex::new(State::default()),
         })
@@ -377,15 +423,17 @@ impl ApiKey {
         self
     }
 
-    /// Puts the expiry that [`access_token`](ApiKey::access_token) gives on
-    /// the clock `now` instead of the system's: the time `now` reads at the
-    /// start of an exchange, plus the lifetime of its token. A caller that
-    /// compares the expiry with a clock of its own, or a test, gives that
-    /// clock here, as the Go and TypeScript sources take one.
+    /// Puts the source on the clock `now` instead of the system's, as the Go
+    /// and TypeScript sources take one. The source decides by it when a
+    /// token is renewed and whether a token it keeps is still valid, and the
+    /// expiry that [`access_token`](ApiKey::access_token) gives is the time
+    /// `now` reads at the start of an exchange, plus the lifetime of its
+    /// token. A caller that compares the expiry with a clock of its own, or a
+    /// test, gives that clock here.
     ///
-    /// The source still renews its tokens on the monotonic clock of the
-    /// system, which no clock given here moves: `now` changes the expiry the
-    /// source reports, not when it renews.
+    /// Without a clock given, the source decides on the monotonic clock of
+    /// the system, which no change of the wall clock moves, and reports the
+    /// expiry on the wall clock.
     ///
     /// ```
     /// use std::time::{Duration, SystemTime};
@@ -398,7 +446,7 @@ impl ApiKey {
     /// # Ok::<(), sous_client::Error>(())
     /// ```
     pub fn with_clock(mut self, now: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
-        self.clock = Some(Box::new(now));
+        self.clock.given = Some(Box::new(now));
         self
     }
 
@@ -428,7 +476,7 @@ impl ApiKey {
     /// ```
     pub async fn access_token(&self) -> Result<AccessToken> {
         let mut state = self.state.lock().await;
-        let now = Instant::now();
+        let now = self.clock.now();
         if let Some(cached) = &state.token {
             if now < cached.refresh_at {
                 return Ok(cached.access_token());
@@ -441,7 +489,8 @@ impl ApiKey {
             // following each call.
             Err(err) => match &mut state.token {
                 Some(cached) if now < cached.expires_at => {
-                    cached.refresh_at = now + RENEWAL_PAUSE.min((cached.expires_at - now) / 2);
+                    let left = cached.expires_at.duration_since(now).unwrap_or_default();
+                    cached.refresh_at = later(now, RENEWAL_PAUSE.min(left / 2));
                     Ok(cached.access_token())
                 }
                 _ => Err(err),
@@ -507,11 +556,7 @@ impl ApiKey {
         // The lifetime of the token counts from here, as in the TypeScript
         // SDK: slow answers, of the token URL or of the control plane that
         // names it, must not stretch the token past the time Tikti gave it.
-        let started = Instant::now();
-        let started_on_the_clock = self
-            .clock
-            .as_ref()
-            .map_or_else(SystemTime::now, |now| now());
+        let (started, started_as_reported) = self.clock.start();
         let http = self.http()?;
         let token_url = self.token_url(state, &http).await?;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -569,13 +614,9 @@ impl ApiKey {
         };
         let cached = Cached {
             value: body.access_token,
-            refresh_at: started + (lifetime - margin),
-            expires_at: started + lifetime,
-            // A clock of the caller's may read a time that a year after
-            // cannot be held: the token is then said to expire at once.
-            system_expires_at: started_on_the_clock
-                .checked_add(lifetime)
-                .unwrap_or(started_on_the_clock),
+            refresh_at: later(started, lifetime - margin),
+            expires_at: later(started, lifetime),
+            reported_expires_at: later(started_as_reported, lifetime),
         };
         let token = cached.access_token();
         state.token = Some(cached);
@@ -593,7 +634,7 @@ impl TokenSource for ApiKey {
             let mut state = self.state.lock().await;
             if let Some(cached) = &state.token {
                 // Another call renewed it already.
-                if cached.value != rejected && Instant::now() < cached.expires_at {
+                if cached.value != rejected && self.clock.now() < cached.expires_at {
                     return Ok(Some(cached.value.clone()));
                 }
             }
@@ -654,8 +695,9 @@ mod tests {
     async fn due_for_renewal(source: &ApiKey, left: Duration) {
         let mut state = source.state.lock().await;
         let cached = state.token.as_mut().expect("a token");
-        cached.refresh_at = Instant::now();
-        cached.expires_at = Instant::now() + left;
+        let now = source.clock.now();
+        cached.refresh_at = now;
+        cached.expires_at = now + left;
     }
 
     async fn exchanges(server: &MockServer) -> usize {
@@ -753,7 +795,10 @@ mod tests {
             source.access_token().await.expect("a token");
             let state = source.state.try_lock().expect("no call under way");
             let cached = state.token.as_ref().expect("a token");
-            let ahead = cached.expires_at - cached.refresh_at;
+            let ahead = cached
+                .expires_at
+                .duration_since(cached.refresh_at)
+                .expect("a renewal before the expiry");
             got.push((lifetime, renew_before, ahead.as_secs()));
         }
         assert_eq!(got, want);
@@ -768,22 +813,17 @@ mod tests {
         let lifetime = Duration::from_secs(100);
         let server = token_url(lifetime.as_secs(), delay).await;
         let source = ApiKey::new(&format!("{}/token", server.uri()), "sk").expect("source");
-        let (before, before_on_the_clock) = (Instant::now(), SystemTime::now());
+        let (before, before_on_the_clock) = (source.clock.now(), SystemTime::now());
         let token = source.access_token().await.expect("a token");
 
         let state = source.state.try_lock().expect("no call under way");
         let cached = state.token.as_ref().expect("a token");
         // How long after the call began each time is, past where it would be
         // if the exchange took no time. The answer came `delay` after it.
+        let after_the_start = |at: SystemTime| at.duration_since(before).expect("after the start");
         let late = [
-            cached
-                .expires_at
-                .duration_since(before)
-                .saturating_sub(lifetime),
-            cached
-                .refresh_at
-                .duration_since(before)
-                .saturating_sub(lifetime - lifetime / 5),
+            after_the_start(cached.expires_at).saturating_sub(lifetime),
+            after_the_start(cached.refresh_at).saturating_sub(lifetime - lifetime / 5),
             token
                 .expires_at
                 .duration_since(before_on_the_clock)
@@ -816,7 +856,8 @@ mod tests {
         let pause = |source: &ApiKey| {
             let state = source.state.try_lock().expect("no call under way");
             let cached = state.token.as_ref().expect("a token");
-            cached.refresh_at.saturating_duration_since(Instant::now())
+            let now = source.clock.now();
+            cached.refresh_at.duration_since(now).unwrap_or_default()
         };
         let long = pause(&source);
         assert!(

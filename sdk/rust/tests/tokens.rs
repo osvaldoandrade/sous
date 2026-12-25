@@ -4,6 +4,7 @@
 mod common;
 
 use std::error::Error as _;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use common::*;
@@ -295,8 +296,8 @@ async fn the_expiry_counts_from_the_start_of_the_exchange() {
 }
 
 /// The expiry a source reports is on the clock it was given, as the Go and
-/// TypeScript sources take one. When it renews a token stays on the
-/// monotonic clock of the system, which no clock given moves.
+/// TypeScript sources take one, far from the system's or not. A clock that
+/// stands still keeps the token, which it never sees expire.
 #[tokio::test]
 async fn the_expiry_is_on_the_clock_of_the_source() {
     let hour = Duration::from_secs(3600);
@@ -317,6 +318,73 @@ async fn the_expiry_is_on_the_clock_of_the_source() {
         let requests = server.received_requests().await.unwrap_or_default();
         assert_eq!(exchanges(&requests), 1, "a clock at {at:?}");
     }
+}
+
+/// A clock of the caller's, which the test moves.
+fn moved_clock(start: SystemTime) -> (Arc<Mutex<SystemTime>>, impl Fn() -> SystemTime) {
+    let now = Arc::new(Mutex::new(start));
+    let clock = now.clone();
+    (now, move || *clock.lock().expect("the clock"))
+}
+
+/// A clock given also decides when the source renews its token, as in the
+/// Go and TypeScript SDKs: moved past the renewal time, it makes the next
+/// call exchange the key again.
+#[tokio::test]
+async fn a_clock_given_decides_when_a_token_is_renewed() {
+    let server = MockServer::start().await;
+    two_tokens(&server, 100).await;
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let (now, clock) = moved_clock(start);
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+        .expect("source")
+        .with_clock(clock);
+    let at = |seconds| start + Duration::from_secs(seconds);
+
+    let first = source.access_token().await.expect("first");
+    assert_eq!((first.token.as_str(), first.expires_at), ("tok-1", at(100)));
+    // A token of 100 s is renewed 20 s before it expires.
+    *now.lock().expect("the clock") = at(79);
+    assert_eq!(source.access_token().await.expect("kept"), first);
+    *now.lock().expect("the clock") = at(81);
+    let renewed = source.access_token().await.expect("renewed");
+    assert_eq!(
+        (renewed.token.as_str(), renewed.expires_at),
+        ("tok-2", at(181))
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(exchanges(&requests), 2);
+}
+
+/// By that clock too, a token kept through a renewal that failed serves
+/// until it expires, and no longer.
+#[tokio::test]
+async fn a_clock_given_decides_whether_a_kept_token_is_still_valid() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(token("tok-1", 100))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let (now, clock) = moved_clock(start);
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+        .expect("source")
+        .with_clock(clock);
+    let first = source.access_token().await.expect("first");
+    *now.lock().expect("the clock") = start + Duration::from_secs(90);
+    assert_eq!(source.access_token().await.expect("kept"), first);
+    *now.lock().expect("the clock") = start + Duration::from_secs(101);
+    let err = source.access_token().await.expect_err("an expired token");
+    assert_eq!(unavailable_status(&err), Some(503), "{err:?}");
 }
 
 #[tokio::test]
