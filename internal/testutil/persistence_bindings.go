@@ -52,6 +52,16 @@ func (f *FakePersistence) DeleteSchedule(ctx context.Context, tenant string, nam
 	return nil
 }
 
+// DeleteScheduleAsRead calls DeleteScheduleAsReadFn; without it, it is
+// DeleteSchedule of read: the fake keeps no records, so the one that was read
+// is the one stored.
+func (f *FakePersistence) DeleteScheduleAsRead(ctx context.Context, read domain.Schedule) error {
+	if f.DeleteScheduleAsReadFn != nil {
+		return f.DeleteScheduleAsReadFn(ctx, read)
+	}
+	return f.DeleteSchedule(ctx, read.Tenant, read.Namespace, read.Name)
+}
+
 // GetSchedule calls GetScheduleFn; without it, it fails with ErrNotFound.
 func (f *FakePersistence) GetSchedule(ctx context.Context, tenant string, namespace string, name string) (domain.Schedule, error) {
 	if f.GetScheduleFn != nil {
@@ -138,6 +148,15 @@ func (f *FakePersistence) DeleteWorkerBinding(ctx context.Context, tenant string
 	return nil
 }
 
+// DeleteWorkerBindingAsRead calls DeleteWorkerBindingAsReadFn; without it, it
+// is DeleteWorkerBinding of read.
+func (f *FakePersistence) DeleteWorkerBindingAsRead(ctx context.Context, read domain.WorkerBinding) error {
+	if f.DeleteWorkerBindingAsReadFn != nil {
+		return f.DeleteWorkerBindingAsReadFn(ctx, read)
+	}
+	return f.DeleteWorkerBinding(ctx, read.Tenant, read.Namespace, read.Name)
+}
+
 // PutSubscriptionBinding calls PutSubscriptionBindingFn; without it, it
 // succeeds.
 func (f *FakePersistence) PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
@@ -201,4 +220,13 @@ func (f *FakePersistence) DeleteSubscriptionBinding(ctx context.Context, tenant 
 		return f.DeleteSubscriptionBindingFn(ctx, tenant, namespace, name)
 	}
 	return nil
+}
+
+// DeleteSubscriptionBindingAsRead calls DeleteSubscriptionBindingAsReadFn;
+// without it, it is DeleteSubscriptionBinding of read.
+func (f *FakePersistence) DeleteSubscriptionBindingAsRead(ctx context.Context, read domain.Subscription) error {
+	if f.DeleteSubscriptionBindingAsReadFn != nil {
+		return f.DeleteSubscriptionBindingAsReadFn(ctx, read)
+	}
+	return f.DeleteSubscriptionBinding(ctx, read.Tenant, read.Namespace, read.Name)
 }

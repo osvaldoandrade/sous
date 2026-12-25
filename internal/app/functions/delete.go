@@ -7,6 +7,7 @@ import (
 	"maps"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 // Removed names what a function delete removed besides the function: the
@@ -52,6 +53,35 @@ func (s *Service) Delete(ctx context.Context, id ID) (Removed, error) {
 	return removed, nil
 }
 
+// writeAttempts bounds how often the delete of a function writes a trigger
+// again because another request wrote it between the read and the write.
+const writeAttempts = 8
+
+// asRead runs write on rec, a trigger of the function as it was read, and
+// reports whether the trigger no longer runs the function: write changed it,
+// or it is gone. write writes only while the trigger is still the one it was
+// given, and fails with domain.ErrNotFound when another request deleted or
+// wrote it since. The trigger is then read again, and write runs on what is
+// stored. So the delete of a function never undoes a change of a trigger,
+// such as one that points it at another function, nor brings back one that
+// was deleted.
+func asRead[T any](ctx context.Context, rec T, read func(context.Context, T) (T, error), write func(T) (bool, error)) (bool, error) {
+	for range writeAttempts {
+		done, err := write(rec)
+		if !errors.Is(err, domain.ErrNotFound) {
+			return done, err
+		}
+		rec, err = read(ctx, rec)
+		if errors.Is(err, domain.ErrNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return false, cserrors.New(cserrors.CSStorageCASFailed, "a trigger of the function kept changing while the function was deleted")
+}
+
 // removeSchedulesOf deletes the schedules that run the function, and their
 // rules on the queue.
 func (s *Service) removeSchedulesOf(ctx context.Context, id ID) ([]string, error) {
@@ -59,16 +89,27 @@ func (s *Service) removeSchedulesOf(ctx context.Context, id ID) ([]string, error
 	if err != nil {
 		return nil, fmt.Errorf("list the schedules: %w", err)
 	}
+	reread := func(ctx context.Context, rec domain.Schedule) (domain.Schedule, error) {
+		return s.store.GetSchedule(ctx, rec.Tenant, rec.Namespace, rec.Name)
+	}
 	var removed []string
 	for _, rec := range all {
 		if rec.Tenant != id.Tenant || rec.Namespace != id.Namespace || rec.Ref.Function != id.Name {
 			continue
 		}
-		if err := ignoreNotFound(s.store.DeleteSchedule(ctx, id.Tenant, id.Namespace, rec.Name)); err != nil {
+		gone, err := asRead(ctx, rec, reread, func(rec domain.Schedule) (bool, error) {
+			if rec.Ref.Function != id.Name {
+				return false, nil
+			}
+			return true, s.store.DeleteScheduleAsRead(ctx, rec)
+		})
+		if err != nil {
 			return removed, fmt.Errorf("delete the schedule %s: %w", rec.Name, err)
 		}
-		s.unscheduler.Unschedule(ctx, id.Tenant, id.Namespace, rec.Name)
-		removed = append(removed, rec.Name)
+		if gone {
+			s.unscheduler.Unschedule(ctx, id.Tenant, id.Namespace, rec.Name)
+			removed = append(removed, rec.Name)
+		}
 	}
 	return removed, nil
 }
@@ -80,15 +121,26 @@ func (s *Service) removeSubscriptionsOf(ctx context.Context, id ID) ([]string, e
 	if err != nil {
 		return nil, fmt.Errorf("list the subscriptions: %w", err)
 	}
+	reread := func(ctx context.Context, rec domain.Subscription) (domain.Subscription, error) {
+		return s.store.GetSubscriptionBinding(ctx, id.Tenant, id.Namespace, rec.Name)
+	}
 	var removed []string
 	for _, rec := range all {
 		if rec.Ref.Function != id.Name {
 			continue
 		}
-		if err := ignoreNotFound(s.store.DeleteSubscriptionBinding(ctx, id.Tenant, id.Namespace, rec.Name)); err != nil {
+		gone, err := asRead(ctx, rec, reread, func(rec domain.Subscription) (bool, error) {
+			if rec.Ref.Function != id.Name {
+				return false, nil
+			}
+			return true, s.store.DeleteSubscriptionBindingAsRead(ctx, rec)
+		})
+		if err != nil {
 			return removed, fmt.Errorf("delete the subscription %s: %w", rec.Name, err)
 		}
-		removed = append(removed, rec.Name)
+		if gone {
+			removed = append(removed, rec.Name)
+		}
 	}
 	return removed, nil
 }
@@ -101,12 +153,17 @@ func (s *Service) removeActivitiesOf(ctx context.Context, id ID) ([]string, erro
 	if err != nil {
 		return nil, fmt.Errorf("list the worker bindings: %w", err)
 	}
+	reread := func(ctx context.Context, rec domain.WorkerBinding) (domain.WorkerBinding, error) {
+		return s.store.GetWorkerBinding(ctx, rec.Tenant, rec.Namespace, rec.Name)
+	}
 	var changed []string
 	for _, rec := range all {
-		if rec.Tenant != id.Tenant || rec.Namespace != id.Namespace {
+		if rec.Tenant != id.Tenant || rec.Namespace != id.Namespace || !runs(rec, id.Name) {
 			continue
 		}
-		touched, err := s.dropActivitiesOf(ctx, rec, id.Name)
+		touched, err := asRead(ctx, rec, reread, func(rec domain.WorkerBinding) (bool, error) {
+			return s.dropActivitiesOf(ctx, rec, id.Name)
+		})
 		if err != nil {
 			return changed, fmt.Errorf("update the worker binding %s: %w", rec.Name, err)
 		}
@@ -117,9 +174,19 @@ func (s *Service) removeActivitiesOf(ctx context.Context, id ID) ([]string, erro
 	return changed, nil
 }
 
-// dropActivitiesOf removes from a worker binding the activities that run
-// function, deleting the binding when none is left, and reports whether it
-// had any.
+// runs reports whether an activity of the worker binding runs function.
+func runs(rec domain.WorkerBinding, function string) bool {
+	for _, ref := range rec.ActivityMap {
+		if ref.Function == function {
+			return true
+		}
+	}
+	return false
+}
+
+// dropActivitiesOf removes from a worker binding, as it was read, the
+// activities that run function, deleting the binding when none is left, and
+// reports whether it had any.
 func (s *Service) dropActivitiesOf(ctx context.Context, rec domain.WorkerBinding, function string) (bool, error) {
 	kept := maps.Clone(rec.ActivityMap)
 	maps.DeleteFunc(kept, func(_ string, ref domain.Ref) bool { return ref.Function == function })
@@ -127,17 +194,10 @@ func (s *Service) dropActivitiesOf(ctx context.Context, rec domain.WorkerBinding
 	case len(kept) == len(rec.ActivityMap):
 		return false, nil
 	case len(kept) == 0:
-		return true, ignoreNotFound(s.store.DeleteWorkerBinding(ctx, rec.Tenant, rec.Namespace, rec.Name))
+		return true, s.store.DeleteWorkerBindingAsRead(ctx, rec)
 	default:
-		rec.ActivityMap = kept
-		return true, s.store.PutWorkerBinding(ctx, rec)
+		next := rec
+		next.ActivityMap = kept
+		return true, s.store.ReplaceWorkerBinding(ctx, rec, next)
 	}
-}
-
-// ignoreNotFound treats a record that is already gone as removed.
-func ignoreNotFound(err error) error {
-	if errors.Is(err, domain.ErrNotFound) {
-		return nil
-	}
-	return err
 }

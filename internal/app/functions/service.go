@@ -59,16 +59,22 @@ type PublishedReader interface {
 }
 
 // TriggerStore keeps what runs a function: schedules, codeQ subscriptions
-// and Cadence worker bindings. Its Delete methods fail with
-// domain.ErrNotFound when the record is already gone.
+// and Cadence worker bindings. Its Get methods fail with domain.ErrNotFound
+// when there is no such record. Its writes take the record as it was read,
+// and take effect only while it is still the one stored: one that another
+// request deleted or wrote since fails with domain.ErrNotFound and stays as
+// that request left it.
 type TriggerStore interface {
 	ListAllSchedules(ctx context.Context) ([]domain.Schedule, error)
-	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
+	GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error)
+	DeleteScheduleAsRead(ctx context.Context, read domain.Schedule) error
 	ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]domain.Subscription, error)
-	DeleteSubscriptionBinding(ctx context.Context, tenant, namespace, name string) error
+	GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (domain.Subscription, error)
+	DeleteSubscriptionBindingAsRead(ctx context.Context, read domain.Subscription) error
 	ListAllWorkerBindings(ctx context.Context) ([]domain.WorkerBinding, error)
-	PutWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error
-	DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error
+	GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error)
+	ReplaceWorkerBinding(ctx context.Context, read, next domain.WorkerBinding) error
+	DeleteWorkerBindingAsRead(ctx context.Context, read domain.WorkerBinding) error
 }
 
 // Store is the storage the use cases of this package need.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -209,10 +210,103 @@ func TestDeleteRemovesWhatTriggersTheFunction(t *testing.T) {
 func TestDeleteTreatsARecordAlreadyGoneAsRemoved(t *testing.T) {
 	store := newFakeStore()
 	store.schedules = []domain.Schedule{{Tenant: "t_abc123", Namespace: "ns1", Name: "nightly", Ref: domain.Ref{Function: "fn1"}}}
-	store.deleteScheduleErr = domain.NotFound("schedule")
+	// Another request deletes the schedule after the listing.
+	store.crossSchedules = func(f *fakeStore) { f.schedules = nil }
 	svc, _ := newService(store)
 	if removed, err := svc.Delete(context.Background(), fn1); err != nil || !slices.Equal(removed.Schedules, []string{"nightly"}) {
 		t.Fatalf("Delete = %+v, %v", removed, err)
+	}
+}
+
+// The delete of a function writes the triggers it changes only as it read
+// them. A request that crosses it, between the listing of the triggers and
+// their write, may point a trigger at another function, delete a binding or
+// add an activity to one: the delete of the function leaves what that
+// request did, and still takes the function out of what runs it.
+func TestDeleteLeavesWhatACrossingRequestChanged(t *testing.T) {
+	triggers := func() *fakeStore {
+		store := newFakeStore()
+		store.functions["fn1"] = domain.Function{Name: "fn1"}
+		store.schedules = []domain.Schedule{{Tenant: "t_abc123", Namespace: "ns1", Name: "nightly", Ref: domain.Ref{Function: "fn1"}}}
+		store.subscriptions = []domain.Subscription{{Name: "orders", Ref: domain.Ref{Function: "fn1"}}}
+		store.bindings = []domain.WorkerBinding{
+			{Tenant: "t_abc123", Namespace: "ns1", Name: "solo", ActivityMap: map[string]domain.Ref{"A": {Function: "fn1"}}},
+			{Tenant: "t_abc123", Namespace: "ns1", Name: "mixed", ActivityMap: map[string]domain.Ref{"A": {Function: "fn1"}, "B": {Function: "other"}}},
+		}
+		return store
+	}
+	binding := func(f *fakeStore, name string) (domain.WorkerBinding, bool) {
+		i := f.bindingAt("t_abc123", "ns1", name)
+		if i < 0 {
+			return domain.WorkerBinding{}, false
+		}
+		return f.bindings[i], true
+	}
+	for name, tc := range map[string]struct {
+		cross func(*fakeStore)
+		check func(*testing.T, *fakeStore, Removed, unscheduled)
+	}{
+		"a schedule pointed at another function": {
+			cross: func(f *fakeStore) { f.crossSchedules = func(f *fakeStore) { f.schedules[0].Ref.Function = "other" } },
+			check: func(t *testing.T, f *fakeStore, removed Removed, queue unscheduled) {
+				if len(f.schedules) != 1 || f.schedules[0].Ref.Function != "other" || len(removed.Schedules) != 0 || len(queue) != 0 {
+					t.Fatalf("schedules %+v, removed %v, unscheduled %v; want the schedule of the other function left alone", f.schedules, removed.Schedules, queue)
+				}
+			},
+		},
+		"a subscription pointed at another function": {
+			cross: func(f *fakeStore) {
+				f.crossSubscriptions = func(f *fakeStore) { f.subscriptions[0].Ref.Function = "other" }
+			},
+			check: func(t *testing.T, f *fakeStore, removed Removed, _ unscheduled) {
+				if len(f.subscriptions) != 1 || f.subscriptions[0].Ref.Function != "other" || len(removed.Subscriptions) != 0 {
+					t.Fatalf("subscriptions %+v, removed %v; want the subscription of the other function left alone", f.subscriptions, removed.Subscriptions)
+				}
+			},
+		},
+		"a binding deleted": {
+			cross: func(f *fakeStore) {
+				f.crossBindings = func(f *fakeStore) {
+					f.bindings = slices.DeleteFunc(f.bindings, func(b domain.WorkerBinding) bool { return b.Name == "mixed" })
+				}
+			},
+			check: func(t *testing.T, f *fakeStore, _ Removed, _ unscheduled) {
+				if rec, there := binding(f, "mixed"); there {
+					t.Fatalf("the delete of the function brought back a binding that was deleted: %+v", rec)
+				}
+			},
+		},
+		"an activity added to a binding": {
+			cross: func(f *fakeStore) {
+				f.crossBindings = func(f *fakeStore) {
+					i := f.bindingAt("t_abc123", "ns1", "mixed")
+					added := maps.Clone(f.bindings[i].ActivityMap)
+					added["C"] = domain.Ref{Function: "third"}
+					f.bindings[i].ActivityMap = added
+				}
+			},
+			check: func(t *testing.T, f *fakeStore, removed Removed, _ unscheduled) {
+				rec, there := binding(f, "mixed")
+				want := map[string]domain.Ref{"B": {Function: "other"}, "C": {Function: "third"}}
+				if !there || !maps.Equal(rec.ActivityMap, want) || !slices.Contains(removed.WorkerBindings, "mixed") {
+					t.Fatalf("binding %+v, removed %v; want the activities of the other functions, the one added meanwhile among them", rec, removed.WorkerBindings)
+				}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := triggers()
+			tc.cross(store)
+			svc, queue := newService(store)
+			removed, err := svc.Delete(context.Background(), fn1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.check(t, store, removed, *queue)
+			if !slices.Equal(store.purged, []string{"fn1"}) {
+				t.Fatalf("purged %v, want fn1", store.purged)
+			}
+		})
 	}
 }
 

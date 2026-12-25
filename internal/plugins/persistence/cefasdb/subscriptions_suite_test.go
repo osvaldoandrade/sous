@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -439,4 +440,88 @@ func testSubscriptionStoredWithoutItsClaim(t *testing.T, a, b *Store) {
 			t.Fatalf("the topic of a subscription stored without its claim is not free once it is %s", name)
 		}
 	}
+}
+
+// A schedule, a worker binding and a subscription are deleted as they were
+// read: one that another request wrote since stays as that request wrote
+// it, and one that is gone stays gone. One deleted so is gone for every read
+// and every listing, its name is free for a create, and the topic of a
+// subscription deleted so is free. This is how the delete of a function
+// takes out the triggers that run it.
+func testDeleteTriggersAsRead(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+
+	nightly := domain.Schedule{Tenant: tenant, Namespace: "default", Name: "nightly", Kind: "cron", Cron: "0 3 * * *", OverlapPolicy: "skip", Ref: domain.Ref{Function: "pay"}, Enabled: true}
+	check(t, a.CreateSchedule(ctx, nightly))
+	read := must(a.GetSchedule(ctx, tenant, "default", "nightly"))
+	repointed := read
+	repointed.Ref.Function = "other"
+	check(t, b.ReplaceSchedule(ctx, read, repointed))
+	wantNotFound(t, a.DeleteScheduleAsRead(ctx, read))
+	if got := must(b.GetSchedule(ctx, tenant, "default", "nightly")); !reflect.DeepEqual(got, repointed) {
+		t.Fatalf("after the delete of a stale read the schedule is %+v, want %+v", got, repointed)
+	}
+	check(t, a.DeleteScheduleAsRead(ctx, repointed))
+	_, err := b.GetSchedule(ctx, tenant, "default", "nightly")
+	wantNotFound(t, err)
+	wantNotFound(t, a.DeleteScheduleAsRead(ctx, repointed))
+	for _, rec := range must(b.ListAllSchedules(ctx)) {
+		if rec.Tenant == tenant {
+			t.Fatalf("a schedule deleted as it was read is listed: %+v", rec)
+		}
+	}
+	check(t, b.CreateSchedule(ctx, nightly))
+
+	// Another request writes the schedule after the delete read it, and
+	// before the delete writes: the write of the delete is refused, and the
+	// schedule stays as that request wrote it.
+	read = must(a.GetSchedule(ctx, tenant, "default", "nightly"))
+	repointed = read
+	repointed.Ref.Function = "third"
+	deleting := crossed(a, &crossing{key: schedules.row(tenant, "default", "nightly"), frees: true, do: func() {
+		check(t, b.ReplaceSchedule(ctx, read, repointed))
+	}})
+	wantNotFound(t, deleting.DeleteScheduleAsRead(ctx, read))
+	if got := must(b.GetSchedule(ctx, tenant, "default", "nightly")); !reflect.DeepEqual(got, repointed) {
+		t.Fatalf("after a delete that a write crossed the schedule is %+v, want %+v", got, repointed)
+	}
+
+	worker := domain.WorkerBinding{Tenant: tenant, Namespace: "default", Name: "payments", Domain: "d", Tasklist: "t", ActivityMap: map[string]domain.Ref{"A": {Function: "pay"}}, Enabled: true}
+	check(t, a.CreateWorkerBinding(ctx, worker))
+	readWorker := must(a.GetWorkerBinding(ctx, tenant, "default", "payments"))
+	grown := readWorker
+	grown.ActivityMap = map[string]domain.Ref{"A": {Function: "pay"}, "B": {Function: "other"}}
+	check(t, b.ReplaceWorkerBinding(ctx, readWorker, grown))
+	wantNotFound(t, a.DeleteWorkerBindingAsRead(ctx, readWorker))
+	if got := must(b.GetWorkerBinding(ctx, tenant, "default", "payments")); !reflect.DeepEqual(got, grown) {
+		t.Fatalf("after the delete of a stale read the binding is %+v, want %+v", got, grown)
+	}
+	check(t, a.DeleteWorkerBindingAsRead(ctx, grown))
+	_, err = b.GetWorkerBinding(ctx, tenant, "default", "payments")
+	wantNotFound(t, err)
+	if listed := must(b.ListWorkerBindings(ctx, tenant, "default")); len(listed) != 0 {
+		t.Fatalf("a binding deleted as it was read is listed: %+v", listed)
+	}
+	check(t, b.CreateWorkerBinding(ctx, worker))
+
+	orders := domain.Subscription{Tenant: tenant, Namespace: "default", Name: "orders", Topic: "orders", Ref: domain.Ref{Function: "pay"}, Enabled: true}
+	check(t, a.CreateSubscriptionBinding(ctx, orders))
+	readOrders := must(a.GetSubscriptionBinding(ctx, tenant, "default", "orders"))
+	repointedOrders := readOrders
+	repointedOrders.Ref.Function = "other"
+	check(t, b.ReplaceSubscriptionBinding(ctx, readOrders, repointedOrders))
+	wantNotFound(t, a.DeleteSubscriptionBindingAsRead(ctx, readOrders))
+	if got := must(b.GetSubscriptionBinding(ctx, tenant, "default", "orders")); got != repointedOrders {
+		t.Fatalf("after the delete of a stale read the subscription is %+v, want %+v", got, repointedOrders)
+	}
+	if topicFree(t, b, tenant, "orders") {
+		t.Fatal("the delete of a stale read freed the topic of the subscription that stays")
+	}
+	check(t, a.DeleteSubscriptionBindingAsRead(ctx, repointedOrders))
+	_, err = b.GetSubscriptionBinding(ctx, tenant, "default", "orders")
+	wantNotFound(t, err)
+	if !topicFree(t, b, tenant, "orders") {
+		t.Fatal("the topic of a subscription deleted as it was read is not free")
+	}
+	check(t, b.CreateSubscriptionBinding(ctx, orders))
 }

@@ -210,7 +210,9 @@ type Provider interface {
 	// the record as its Get method returned it, under the same name. They
 	// fail with ErrNotFound, and store nothing, when that record is no
 	// longer the one stored, because it was deleted or written since: a
-	// delete is never undone, and a new Get tells the two apart.
+	// delete is never undone, and a new Get tells the two apart. The
+	// DeleteAsRead methods delete read in the same way, and leave a record
+	// that another request wrote since.
 	PutSchedule(ctx context.Context, rec domain.Schedule) error
 	CreateSchedule(ctx context.Context, rec domain.Schedule) error
 	ReplaceSchedule(ctx context.Context, read, next domain.Schedule) error
@@ -220,6 +222,7 @@ type Provider interface {
 	ListSchedules(ctx context.Context, tenant, namespace, after string, limit int) (schedules []domain.Schedule, next string, err error)
 	ListAllSchedules(ctx context.Context) ([]domain.Schedule, error)
 	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
+	DeleteScheduleAsRead(ctx context.Context, read domain.Schedule) error
 	// BeginScheduleRun marks a schedule as running for holder, for at most
 	// ttl. It returns false while the mark of another holder is there, and
 	// renews the mark when asked again for the same holder.
@@ -236,6 +239,7 @@ type Provider interface {
 	ListWorkerBindings(ctx context.Context, tenant, namespace string) ([]domain.WorkerBinding, error)
 	ListAllWorkerBindings(ctx context.Context) ([]domain.WorkerBinding, error)
 	DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error
+	DeleteWorkerBindingAsRead(ctx context.Context, read domain.WorkerBinding) error
 
 	// PutSubscriptionBinding fails with ErrExists while another
 	// subscription of the tenant consumes the topic: codeQ would split the
@@ -250,6 +254,7 @@ type Provider interface {
 	ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]domain.Subscription, error)
 	ListAllSubscriptionBindings(ctx context.Context) ([]domain.Subscription, error)
 	DeleteSubscriptionBinding(ctx context.Context, tenant, namespace, name string) error
+	DeleteSubscriptionBindingAsRead(ctx context.Context, read domain.Subscription) error
 
 	// The data of functions (cs.kv). Each tenant has its own key space. A
 	// missing key reads as "".
