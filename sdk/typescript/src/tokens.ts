@@ -55,8 +55,22 @@ export interface ApiKeyTokenSourceOptions {
    * Default 60000, and never more than a fifth of the token's lifetime.
    */
   renewBeforeMs?: number;
-  /** The clock, in milliseconds since the epoch. Default `Date.now`. */
+  /**
+   * The clock, in milliseconds since the epoch, which the expiry of the
+   * tokens is on. Default `Date.now`.
+   */
   now?: () => number;
+}
+
+/** An access token, and when it expires. */
+export interface AccessToken {
+  /** The bearer token. */
+  readonly token: string;
+  /**
+   * When the token expires: the `expires_in` of its exchange, counted from
+   * the start of the exchange on the clock of the source.
+   */
+  readonly expiresAt: Date;
 }
 
 // Bounds an exchange, which every waiting call shares.
@@ -64,11 +78,16 @@ const exchangeTimeoutMs = 15_000;
 // Spaces the attempts to renew a token that is still valid.
 const renewalPauseMs = 10_000;
 const defaultRenewBeforeMs = 60_000;
+// The longest lifetime of a token, as in the Go SDK. With it, the expiry of
+// a token is a date whatever its expires_in says.
+const maxLifetimeSeconds = 366 * 86_400;
 
+// A token as the source keeps it. One is never changed: a renewal that
+// failed puts a copy in its place.
 interface CachedToken {
-  token: string;
-  renewAt: number;
-  expiresAt: number;
+  readonly token: string;
+  readonly renewAt: number;
+  readonly expiresAt: number;
 }
 
 /**
@@ -85,7 +104,7 @@ export class ApiKeyTokenSource implements TokenSource {
   readonly #baseUrl: string | undefined;
   #tokenUrl: Promise<string> | undefined;
   #cached: CachedToken | undefined;
-  #pending: Promise<string> | undefined;
+  #pending: Promise<CachedToken> | undefined;
 
   constructor(options: ApiKeyTokenSourceOptions) {
     const apiKey = options.apiKey.trim();
@@ -106,13 +125,27 @@ export class ApiKeyTokenSource implements TokenSource {
     }
   }
 
-  token(request: TokenRequest = {}): Promise<string> {
+  async token(request: TokenRequest = {}): Promise<string> {
+    return (await this.#current(request)).token;
+  }
+
+  /**
+   * The token that `token` gives, with when it expires, for a caller that
+   * stores the token or shows how long it lasts.
+   */
+  async accessToken(request: TokenRequest = {}): Promise<AccessToken> {
+    const { token, expiresAt } = await this.#current(request);
+    return { token, expiresAt: new Date(expiresAt) };
+  }
+
+  /** The token for a call, as the source keeps it. */
+  #current(request: TokenRequest): Promise<CachedToken> {
     const now = this.#now();
     const cached = this.#cached;
     if (request.refused !== undefined) {
       // A token that another call already renewed is worth a try.
       if (cached !== undefined && cached.token !== request.refused && now < cached.expiresAt) {
-        return Promise.resolve(cached.token);
+        return Promise.resolve(cached);
       }
       if (cached?.token === request.refused) {
         this.#cached = undefined;
@@ -124,12 +157,12 @@ export class ApiKeyTokenSource implements TokenSource {
         // A failed renewal leaves the token in use until it expires.
         this.#exchange().catch(() => undefined);
       }
-      return Promise.resolve(cached.token);
+      return Promise.resolve(cached);
     }
     return untilAborted(this.#exchange(), request.signal);
   }
 
-  #exchange(): Promise<string> {
+  #exchange(): Promise<CachedToken> {
     if (this.#pending === undefined) {
       const pending = this.#issue().finally(() => {
         this.#pending = undefined;
@@ -141,14 +174,15 @@ export class ApiKeyTokenSource implements TokenSource {
     return this.#pending;
   }
 
-  async #issue(): Promise<string> {
+  async #issue(): Promise<CachedToken> {
     const started = this.#now();
     try {
       const tokenUrl = await this.#resolveTokenUrl();
       const { token, lifetimeMs } = await this.#request(tokenUrl);
       const ahead = Math.min(this.#renewBeforeMs, lifetimeMs / 5);
-      this.#cached = { token, expiresAt: started + lifetimeMs, renewAt: started + lifetimeMs - ahead };
-      return token;
+      const issued = { token, expiresAt: started + lifetimeMs, renewAt: started + lifetimeMs - ahead };
+      this.#cached = issued;
+      return issued;
     } catch (error) {
       if (this.#cached !== undefined) {
         this.#cached = { ...this.#cached, renewAt: this.#now() + renewalPauseMs };
@@ -224,7 +258,7 @@ export class ApiKeyTokenSource implements TokenSource {
     if (typeof token !== "string" || token === "" || typeof expiresIn !== "number" || !(expiresIn > 0)) {
       throw new TokenExchangeError("Tikti answered a token request without a token", response.status);
     }
-    return { token, lifetimeMs: expiresIn * 1000 };
+    return { token, lifetimeMs: Math.min(expiresIn, maxLifetimeSeconds) * 1000 };
   }
 }
 

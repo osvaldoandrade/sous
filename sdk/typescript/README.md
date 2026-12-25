@@ -97,6 +97,15 @@ const tokenSource = new ApiKeyTokenSource({
 
 The token is cached and replaced shortly before it expires: a minute before, or a fifth of its lifetime for a short-lived token. Calls go on with the token while its replacement is fetched, and calls that wait for a token share one exchange. A key that Tikti refuses is a `TokenExchangeError` whose `refused` is true.
 
+`accessToken()` gives the same token with when it expires, for a program that stores the token or shows how long it lasts:
+
+```ts
+const { token, expiresAt } = await tokenSource.accessToken();
+console.log(`a token until ${expiresAt.toISOString()}`);
+```
+
+`expiresAt` is a `Date`: the `expires_in` of the exchange, counted from its start on the clock of the source, which is `Date.now` unless the `now` option gives another.
+
 A call answered with 401 asks the source for a new token once, and is sent once more with it. A source of your own implements one method:
 
 ```ts
