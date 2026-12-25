@@ -53,6 +53,17 @@ func historyEvent(ev *apiv1.HistoryEvent) cadence.HistoryEvent {
 	case *apiv1.HistoryEvent_MarkerRecordedEventAttributes:
 		attrs := a.MarkerRecordedEventAttributes
 		out.MarkerName, out.Payload = attrs.GetMarkerName(), attrs.GetDetails().GetData()
+	case *apiv1.HistoryEvent_TimerCanceledEventAttributes:
+		out.TimerID = a.TimerCanceledEventAttributes.GetTimerId()
+	case *apiv1.HistoryEvent_CancelTimerFailedEventAttributes:
+		out.TimerID = a.CancelTimerFailedEventAttributes.GetTimerId()
+	case *apiv1.HistoryEvent_ActivityTaskCancelRequestedEventAttributes:
+		out.ActivityID = a.ActivityTaskCancelRequestedEventAttributes.GetActivityId()
+	case *apiv1.HistoryEvent_RequestCancelActivityTaskFailedEventAttributes:
+		out.ActivityID = a.RequestCancelActivityTaskFailedEventAttributes.GetActivityId()
+	case *apiv1.HistoryEvent_WorkflowExecutionCancelRequestedEventAttributes:
+		attrs := a.WorkflowExecutionCancelRequestedEventAttributes
+		out.Cause, out.Identity = attrs.GetCause(), attrs.GetIdentity()
 	}
 	return out
 }
@@ -114,6 +125,18 @@ func wireDecision(d cadence.Decision) (*apiv1.Decision, error) {
 			FailWorkflowExecutionDecisionAttributes: &apiv1.FailWorkflowExecutionDecisionAttributes{
 				Failure: &apiv1.Failure{Reason: d.FailWorkflowExecution.Reason, Details: d.FailWorkflowExecution.Details},
 			},
+		}}, nil
+	case d.Type == cadence.DecisionCancelTimer && d.CancelTimer != nil:
+		return &apiv1.Decision{Attributes: &apiv1.Decision_CancelTimerDecisionAttributes{
+			CancelTimerDecisionAttributes: &apiv1.CancelTimerDecisionAttributes{TimerId: d.CancelTimer.TimerID},
+		}}, nil
+	case d.Type == cadence.DecisionRequestCancelActivityTask && d.RequestCancelActivityTask != nil:
+		return &apiv1.Decision{Attributes: &apiv1.Decision_RequestCancelActivityTaskDecisionAttributes{
+			RequestCancelActivityTaskDecisionAttributes: &apiv1.RequestCancelActivityTaskDecisionAttributes{ActivityId: d.RequestCancelActivityTask.ActivityID},
+		}}, nil
+	case d.Type == cadence.DecisionCancelWorkflowExecution && d.CancelWorkflowExecution != nil:
+		return &apiv1.Decision{Attributes: &apiv1.Decision_CancelWorkflowExecutionDecisionAttributes{
+			CancelWorkflowExecutionDecisionAttributes: &apiv1.CancelWorkflowExecutionDecisionAttributes{Details: payload(d.CancelWorkflowExecution.Details)},
 		}}, nil
 	}
 	return nil, fmt.Errorf("a %q decision without its attributes", d.Type)

@@ -46,11 +46,22 @@ type activation struct {
 	// the history ended before the workflow asked for them.
 	waiting map[string]settle
 	ended   map[string]cadence.HistoryEvent
+	// canceled holds what the workflow canceled without waiting for its
+	// end: an end the history has for it after the cancel reaches nobody.
+	// canceling holds the activities it canceled and waits for: their
+	// promises settle by how they end.
+	canceled  map[string]bool
+	canceling map[string]bool
 
 	// signals are the signals received that nothing waited for, by name,
 	// and signalWaiters the waits for a signal that has not come.
 	signals       map[string][][]byte
 	signalWaiters map[string][]settle
+
+	// cancelRequest is the request to cancel the run, once the replay
+	// reached it, and cancelWaiters the waits for it until then.
+	cancelRequest *cancelRequest
+	cancelWaiters []settle
 
 	steps, maxSteps int
 	// fatal is a failure of the run that the workflow cannot catch, such
@@ -69,6 +80,8 @@ func newActivation(rt *goja.Runtime, log *replayLog, runID string, maxSteps int)
 		clock:         log.start,
 		waiting:       map[string]settle{},
 		ended:         map[string]cadence.HistoryEvent{},
+		canceled:      map[string]bool{},
+		canceling:     map[string]bool{},
 		signals:       map[string][][]byte{},
 		signalWaiters: map[string][]settle{},
 		maxSteps:      maxSteps,
@@ -89,7 +102,8 @@ func (a *activation) replay() error {
 }
 
 // deliver brings one event to the workflow: the end of an activity or a
-// timer, or a signal. Others say nothing the workflow waits for.
+// timer, a signal, or the request to cancel the run. Others say nothing the
+// workflow waits for.
 func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 	switch {
 	case isActivityOutcome(ev.Type):
@@ -105,14 +119,21 @@ func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 	case ev.Type == cadence.EventWorkflowExecutionSignaled:
 		a.clock = a.log.clocks[i]
 		return a.signal(ev.SignalName, ev.Payload)
+	case ev.Type == cadence.EventWorkflowExecutionCancelRequested:
+		a.clock = a.log.clocks[i]
+		return a.requestCancel(ev)
 	default:
 		return nil
 	}
 }
 
 // end settles the promise of what the event ended, or keeps the event for the
-// workflow to find when it asks.
+// workflow to find when it asks. The end of what the workflow canceled
+// without waiting reaches nobody.
 func (a *activation) end(id string, ev cadence.HistoryEvent) error {
+	if a.canceled[id] {
+		return nil
+	}
 	waiter, ok := a.waiting[id]
 	if !ok {
 		a.ended[id] = ev

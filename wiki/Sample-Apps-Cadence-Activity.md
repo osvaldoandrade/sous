@@ -135,7 +135,7 @@ const exported = await cs.workflow.scheduleActivity("ExportReport", { reportId: 
 const result = JSON.parse(exported.body)  // { exportId, pages }
 ```
 
-A Sous workflow cannot request the cancellation of an activity. A workflow written with a Cadence client library can, for example in the Go client by cancelling the context the activity was scheduled with; that is how the cancellation path above is reached.
+A Sous workflow requests the cancellation of the activity with the `cancel()` of the promise that `scheduleActivity` returned (see [Canceling an activity](Programming-Model-Workflows#canceling-an-activity)); that is how the cancellation path above is reached. A workflow written with a Cadence client library can request it too, for example in the Go client by cancelling the context the activity was scheduled with.
 
 While the activity runs, Cadence shows its last heartbeat among the pending activities of the run, for example with the Cadence CLI (an example; check the flags of your CLI version):
 
