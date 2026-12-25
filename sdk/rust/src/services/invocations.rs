@@ -395,16 +395,14 @@ impl IntoFuture for WebRequest {
         Box::pin(async move {
             let (client, request) = self.request()?;
             let answer = client.send_raw(&request).await?;
-            let status = answer.status().as_u16();
-            let headers = answer.headers().clone();
-            let body = answer.bytes().await?;
-            if crate::error::is_gateway_error(status, &headers, &body) {
-                return Err(Error::from_answer(status, &headers, &body));
+            let status = answer.status.as_u16();
+            if crate::error::is_gateway_error(status, &answer.headers, &answer.body) {
+                return Err(Error::from_answer(status, &answer.headers, &answer.body));
             }
             Ok(WebResponse {
                 status,
-                headers,
-                body,
+                headers: answer.headers,
+                body: answer.body,
             })
         })
     }

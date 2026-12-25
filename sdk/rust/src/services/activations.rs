@@ -1,8 +1,10 @@
 use std::future::IntoFuture;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use futures::stream::{self, BoxStream, Stream, StreamExt};
+use futures::future::BoxFuture;
+use futures::stream::{self, Stream};
 use reqwest::Method;
 use serde::Deserialize;
 
@@ -101,9 +103,6 @@ pub struct Logs {
     client: Client,
 }
 
-/// The lines of a page when none is given.
-const DEFAULT_LIMIT: u32 = 100;
-
 /// How many times a log is read again, after its activation ended, before a
 /// page without `eof` is taken as its end.
 const MAX_REREADS: u32 = 3;
@@ -158,7 +157,12 @@ impl Logs {
     /// lines of a function whose log is live come as they are written; after
     /// a page without one, the activation is read to learn whether it ended.
     /// It ends at the trailer that says `eof`, or, once the activation is
-    /// final, at the end of its log. A follower that read lines goes on while
+    /// final, at the end of its log. A log may be stored a moment after the
+    /// record of its activation, so a page without a line is then read again
+    /// three times at most, counted from the end whatever lines come between,
+    /// 100 ms after it and twice as long before each next read: the follow
+    /// waits 700 ms at most once the activation ended, and reads the page
+    /// after one with lines at once. A follower that read lines goes on while
     /// the activation is not on record yet, as a call whose caller waits is
     /// not until it ends.
     ///
@@ -197,29 +201,25 @@ struct Line {
     next_cursor: Option<String>,
 }
 
-/// The lines of the body of an answer, as they arrive.
+/// The lines of the body of a page, which the client read whole, so that a
+/// page whose body broke off is read again as any call is.
 struct Lines {
-    body: BoxStream<'static, reqwest::Result<Bytes>>,
-    buffer: Vec<u8>,
-    ended: bool,
+    body: Bytes,
 }
 
 impl Lines {
-    async fn next(&mut self) -> Result<Option<Vec<u8>>> {
-        loop {
-            if let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
-                let line = self.buffer.drain(..=end).collect();
-                return Ok(Some(line));
-            }
-            if self.ended {
-                return Ok((!self.buffer.is_empty()).then(|| std::mem::take(&mut self.buffer)));
-            }
-            match self.body.next().await {
-                Some(Ok(chunk)) => self.buffer.extend_from_slice(&chunk),
-                Some(Err(err)) => return Err(Error::Http(err)),
-                None => self.ended = true,
-            }
+    /// The next line, its line break included, or `None` at the end of the
+    /// body.
+    fn next(&mut self) -> Option<Bytes> {
+        if self.body.is_empty() {
+            return None;
         }
+        let end = self
+            .body
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(self.body.len(), |at| at + 1);
+        Some(self.body.split_to(end))
     }
 }
 
@@ -240,7 +240,9 @@ struct LogStream {
     logs: Logs,
     activation_id: String,
     cursor: Option<String>,
-    limit: u32,
+    /// The lines of a page, when the caller named a number; the server pages
+    /// by its own otherwise.
+    limit: Option<u32>,
     each: Duration,
     follow: bool,
     phase: Phase,
@@ -255,7 +257,13 @@ struct LogStream {
     /// one if the server did not hold it.
     fetched: Instant,
     pause: Duration,
+    /// How the stream pauses between two reads: with [`sleep`], which tests
+    /// replace to see the pauses without waiting for them.
+    pauser: Pauser,
 }
+
+/// How a stream of a log pauses between two reads.
+type Pauser = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
 
 impl LogStream {
     fn new(client: Client, activation_id: &str, options: LogOptions, follow: bool) -> Self {
@@ -265,7 +273,7 @@ impl LogStream {
             activation_id: activation_id.to_owned(),
             read: cursor.is_some(),
             cursor,
-            limit: options.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 500),
+            limit: options.limit.map(|limit| limit.clamp(1, 500)),
             each: options
                 .wait
                 .unwrap_or(MAX_WAIT)
@@ -278,6 +286,7 @@ impl LogStream {
             rereads: 0,
             fetched: Instant::now(),
             pause: FIRST_PAUSE,
+            pauser: Arc::new(|duration| Box::pin(sleep(duration))),
         }
     }
 
@@ -305,20 +314,16 @@ impl LogStream {
                         .query("format", "ndjson")
                         .query_opt("wait", hold.as_deref())
                         .query_opt("cursor", self.cursor.as_deref())
-                        .query("limit", self.limit.to_string())
+                        .query_opt("limit", self.limit)
                         .accept(Some("application/x-ndjson"))
                         .response()
                         .await?;
                     self.entries = 0;
                     self.last_offset = None;
-                    self.phase = Phase::Read(Lines {
-                        body: answer.bytes_stream().boxed(),
-                        buffer: Vec::new(),
-                        ended: false,
-                    });
+                    self.phase = Phase::Read(Lines { body: answer.body });
                 }
                 Phase::Read(lines) => {
-                    let Some(raw) = lines.next().await? else {
+                    let Some(raw) = lines.next() else {
                         return Err(Error::Protocol {
                             operation: "getActivationLogs",
                             reason: "the page of the log ended without its trailer".into(),
@@ -364,13 +369,13 @@ impl LogStream {
                         Err(err) => return Err(err),
                     }
                     if !self.terminal && self.fetched.elapsed() < HELD_AT_LEAST {
-                        sleep(self.pause).await;
+                        (self.pauser)(self.pause).await;
                         self.pause = (self.pause * 2).min(LONGEST_PAUSE);
                     }
                     self.phase = Phase::Fetch;
                 }
                 Phase::Pause(pause) => {
-                    sleep(*pause).await;
+                    (self.pauser)(*pause).await;
                     self.phase = Phase::Fetch;
                 }
             }
@@ -401,26 +406,165 @@ impl LogStream {
             } else {
                 Phase::Done
             }
-        } else if self.entries >= self.limit {
-            Phase::Fetch
-        } else if !self.terminal && self.entries > 0 {
-            // Lines of a live log came: there may be more already.
+        } else if self.entries > 0 {
+            // Lines came, of a full page or of a live log: there may be more
+            // already. The page sent no limit unless the caller named one, so
+            // a full page is not told from another, as in the Go SDK.
             Phase::Fetch
         } else if !self.terminal {
             Phase::Wait
         } else {
             // The activation ended, and its log may be stored a moment after
             // its record: read it again a few times before taking the end of
-            // what is stored as the end of the log.
-            if self.entries > 0 {
-                self.rereads = 0;
-            }
+            // what is stored as the end of the log, 100 ms after this page
+            // and twice as long before each next read. The reads count from
+            // the end, whatever lines come between, so that the follow waits
+            // 700 ms at most once the activation ended.
             self.rereads += 1;
             if self.rereads > MAX_REREADS {
                 Phase::Done
             } else {
-                Phase::Pause(Duration::from_millis(250) * (1 << (self.rereads - 1)))
+                Phase::Pause(FIRST_PAUSE * (1 << (self.rereads - 1)))
             }
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A follower of a log whose activation ended, with the options a caller
+    /// gives by default.
+    fn after_the_end() -> LogStream {
+        let client = Client::builder()
+            .base_url("http://127.0.0.1:9")
+            .tenant("acme")
+            .build()
+            .expect("client");
+        let mut stream = LogStream::new(client, "act-1", LogOptions::default(), true);
+        stream.terminal = true;
+        stream
+    }
+
+    /// A page that held lines may not be the last, full or not: without a
+    /// limit of the caller's, the follower cannot tell a full page, and reads
+    /// the next at once, as the Go SDK does.
+    #[test]
+    fn after_the_end_a_page_with_lines_is_followed_by_the_next_at_once() {
+        let mut stream = after_the_end();
+        stream.entries = 2;
+        stream.last_offset = Some(1);
+        stream.end_of_page(false, Some("2".into()));
+        assert!(matches!(stream.phase, Phase::Fetch));
+        assert_eq!(stream.cursor.as_deref(), Some("2"));
+    }
+
+    /// Once the activation ended, a page without a line is read again three
+    /// times at most, 100 ms after it and twice as long before each next
+    /// read, as the three SDKs do.
+    #[test]
+    fn after_the_end_an_empty_page_is_read_again_three_times_at_most() {
+        let mut stream = after_the_end();
+        let mut pauses = Vec::new();
+        for _ in 0..4 {
+            stream.end_of_page(false, Some("0".into()));
+            pauses.push(match stream.phase {
+                Phase::Pause(pause) => Some(pause),
+                Phase::Done => None,
+                _ => panic!("neither a pause nor the end"),
+            });
+        }
+        let ms = |ms| Some(Duration::from_millis(ms));
+        assert_eq!(pauses, [ms(100), ms(200), ms(400), None]);
+    }
+
+    /// The three reads again count from the end of the activation, whatever
+    /// lines come between, so that the follow waits 700 ms at most after the
+    /// end; a page with lines is followed by the next read at once. The
+    /// scenario of the Go SDK's TestFollowReadsAnEndedLogThreeTimesMoreAtMost:
+    /// pages empty, empty, empty, empty, lines, then empty; an activation
+    /// that runs, runs, then succeeds; a server that answers at once.
+    #[tokio::test]
+    async fn the_reads_after_the_end_count_from_the_end_whatever_lines_come_between() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let pages = AtomicUsize::new(0);
+        Mock::given(method("GET"))
+            .and(path("/v1/tenants/acme/activations/act-1/logs"))
+            .respond_with(move |_: &wiremock::Request| {
+                let body = match pages.fetch_add(1, Ordering::SeqCst) {
+                    4 => concat!(
+                        "{\"offset\":0,\"line\":\"a\"}\n{\"offset\":1,\"line\":\"b\"}\n",
+                        "{\"eof\":false,\"next_cursor\":\"2\",\"truncated\":false}\n"
+                    ),
+                    _ => "{\"eof\":false,\"next_cursor\":\"\",\"truncated\":false}\n",
+                };
+                ResponseTemplate::new(200).set_body_raw(body, "application/x-ndjson")
+            })
+            .mount(&server)
+            .await;
+        let reads = AtomicUsize::new(0);
+        Mock::given(method("GET"))
+            .and(path("/v1/tenants/acme/activations/act-1"))
+            .respond_with(move |_: &wiremock::Request| {
+                let status = match reads.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => "running",
+                    _ => "success",
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "activation_id": "act-1", "tenant": "acme", "namespace": "default",
+                    "function": "hello", "ref": {"function": "hello", "alias": "prod"},
+                    "trigger": {"type": "api", "source": {}},
+                    "status": status, "start_ms": 1, "result_truncated": false
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let client = Client::builder()
+            .base_url(server.uri())
+            .tenant("acme")
+            .build()
+            .expect("client");
+        let mut stream = LogStream::new(client, "act-1", LogOptions::default(), true);
+        let pauses = Arc::new(Mutex::new(Vec::new()));
+        let seen = pauses.clone();
+        stream.pauser = Arc::new(move |pause| {
+            seen.lock().expect("pauses").push(pause);
+            Box::pin(async {})
+        });
+        let entries: Vec<LogEntry> = futures::TryStreamExt::try_collect(stream.into_stream())
+            .await
+            .expect("the log");
+
+        assert_eq!(entries.len(), 2);
+        let ms = Duration::from_millis;
+        assert_eq!(
+            *pauses.lock().expect("pauses"),
+            [ms(100), ms(200), ms(100), ms(200), ms(400)]
+        );
+        let paths: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                r.url
+                    .path()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        let count = |last: &str| paths.iter().filter(|p| *p == last).count();
+        assert_eq!((count("logs"), count("act-1")), (8, 3), "{paths:?}");
     }
 }

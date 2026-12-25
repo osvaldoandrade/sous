@@ -22,7 +22,38 @@ use crate::retry::RetryPolicy;
 use crate::token::{ApiKey, StaticToken, TokenSource, http_url};
 
 /// The user agent of this crate, after the caller's own.
-const SDK_USER_AGENT: &str = concat!("sous-rust/", env!("CARGO_PKG_VERSION"));
+pub(crate) const SDK_USER_AGENT: &str = concat!("sous-rust/", env!("CARGO_PKG_VERSION"));
+
+/// The `User-Agent` of the calls of a client and of the requests of an
+/// API-key source: the caller's own, unless it is blank, then
+/// `sous-rust/<version>`, as the Go SDK writes it.
+pub(crate) fn user_agent(own: Option<&str>) -> Result<HeaderValue> {
+    let value = match own.map(str::trim).filter(|own| !own.is_empty()) {
+        Some(own) => format!("{own} {SDK_USER_AGENT}"),
+        None => SDK_USER_AGENT.to_owned(),
+    };
+    HeaderValue::try_from(value).map_err(|_| {
+        Error::InvalidArgument("the user agent holds characters a header cannot".into())
+    })
+}
+
+/// The header that names a call in the logs of the server.
+const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+
+/// The `X-Request-Id` of the request id `id`: none for an id that is empty
+/// or only white space, as in the Go and TypeScript SDKs, and
+/// [`Error::InvalidArgument`] for one with a character other than visible
+/// ASCII, a space or a tab, which a header cannot hold.
+pub(crate) fn request_id_header(id: &str) -> Result<Option<HeaderValue>> {
+    if id.trim().is_empty() {
+        return Ok(None);
+    }
+    HeaderValue::from_str(id).map(Some).map_err(|_| {
+        Error::InvalidArgument(format!(
+            "the request id {id:?} holds characters a header cannot"
+        ))
+    })
+}
 
 /// The namespace of namespaced calls when none is given.
 pub const DEFAULT_NAMESPACE: &str = "default";
@@ -214,8 +245,8 @@ impl Client {
     }
 
     /// Sends a request, with its token and retries, and returns the answer
-    /// whatever its status.
-    pub(crate) async fn send_raw(&self, request: &Request) -> Result<reqwest::Response> {
+    /// whatever its status, its body read whole.
+    pub(crate) async fn send_raw(&self, request: &Request) -> Result<Answer> {
         let shared = &*self.shared;
         let policy = &shared.retry;
         let tokens = if request.authenticated {
@@ -225,86 +256,101 @@ impl Client {
         };
         let repeatable = request.repeatable();
 
-        let mut token = match tokens {
-            Some(source) => Some(source.token().await?),
-            None => None,
-        };
         let mut attempt: u32 = 1;
         let mut renewed = false;
+        // The token a renewal after a 401 gave, which the next attempt sends
+        // as it is. Every other attempt asks the source, so that one made
+        // after a long wait does not carry a token that expired meanwhile.
+        let mut fresh: Option<String> = None;
         loop {
+            let token = match (fresh.take(), tokens) {
+                (Some(token), _) => Some(token),
+                (None, Some(source)) => Some(source.token().await?),
+                (None, None) => None,
+            };
             let built = self.build(request, token.as_deref())?;
-            match shared.http.execute(built).await {
-                Err(err) => {
-                    if repeatable && attempt < policy.max_attempts() && no_answer(&err) {
+            // The body is read within its attempt. An answer whose body broke
+            // off while it was read is no complete answer, any more than no
+            // answer at all, and a call that may be repeated is repeated
+            // after either. One longer than the client reads ends the call:
+            // the same request would get it again.
+            let complete = match shared.http.execute(built).await {
+                Ok(response) => Answer::read(response).await,
+                Err(err) if no_answer(&err) => Err(Unread::Incomplete(err)),
+                Err(err) => return Err(Error::Http(err)),
+            };
+            let answer = match complete {
+                Ok(answer) => answer,
+                Err(Unread::TooLarge) => {
+                    return Err(Error::AnswerTooLarge {
+                        operation: request.operation,
+                        limit: MAX_ANSWER_BYTES,
+                    });
+                }
+                Err(Unread::Incomplete(err)) => {
+                    if repeatable && attempt < policy.max_attempts() {
                         sleep(policy.backoff(attempt)).await;
                         attempt += 1;
                         continue;
                     }
                     return Err(Error::Http(err));
                 }
-                Ok(answer) => {
-                    let status = answer.status();
-                    let unauthorized = status == StatusCode::UNAUTHORIZED;
-                    let unavailable = matches!(
-                        status,
-                        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-                    );
-                    if !unauthorized && !unavailable {
-                        return Ok(answer);
-                    }
-                    // Through the gateway only its own error asks for a new
-                    // token or for another attempt: any other answer is the
-                    // function's, and is returned as it is. The answer to a
-                    // HEAD has no body to tell the two apart, so it is the
-                    // function's.
-                    let answer = if request.gateway {
-                        if !crate::error::may_be_gateway_error(status.as_u16(), answer.headers()) {
-                            return Ok(answer);
-                        }
-                        let (answer, own_error) = buffer(answer).await?;
-                        if !own_error {
-                            return Ok(answer);
-                        }
-                        answer
-                    } else {
-                        answer
-                    };
-                    if unauthorized {
-                        if !renewed {
-                            if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
-                                renewed = true;
-                                if let Some(fresh) = source.renew(rejected).await? {
-                                    token = Some(fresh);
-                                    continue;
-                                }
-                            }
-                        }
-                        return Ok(answer);
-                    }
-                    if repeatable && attempt < policy.max_attempts() {
-                        if let Some(wait) =
-                            policy.wait_after(crate::error::retry_after(answer.headers()), attempt)
-                        {
-                            drop(answer);
-                            sleep(wait).await;
-                            attempt += 1;
+            };
+            let status = answer.status;
+            let unauthorized = status == StatusCode::UNAUTHORIZED;
+            let unavailable = matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            );
+            if !unauthorized && !unavailable {
+                return Ok(answer);
+            }
+            // Through the gateway only its own error asks for a new token or
+            // for another attempt: any other answer is the function's, and is
+            // returned as it is. The answer to a HEAD has no body to tell the
+            // two apart, so it is the function's.
+            if request.gateway
+                && !crate::error::is_gateway_error(status.as_u16(), &answer.headers, &answer.body)
+            {
+                return Ok(answer);
+            }
+            if unauthorized {
+                if !renewed {
+                    if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
+                        renewed = true;
+                        if let Some(renewal) = source.renew(rejected).await? {
+                            fresh = Some(renewal);
                             continue;
                         }
                     }
-                    return Ok(answer);
+                }
+                return Ok(answer);
+            }
+            if repeatable && attempt < policy.max_attempts() {
+                if let Some(wait) =
+                    policy.wait_after(crate::error::retry_after(&answer.headers), attempt)
+                {
+                    sleep(wait).await;
+                    attempt += 1;
+                    continue;
                 }
             }
+            return Ok(answer);
         }
     }
 
     /// Sends a request and returns an answer in 2xx, or the error of any
     /// other.
-    pub(crate) async fn send(&self, request: &Request) -> Result<reqwest::Response> {
+    pub(crate) async fn send(&self, request: &Request) -> Result<Answer> {
         let answer = self.send_raw(request).await?;
-        if answer.status().is_success() {
+        if answer.status.is_success() {
             Ok(answer)
         } else {
-            Err(Error::from_response(answer).await)
+            Err(Error::from_answer(
+                answer.status.as_u16(),
+                &answer.headers,
+                &answer.body,
+            ))
         }
     }
 
@@ -344,23 +390,53 @@ impl Client {
     }
 }
 
-/// Reads the body of an answer, and returns the answer again with whether
-/// it is the gateway's own error.
-async fn buffer(answer: reqwest::Response) -> Result<(reqwest::Response, bool)> {
-    let status = answer.status();
-    let version = answer.version();
-    let headers = answer.headers().clone();
-    let body = answer.bytes().await?;
-    let own_error = crate::error::is_gateway_error(status.as_u16(), &headers, &body);
-    let mut rebuilt = http::Response::new(body);
-    *rebuilt.status_mut() = status;
-    *rebuilt.version_mut() = version;
-    *rebuilt.headers_mut() = headers;
-    Ok((reqwest::Response::from(rebuilt), own_error))
+/// The most bytes the client reads of an answer, as the Go SDK does.
+const MAX_ANSWER_BYTES: usize = 32 << 20;
+
+/// An answer of the server, its body read whole within its attempt.
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Bytes,
 }
 
-/// Whether a failure of `reqwest` got no answer from the server, so that the
-/// request may be repeated.
+/// Why an attempt has no answer to keep.
+enum Unread {
+    /// No answer came, or its body broke off while it was read, or the HTTP
+    /// client gave up on it: another attempt may get one.
+    Incomplete(reqwest::Error),
+    /// The answer is longer than [`MAX_ANSWER_BYTES`]: another attempt would
+    /// get it again.
+    TooLarge,
+}
+
+impl Answer {
+    /// Reads the body of `response` whole, up to [`MAX_ANSWER_BYTES`]: what
+    /// is past them is not read.
+    async fn read(mut response: reqwest::Response) -> std::result::Result<Answer, Unread> {
+        let length = response.content_length();
+        if length.is_some_and(|length| length > MAX_ANSWER_BYTES as u64) {
+            return Err(Unread::TooLarge);
+        }
+        let status = response.status();
+        let headers = std::mem::take(response.headers_mut());
+        let mut body = Vec::with_capacity(length.map_or(0, |length| length as usize));
+        while let Some(chunk) = response.chunk().await.map_err(Unread::Incomplete)? {
+            if body.len() + chunk.len() > MAX_ANSWER_BYTES {
+                return Err(Unread::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Answer {
+            status,
+            headers,
+            body: Bytes::from(body),
+        })
+    }
+}
+
+/// Whether a failure of `reqwest` to send a request got no answer from the
+/// server, so that the request may be repeated.
 fn no_answer(err: &reqwest::Error) -> bool {
     !err.is_builder()
         && !err.is_redirect()
@@ -390,7 +466,8 @@ pub(crate) struct Request {
     /// `/v1/auth/provider` need none.
     pub(crate) authenticated: bool,
     /// Whether the server honours an `Idempotency-Key` on this call: not on
-    /// the rotation of a signing key, whose answer it never stores.
+    /// the rotation of a signing key, whose answer it never stores. A call
+    /// whose server does not sends none.
     pub(crate) honours_key: bool,
     /// Whether the request goes through the gateway to a function.
     pub(crate) gateway: bool,
@@ -412,23 +489,24 @@ impl Request {
         }
     }
 
-    /// The `Idempotency-Key` of the request. A key that is empty or only spaces
-    /// is none, as it is for the server.
+    /// The `Idempotency-Key` the request sends: none on a call whose server
+    /// does not honour one, whatever the caller set, and none for a key that
+    /// is empty or only spaces, as it is for the server.
     fn key(&self) -> Option<&str> {
+        if !self.honours_key {
+            return None;
+        }
         self.idempotency_key
             .as_deref()
             .filter(|key| !key.trim().is_empty())
     }
 
-    /// Whether repeating the request cannot do its work twice: a request with
-    /// an `Idempotency-Key` the server honours, a GET, PUT or DELETE of the
-    /// control plane, or a GET or HEAD through the gateway, since the function
-    /// behind the other methods may not be idempotent. The rotation of a
-    /// signing key is never repeated.
+    /// Whether repeating the request cannot do its work twice: a request that
+    /// sends an `Idempotency-Key`, a GET, PUT or DELETE of the control plane,
+    /// or a GET or HEAD through the gateway, since the function behind the
+    /// other methods may not be idempotent. The rotation of a signing key, a
+    /// POST that sends no key, is never repeated.
     fn repeatable(&self) -> bool {
-        if !self.honours_key {
-            return false;
-        }
         if self.key().is_some() {
             return true;
         }
@@ -517,8 +595,9 @@ impl<T> Call<T> {
     /// Sends an `Idempotency-Key`: the same request with the same key takes
     /// effect once, and the server answers a repeat with the stored answer. A
     /// call of any method with a key is repeated by the
-    /// [`RetryPolicy`](crate::RetryPolicy); the rotation of a signing key, whose
-    /// server ignores the key, is the exception.
+    /// [`RetryPolicy`](crate::RetryPolicy). The rotation of a signing key,
+    /// whose server does not honour a key, is the exception: it sends none,
+    /// and is never repeated.
     ///
     /// The key must match `^[A-Za-z0-9_-]{8,128}$`. One that is empty or only
     /// spaces counts as none, as it does for the server.
@@ -530,9 +609,21 @@ impl<T> Call<T> {
     }
 
     /// Sends `X-Request-Id`, which the server logs the call under and echoes in
-    /// its errors.
-    pub fn request_id(self, id: impl AsRef<str>) -> Self {
-        self.header("x-request-id", id.as_ref())
+    /// its errors. An id that is empty or only white space sends none. One
+    /// with a character other than visible ASCII, a space or a tab, which a
+    /// header cannot hold, fails the call with [`Error::InvalidArgument`]
+    /// before anything is sent.
+    pub fn request_id(mut self, id: impl AsRef<str>) -> Self {
+        match request_id_header(id.as_ref()) {
+            Ok(Some(value)) => {
+                if let Ok(request) = &mut self.request {
+                    request.headers.insert(X_REQUEST_ID, value);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => self.request = Err(err),
+        }
+        self
     }
 
     /// Makes the call fail with `err` when it is awaited.
@@ -603,7 +694,8 @@ impl<T> Call<T> {
         self
     }
 
-    /// Marks the call as one whose server ignores an `Idempotency-Key`.
+    /// Marks the call as one whose server does not honour an
+    /// `Idempotency-Key`: it sends none, whatever the caller set.
     pub(crate) fn ignores_idempotency_key(mut self) -> Self {
         if let Ok(request) = &mut self.request {
             request.honours_key = false;
@@ -619,9 +711,9 @@ impl<T> Call<T> {
         self
     }
 
-    /// Sends the call and returns its answer, whatever its status: used by the
-    /// streams, which read the body as it comes.
-    pub(crate) async fn response(self) -> Result<reqwest::Response> {
+    /// Sends the call and returns its answer in 2xx, or the error of any
+    /// other: used by the streams of a log, which read the lines of its body.
+    pub(crate) async fn response(self) -> Result<Answer> {
         let request = self.request?;
         self.client.send(&request).await
     }
@@ -635,8 +727,7 @@ impl<T: Send + 'static> IntoFuture for Call<T> {
         Box::pin(async move {
             let request = self.request?;
             let answer = self.client.send(&request).await?;
-            let body = answer.bytes().await?;
-            (self.decode)(request.operation, body)
+            (self.decode)(request.operation, answer.body)
         })
     }
 }
@@ -730,7 +821,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Where the bearer token of each call comes from.
+    /// Where the bearer token of each call comes from. The client asks it
+    /// before each attempt of a call.
     pub fn token_source(mut self, source: impl TokenSource + 'static) -> Self {
         self.tokens = Some(Arc::new(source));
         self.api_key = None;
@@ -773,7 +865,9 @@ impl ClientBuilder {
         self
     }
 
-    /// A user agent put before the crate's own `sous-rust/<version>`.
+    /// A user agent put before the crate's own `sous-rust/<version>`, in the
+    /// calls of the client and in the requests of the source of
+    /// [`api_key`](ClientBuilder::api_key).
     pub fn user_agent(mut self, user_agent: impl Into<String>) -> Self {
         self.user_agent = Some(user_agent.into());
         self
@@ -803,10 +897,13 @@ impl ClientBuilder {
             Some(http) => (http, false),
             None => (default_http_client()?, true),
         };
+        let user_agent = user_agent(self.user_agent.as_deref())?;
+        // The source of an API key names the client as its calls do.
         let tokens = match (self.tokens, self.api_key) {
             (Some(tokens), _) => Some(tokens),
             (None, Some(key)) => {
-                let mut source = ApiKey::from_provider(base_url.as_str(), key)?;
+                let mut source = ApiKey::from_provider(base_url.as_str(), key)?
+                    .naming_the_client(user_agent.clone());
                 if own {
                     source = source.sharing_own_client(&http);
                 }
@@ -814,13 +911,6 @@ impl ClientBuilder {
             }
             (None, None) => None,
         };
-        let user_agent = match self.user_agent.filter(|ua| !ua.trim().is_empty()) {
-            Some(prefix) => format!("{} {SDK_USER_AGENT}", prefix.trim()),
-            None => SDK_USER_AGENT.to_owned(),
-        };
-        let user_agent = HeaderValue::try_from(user_agent).map_err(|_| {
-            Error::InvalidArgument("the user agent holds characters a header cannot".into())
-        })?;
         Ok(Client {
             shared: Arc::new(Shared {
                 base_url,

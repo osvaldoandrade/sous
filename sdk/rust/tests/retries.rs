@@ -1,5 +1,5 @@
 //! A call is repeated only when repeating it cannot do the work twice, and
-//! only after a network failure, 429 or 503.
+//! only after an attempt that got no complete answer, 429 or 503.
 
 mod common;
 
@@ -336,6 +336,29 @@ async fn the_rotation_of_a_signing_key_is_never_repeated() {
     assert_eq!(count(&server).await, 1);
 }
 
+/// The server does not honour an `Idempotency-Key` on a rotation, whose
+/// answer holds the private key and is never stored: the call sends none,
+/// whatever the caller set, as the Go SDK does.
+#[tokio::test]
+async fn the_rotation_of_a_signing_key_sends_no_idempotency_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(503).set_body_json(envelope("CS_STORAGE_UNAVAILABLE", "down")),
+        )
+        .mount(&server)
+        .await;
+    client(&server)
+        .signing_keys()
+        .rotate()
+        .idempotency_key("rotate-key-1")
+        .await
+        .expect_err("503");
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers.get("idempotency-key"), None);
+}
+
 #[tokio::test]
 async fn a_call_is_never_repeated_after_500_or_504() {
     for status in [500, 504] {
@@ -371,6 +394,24 @@ async fn three_attempts_in_all_by_default_and_one_turns_retries_off() {
         .expect("client");
     client.health().live().await.expect_err("503");
     assert_eq!(count(&server).await, 1);
+}
+
+/// A policy of 0 attempts is the default of 3, as in the Go SDK.
+#[tokio::test]
+async fn a_policy_of_zero_attempts_makes_three() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(503).set_body_json(envelope("CS_CODEQ_UNAVAILABLE", "down")),
+        )
+        .mount(&server)
+        .await;
+    let client = builder(&server)
+        .retry(RetryPolicy::new(0).with_backoff(Duration::from_millis(1), Duration::from_millis(5)))
+        .build()
+        .expect("client");
+    client.health().live().await.expect_err("503");
+    assert_eq!(count(&server).await, 3);
 }
 
 #[tokio::test]
@@ -421,6 +462,144 @@ async fn a_network_failure_is_repeated_for_a_post_only_with_a_key() {
         .expect_err("not a subscription");
     assert!(matches!(err, Error::Decode { .. }), "{err:?}");
     assert_eq!(accepted.load(Ordering::SeqCst), 2);
+}
+
+/// An answer whose body broke off while it was read is no complete answer:
+/// a call that may be repeated is repeated, as after a network failure.
+#[tokio::test]
+async fn a_get_is_repeated_after_an_answer_whose_body_broke_off() {
+    let (url, accepted) = scripted_server(vec![Connection::Break, Connection::Break]).await;
+    let client = Client::builder()
+        .base_url(url)
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let status = client.health().live().await.expect("the third answer");
+    assert_eq!(status.status, "ok");
+    assert_eq!(accepted.load(Ordering::SeqCst), 3);
+}
+
+/// Through the gateway too: an answer of the function that broke off is no
+/// answer of the function.
+#[tokio::test]
+async fn through_the_gateway_a_get_is_repeated_after_an_answer_whose_body_broke_off() {
+    let (url, accepted) = scripted_server(vec![Connection::Break]).await;
+    let client = Client::builder()
+        .base_url(url.as_str())
+        .gateway_url(url.as_str())
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let answer = client
+        .invocations()
+        .http(Method::GET, "hello", "prod")
+        .await
+        .expect("the second answer");
+    assert_eq!(answer.text(), r#"{"status":"ok"}"#);
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+}
+
+/// A call that must not be sent twice is not, and its error is that of the
+/// body. The last attempt of a call that may be repeated ends the same way.
+#[tokio::test]
+async fn an_answer_whose_body_broke_off_is_repeated_for_a_post_only_with_a_key() {
+    let client_of = |url: String| {
+        Client::builder()
+            .base_url(url)
+            .tenant("acme")
+            .retry(fast_retries())
+            .build()
+            .expect("client")
+    };
+    let (url, accepted) = scripted_server(vec![Connection::Break]).await;
+    let err = client_of(url)
+        .subscriptions()
+        .disable("orders")
+        .await
+        .expect_err("broke off");
+    assert!(matches!(err, Error::Http(_)), "{err:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    let (url, accepted) = scripted_server(vec![Connection::Break]).await;
+    // The answer is no subscription, so it fails to decode: what counts is
+    // that the call was repeated.
+    let err = client_of(url)
+        .subscriptions()
+        .disable("orders")
+        .idempotency_key("disable-orders-1")
+        .await
+        .expect_err("not a subscription");
+    assert!(matches!(err, Error::Decode { .. }), "{err:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+
+    let (url, accepted) = scripted_server(vec![Connection::Break; 3]).await;
+    let err = client_of(url)
+        .health()
+        .live()
+        .await
+        .expect_err("broke off three times");
+    assert!(matches!(err, Error::Http(_)), "{err:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 3);
+}
+
+/// The most bytes the client reads of an answer, as the Go SDK does.
+const MAX_ANSWER_BYTES: usize = 32 << 20;
+
+/// What a call through the gateway gave: the length of the body it read, or
+/// its error, which is `Error::AnswerTooLarge` for an answer too long.
+fn read_or_failed(outcome: &sous_client::Result<sous_client::services::WebResponse>) -> String {
+    match outcome {
+        Ok(answer) => format!("read {} bytes", answer.body.len()),
+        Err(err @ Error::AnswerTooLarge { limit, .. }) => {
+            assert_eq!(*limit, MAX_ANSWER_BYTES);
+            err.to_string()
+        }
+        Err(err) => format!("{err:?}"),
+    }
+}
+
+/// The client reads 32 MiB of an answer at most, as the Go SDK does: a
+/// longer one is an error, and the call is not repeated, since the same
+/// request would get the same answer. An answer of 32 MiB is read.
+#[tokio::test]
+async fn an_answer_longer_than_the_client_reads_ends_the_call_at_once() {
+    let too_long = format!(
+        "the answer to invokeWebGet is larger than the {MAX_ANSWER_BYTES} bytes the client reads"
+    );
+    for (size, want) in [
+        (MAX_ANSWER_BYTES + 1, too_long.clone()),
+        (MAX_ANSWER_BYTES, format!("read {MAX_ANSWER_BYTES} bytes")),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_raw(vec![b'a'; size], "text/plain"))
+            .mount(&server)
+            .await;
+        let outcome = client(&server)
+            .invocations()
+            .http(Method::GET, "hello", "prod")
+            .await;
+        assert_eq!(read_or_failed(&outcome), want);
+        assert_eq!(count(&server).await, 1, "{size} bytes");
+    }
+
+    // An answer without a length is read up to the bound, and no further.
+    let (url, accepted) = scripted_server(vec![Connection::Chunked(MAX_ANSWER_BYTES + 1)]).await;
+    let client = Client::builder()
+        .base_url(url.as_str())
+        .gateway_url(url.as_str())
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let outcome = client
+        .invocations()
+        .http(Method::GET, "hello", "prod")
+        .await;
+    assert_eq!(read_or_failed(&outcome), too_long);
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }
 
 /// A token source whose first token is refused, and that counts renewals.
@@ -497,6 +676,102 @@ async fn a_second_401_is_the_error() {
     assert_eq!(err.code(), Some(&ErrorCode::AuthnInvalidToken));
     assert_eq!(source.renewals.load(Ordering::SeqCst), 1);
     assert_eq!(count(&server).await, 2);
+}
+
+/// A source that gives another token each time it is asked, `t1`, `t2` and
+/// on, and `renewed` after a 401.
+#[derive(Default)]
+struct Counting {
+    asked: AtomicUsize,
+}
+
+impl TokenSource for Counting {
+    fn token(&self) -> BoxFuture<'_, sous_client::Result<String>> {
+        Box::pin(async move {
+            let n = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(format!("t{n}"))
+        })
+    }
+
+    fn renew<'a>(
+        &'a self,
+        _rejected: &'a str,
+    ) -> BoxFuture<'a, sous_client::Result<Option<String>>> {
+        Box::pin(async { Ok(Some("renewed".to_owned())) })
+    }
+}
+
+/// The tokens the requests the server received carried, in order.
+async fn bearers(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let value = r.headers.get("authorization");
+            value.and_then(|v| v.to_str().ok()).unwrap_or("").to_owned()
+        })
+        .collect()
+}
+
+/// The client asks the source for the token before each attempt, as the Go
+/// and TypeScript SDKs do, so that an attempt after a long wait does not
+/// carry a token that expired meanwhile. The attempt after a 401 sends the
+/// token the renewal gave.
+#[tokio::test]
+async fn each_attempt_asks_the_source_for_its_token() {
+    let me = ResponseTemplate::new(200).set_body_json(json!({
+        "sub": "u1", "tenant": "acme", "roles": [], "expires_at": 9
+    }));
+    let server = MockServer::start().await;
+    answers(&server, "GET", &[503, 429], me.clone()).await;
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .token_source(Counting::default())
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    client.auth().whoami().await.expect("the third attempt");
+    assert_eq!(
+        bearers(&server).await,
+        ["Bearer t1", "Bearer t2", "Bearer t3"]
+    );
+
+    let server = MockServer::start().await;
+    for (priority, status) in [(1, 401), (2, 503)] {
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_json(envelope("CS_AUTHN_EXPIRED_TOKEN", "no")),
+            )
+            .up_to_n_times(1)
+            .with_priority(priority)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .respond_with(me)
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .token_source(Counting::default())
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    client
+        .auth()
+        .whoami()
+        .await
+        .expect("the attempt after the 503");
+    assert_eq!(
+        bearers(&server).await,
+        ["Bearer t1", "Bearer renewed", "Bearer t2"]
+    );
 }
 
 #[tokio::test]

@@ -244,7 +244,8 @@ pub struct LogOptions {
     /// The cursor to start at, from a previous page; the start of the log
     /// when `None`.
     pub cursor: Option<String>,
-    /// The number of lines of a page, 1 to 500; 100 when `None`.
+    /// The number of lines of a page, 1 to 500. When `None`, a page sends no
+    /// `limit`, and the server pages by its own.
     pub limit: Option<u32>,
     /// For [`Logs::follow`](crate::services::Logs::follow): how long the
     /// server holds each read of the log while there is no line, at most 60

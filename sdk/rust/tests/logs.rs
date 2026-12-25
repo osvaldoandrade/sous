@@ -195,6 +195,47 @@ async fn a_line_of_an_unknown_kind_is_skipped() {
     assert_eq!(lines(&followed), [(0, "a"), (1, "b")]);
 }
 
+/// A page of a log sends a `limit` only when the caller names one, as the
+/// Go and TypeScript SDKs do: the server pages by its own otherwise.
+#[tokio::test]
+async fn a_page_of_a_log_sends_a_limit_only_when_the_caller_names_one() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .respond_with(ndjson(&[(0, "a")], true, "1"))
+        .mount(&server)
+        .await;
+    let logs = client(&server).logs();
+    let limit = |limit| LogOptions {
+        limit,
+        ..Default::default()
+    };
+    for options in [limit(None), limit(Some(7))] {
+        let listed: Vec<LogEntry> = logs
+            .list("act-1", options.clone())
+            .try_collect()
+            .await
+            .expect("list");
+        let followed: Vec<LogEntry> = logs
+            .follow("act-1", options)
+            .try_collect()
+            .await
+            .expect("follow");
+        assert_eq!(lines(&listed), lines(&followed));
+    }
+    let limits: Vec<Option<String>> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let limit = r.url.query_pairs().find(|(k, _)| k == "limit");
+            limit.map(|(_, v)| v.into_owned())
+        })
+        .collect();
+    assert_eq!(limits, [None, None, Some("7".into()), Some("7".into())]);
+}
+
 #[tokio::test]
 async fn list_ends_at_an_empty_page() {
     let server = MockServer::start().await;

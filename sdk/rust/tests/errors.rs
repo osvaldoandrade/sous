@@ -154,6 +154,34 @@ async fn retry_after_and_an_unknown_code_are_kept() {
     assert_eq!(err.request_id(), Some("req_test"));
 }
 
+/// The `retry_after` of an error is what the three SDKs read of the header:
+/// none for a number that is not digits alone, and a day at most.
+#[tokio::test]
+async fn the_retry_after_of_an_error_is_digits_alone_and_a_day_at_most() {
+    for (header, want) in [
+        ("+3", None),
+        ("3.5", None),
+        ("100000", Some(Duration::from_secs(86_400))),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("retry-after", header)
+                    .set_body_json(envelope("CS_RATE_LIMITED", "slow down")),
+            )
+            .mount(&server)
+            .await;
+        // A POST without a key is not repeated: the first answer is the error.
+        let err = client(&server)
+            .subscriptions()
+            .enable("orders")
+            .await
+            .expect_err("429");
+        assert_eq!(err.retry_after(), want, "Retry-After: {header}");
+    }
+}
+
 #[tokio::test]
 async fn a_workflow_that_breaks_replay_lists_its_violations() {
     let server = MockServer::start().await;
