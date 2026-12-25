@@ -93,6 +93,31 @@ type DeployResult struct {
 	Alias string
 }
 
+// stringList is a list of strings of manifest.json. An item that is null is
+// no string, and is refused, as the TypeScript and Rust SDKs refuse it:
+// encoding/json would read it as "". A list that is null is absent.
+type stringList []string
+
+func (l *stringList) UnmarshalJSON(raw []byte) error {
+	var items []*string
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return err
+	}
+	if items == nil {
+		*l = nil
+		return nil
+	}
+	list := make(stringList, len(items))
+	for i, item := range items {
+		if item == nil {
+			return fmt.Errorf("item %d of a list is null, not a string", i)
+		}
+		list[i] = *item
+	}
+	*l = list
+	return nil
+}
+
 // manifest is what Deploy reads of manifest.json: the name of the function,
 // which the server does not read, the fields that the server fills a
 // configuration in with, and those that name files.
@@ -108,18 +133,18 @@ type manifest struct {
 	} `json:"limits"`
 	Capabilities struct {
 		KV struct {
-			Prefixes []string `json:"prefixes"`
-			Ops      []string `json:"ops"`
+			Prefixes stringList `json:"prefixes"`
+			Ops      stringList `json:"ops"`
 		} `json:"kv"`
 		CodeQ struct {
-			PublishTopics []string `json:"publishTopics"`
+			PublishTopics stringList `json:"publishTopics"`
 		} `json:"codeq"`
 		HTTP struct {
-			AllowHosts []string `json:"allowHosts"`
-			TimeoutMS  int      `json:"timeoutMs"`
+			AllowHosts stringList `json:"allowHosts"`
+			TimeoutMS  int        `json:"timeoutMs"`
 		} `json:"http"`
 		Invoke struct {
-			Functions []string `json:"functions"`
+			Functions stringList `json:"functions"`
 		} `json:"invoke"`
 	} `json:"capabilities"`
 	Imports map[string]struct {

@@ -332,6 +332,10 @@ func TestDeployRefusesWhatItCannotPublish(t *testing.T) {
 			check: func(err error) bool { var kind *json.UnmarshalTypeError; return errors.As(err, &kind) },
 		},
 		{
+			name: "a null in a list", files: map[string]string{"manifest.json": `{"capabilities":{"kv":{"prefixes":["a/",null]}}}`, "function.js": "x"},
+			check: func(err error) bool { return err != nil && strings.Contains(err.Error(), "null") },
+		},
+		{
 			name: "an unknown runtime", files: map[string]string{"manifest.json": `{"runtime":"cs-cobol"}`},
 			check: func(err error) bool { return errors.Is(err, ErrInvalidArgument) },
 		},
