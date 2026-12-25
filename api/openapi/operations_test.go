@@ -104,6 +104,7 @@ var operations = map[string]operation{
 	"createSchedule":      {request: typeOf[api.CreateScheduleRequest](), answers: answer[api.Schedule]("201"), errors: createErrors},
 	"listSchedules":       {answers: answer[api.List[api.Schedule]]("200"), errors: writeErrors},
 	"getSchedule":         {answers: answer[api.Schedule]("200"), errors: readErrors},
+	"updateSchedule":      {request: typeOf[api.UpdateScheduleRequest](), answers: answer[api.Schedule]("200"), errors: []int{400, 401, 403, 404, 409, 413, 500, 503}},
 	"deleteSchedule":      {answers: noContent(), errors: readErrors},
 	"createWorkerBinding": {request: typeOf[api.CreateWorkerBindingRequest](), answers: answer[api.WorkerBinding]("201"), errors: createErrors},
 	"listWorkerBindings":  {answers: answer[api.List[api.WorkerBinding]]("200"), errors: writeErrors},

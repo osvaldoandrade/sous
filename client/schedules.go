@@ -12,7 +12,9 @@ import (
 // a function at an interval or on a cron rule.
 type SchedulesService struct{ c *Client }
 
-// Create creates a schedule, or replaces the schedule of the same name.
+// Create creates a schedule. A name that is taken is an *APIError
+// CS_ALREADY_EXISTS (IsConflict), and changes nothing: Update changes a
+// schedule.
 func (s *SchedulesService) Create(ctx context.Context, req api.CreateScheduleRequest, opts ...CallOption) (api.Schedule, error) {
 	var out api.Schedule
 	path, err := s.c.namespacePath("/schedules")
@@ -45,6 +47,20 @@ func (s *SchedulesService) Get(ctx context.Context, name string, opts ...CallOpt
 		return out, err
 	}
 	err = s.c.t.get(ctx, path, nil, &out, opts)
+	return out, err
+}
+
+// Update replaces the rule, the overlap policy, the function and the payload
+// of a schedule, where a field left out takes its default as on Create; its
+// name, time of creation and whether it is enabled stay. A schedule that does
+// not exist is an *APIError CS_NOT_FOUND (IsNotFound): Update creates none.
+func (s *SchedulesService) Update(ctx context.Context, name string, req api.UpdateScheduleRequest, opts ...CallOption) (api.Schedule, error) {
+	var out api.Schedule
+	path, err := s.c.namespacePath("/schedules/%s", name)
+	if err != nil {
+		return out, err
+	}
+	err = s.c.t.doJSON(ctx, &call{method: http.MethodPut, path: path}, req, &out, opts)
 	return out, err
 }
 

@@ -146,6 +146,7 @@ Each SDK has a test that reads `api/openapi/openapi.json` and fails when an oper
 | `Schedules` | `Create` | `createSchedule` |
 | | `List`, `ListPage` | `listSchedules` |
 | | `Get` | `getSchedule` |
+| | `Update` | `updateSchedule` |
 | | `Delete` | `deleteSchedule` |
 | `Workers` | `Create` | `createWorkerBinding` |
 | | `List`, `ListPage` | `listWorkerBindings` |

@@ -250,6 +250,7 @@ runner turns what its SDK returns into that JSON. A result of `none` is
 | `schedules.list` | `query?` | `limit` | array of `api.Schedule` |
 | `schedules.listPage` | `query?` | `limit`, `cursor` | `api.List[api.Schedule]` |
 | `schedules.get` | `name` | | `api.Schedule` |
+| `schedules.update` | `name`, `body`, `idempotency_key?` | | `api.Schedule` |
 | `schedules.delete` | `name` | | none |
 | `workers.create` | `body`, `idempotency_key?` | | `api.WorkerBinding` |
 | `workers.list` | `query?` | `limit` | array of `api.WorkerBinding` |

@@ -78,6 +78,36 @@ pub struct CreateScheduleRequest {
     pub jitter_ms: Option<i64>,
 }
 
+/// Schema `UpdateScheduleRequest`: the body of `updateSchedule`. A field left
+/// `None` takes its default, as on create.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct UpdateScheduleRequest {
+    /// For an interval schedule, 1 to 86400. Not with `cron`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_seconds: Option<i64>,
+    /// `skip` when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap_policy: Option<OverlapPolicy>,
+    /// The function to run.
+    pub r#ref: FunctionRef,
+    /// The event the function receives, any JSON value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<serde_json::Value>,
+    /// `cron` when `cron` is set and `interval` otherwise, unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ScheduleKind>,
+    /// A 5-field cron rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
+    /// The IANA time zone of the cron rule; UTC when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tz: Option<String>,
+    /// Up to 3600000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jitter_ms: Option<i64>,
+}
+
 /// Schema `Schedule`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

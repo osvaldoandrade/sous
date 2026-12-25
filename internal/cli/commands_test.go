@@ -121,6 +121,18 @@ func TestEveryCommandSendsItsRequest(t *testing.T) {
 		},
 		{"schedule list", []string{"schedule", "list"}, route{"GET", nsPath + "/schedules", 200, `{"items":[` + schedule + `],"next_cursor":""}`}, "", "tick"},
 		{"schedule get", []string{"schedule", "get", "tick"}, route{"GET", nsPath + "/schedules/tick", 200, schedule}, "", "tick"},
+		{
+			"schedule update",
+			[]string{"schedule", "update", "tick", "--function", "hello@3", "--cron", "0 4 * * *", "--tz", "UTC", "--overlap", "queue", "--jitter", "2s", "--data", `{"k":2}`},
+			route{"PUT", nsPath + "/schedules/tick", 200, schedule},
+			`{"every_seconds":0,"overlap_policy":"queue","ref":{"function":"hello","version":3},"payload":{"k":2},"cron":"0 4 * * *","tz":"UTC","jitter_ms":2000}`, "every 30s",
+		},
+		{
+			"schedule update replaces what its flags leave out",
+			[]string{"schedule", "update", "tick", "--function", "hello@prod", "--every", "45s"},
+			route{"PUT", nsPath + "/schedules/tick", 200, schedule},
+			`{"every_seconds":45,"overlap_policy":"skip","ref":{"function":"hello","alias":"prod"},"payload":null}`, "tick",
+		},
 		{"schedule delete", []string{"schedule", "delete", "tick"}, route{"DELETE", nsPath + "/schedules/tick", 204, ""}, "", "schedule tick"},
 		{
 			"subscription create",

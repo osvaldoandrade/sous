@@ -65,6 +65,7 @@ var mirrors = map[string]reflect.Type{
 	"ActivationTreeNode":            reflect.TypeFor[api.ActivationTreeNode](),
 	"ScheduleRef":                   reflect.TypeFor[api.FunctionRef](),
 	"CreateScheduleRequest":         reflect.TypeFor[api.CreateScheduleRequest](),
+	"UpdateScheduleRequest":         reflect.TypeFor[api.UpdateScheduleRequest](),
 	"Schedule":                      reflect.TypeFor[api.Schedule](),
 	"ScheduleList":                  reflect.TypeFor[api.List[api.Schedule]](),
 	"WorkerBindingRef":              reflect.TypeFor[api.FunctionRef](),

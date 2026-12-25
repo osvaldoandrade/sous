@@ -146,7 +146,7 @@ let all: Vec<_> = client.functions().list(ListOptions::default()).try_collect().
 | `invocations()` | `sync`, `async_`, `wait`, `http` | `invokeFunction`, `getActivation` with `?wait=`, `invokeWeb*` |
 | `activations()` | `list`, `list_page`, `get`, `tree` | `listActivations`, `getActivation`, `getActivationTree` |
 | `logs()` | `list`, `list_page`, `follow` | `getActivationLogs` |
-| `schedules()` | `create`, `list`, `list_page`, `get`, `delete` | `createSchedule`, `listSchedules`, `getSchedule`, `deleteSchedule` |
+| `schedules()` | `create`, `list`, `list_page`, `get`, `update`, `delete` | `createSchedule`, `listSchedules`, `getSchedule`, `updateSchedule`, `deleteSchedule` |
 | `workers()` | `create`, `list`, `list_page`, `get`, `update`, `delete` | `createWorkerBinding`, `listWorkerBindings`, `getWorkerBinding`, `updateWorkerBinding`, `deleteWorkerBinding` |
 | `subscriptions()` | `create`, `list`, `list_page`, `get`, `update`, `delete`, `enable`, `disable` | `createSubscription`, `listSubscriptions`, `getSubscription`, `updateSubscription`, `deleteSubscription`, `enableSubscription`, `disableSubscription` |
 | `egress()` | `get`, `put` | `getEgressPolicy`, `putEgressPolicy` |

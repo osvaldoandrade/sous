@@ -150,6 +150,9 @@ func coverage() []covered {
 		{"listSchedules", "Schedules.List", func(ctx context.Context, c *Client) error { return drain(c.Schedules.List(ctx, none)) }},
 		{"listSchedules", "Schedules.ListPage", func(ctx context.Context, c *Client) error { return errOf(c.Schedules.ListPage(ctx, none)) }},
 		{"getSchedule", "Schedules.Get", func(ctx context.Context, c *Client) error { return errOf(c.Schedules.Get(ctx, "nightly")) }},
+		{"updateSchedule", "Schedules.Update", func(ctx context.Context, c *Client) error {
+			return errOf(c.Schedules.Update(ctx, "nightly", api.UpdateScheduleRequest{}))
+		}},
 		{"deleteSchedule", "Schedules.Delete", func(ctx context.Context, c *Client) error { return c.Schedules.Delete(ctx, "nightly") }},
 		{"createWorkerBinding", "Workers.Create", func(ctx context.Context, c *Client) error {
 			return errOf(c.Workers.Create(ctx, api.CreateWorkerBindingRequest{Name: "orders"}))

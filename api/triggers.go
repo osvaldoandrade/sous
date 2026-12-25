@@ -20,9 +20,31 @@ type CreateScheduleRequest struct {
 	JitterMs int64  `json:"jitter_ms,omitempty"`
 }
 
+// UpdateScheduleRequest is the body of PUT .../schedules/{name}. It replaces
+// the rule of the schedule, its overlap policy, its function and its payload,
+// and a field left out takes its default as on create; the name, the time of
+// creation and whether the schedule is enabled stay.
+type UpdateScheduleRequest struct {
+	// EverySeconds is the interval of an interval schedule.
+	EverySeconds int `json:"every_seconds"`
+	// OverlapPolicy is skip (also when empty), queue or parallel.
+	OverlapPolicy string      `json:"overlap_policy"`
+	Ref           FunctionRef `json:"ref"`
+	// Payload is the event the function receives, any JSON value.
+	Payload any `json:"payload"`
+	// Kind is interval or cron. When empty it is cron if Cron is set, and
+	// interval otherwise.
+	Kind string `json:"kind,omitempty"`
+	// Cron is a 5-field cron rule, for kind cron.
+	Cron string `json:"cron,omitempty"`
+	// TZ is the IANA time zone of the cron rule, UTC when empty.
+	TZ       string `json:"tz,omitempty"`
+	JitterMs int64  `json:"jitter_ms,omitempty"`
+}
+
 // Schedule runs a function at an interval or on a cron rule. It is the answer
-// of POST .../schedules and GET .../schedules/{name}, and an item of GET
-// .../schedules.
+// of POST .../schedules and of GET and PUT .../schedules/{name}, and an item
+// of GET .../schedules.
 type Schedule struct {
 	Tenant        string      `json:"tenant"`
 	Namespace     string      `json:"namespace"`

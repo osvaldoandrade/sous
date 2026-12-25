@@ -204,7 +204,7 @@ func (s *Service) committed(ctx context.Context, action string, rec domain.Sched
 
 // taken is the refusal of a name that a schedule has.
 func taken(name string) error {
-	return domain.Exists(fmt.Sprintf("a schedule named %q exists: delete it first to change it", name))
+	return domain.Exists(fmt.Sprintf("a schedule named %q exists: change it with PUT", name))
 }
 
 // Delete deletes the schedule and stops its ticks. It does not wait for the

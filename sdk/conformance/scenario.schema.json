@@ -60,7 +60,7 @@
             "invocations.async", "invocations.http", "invocations.sync", "invocations.wait",
             "logs.follow", "logs.list", "logs.listPage",
             "namespaces.list", "namespaces.listPage",
-            "schedules.create", "schedules.delete", "schedules.get", "schedules.list", "schedules.listPage",
+            "schedules.create", "schedules.delete", "schedules.get", "schedules.list", "schedules.listPage", "schedules.update",
             "signingKeys.active", "signingKeys.revoke", "signingKeys.rotate",
             "subscriptions.create", "subscriptions.delete", "subscriptions.disable", "subscriptions.enable", "subscriptions.get", "subscriptions.list", "subscriptions.listPage", "subscriptions.update",
             "versions.get", "versions.list", "versions.listPage", "versions.publish", "versions.sbom",

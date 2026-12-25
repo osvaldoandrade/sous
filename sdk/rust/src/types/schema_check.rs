@@ -77,6 +77,7 @@ fn rust_schema(name: &str) -> Option<Value> {
         "ActivationTreeNode" => schema::<ActivationTreeNode>(),
         "ScheduleRef" => schema::<ScheduleRef>(),
         "CreateScheduleRequest" => schema::<CreateScheduleRequest>(),
+        "UpdateScheduleRequest" => schema::<UpdateScheduleRequest>(),
         "Schedule" => schema::<Schedule>(),
         "ScheduleList" => schema::<List<Schedule>>(),
         "WorkerBindingRef" => schema::<WorkerBindingRef>(),
