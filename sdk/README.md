@@ -122,7 +122,7 @@ Every list route pages with `?limit=&cursor=` and answers `{items, next_cursor}`
 | every item, page after page | `List(ctx, opts) iter.Seq2[T, error]` | `list(opts): AsyncIterable<T>` | `list(opts) -> impl Stream<Item = Result<T>>` |
 | one page | `ListPage(ctx, opts) (api.List[T], error)` | `listPage(opts): Promise<List<T>>` | `list_page(opts) -> Result<List<T>>` |
 
-`ListPage` returns the answer of its operation. The log of an activation pages by line offsets instead, so its methods differ:
+`List` ends at a page without a `next_cursor`, and at one that names its own cursor as the next, so that a server that repeats itself is not read for ever. `ListPage` returns the answer of its operation. The log of an activation pages by line offsets instead, so its methods differ:
 - `Logs.ListPage` returns the operation's JSON answer, `ActivationLogs`: `chunks`, `next_cursor` and `truncated`;
 - `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. `List` ends at the end of the log, and `Follow` also waits while the activation runs, each read of the log held by the server until there is a line (`wait`), and reads the activation after a page without one. An activation without a record (`CS_NOT_FOUND`) ends `Follow` with that error, unless it read a line or started from a cursor: then it goes on. The error proves neither that the activation does not exist nor that its function ended, and going on does not prove that it runs. `Follow` sets no limit of its own: the caller ends it, with the context in Go, the signal in TypeScript, or by dropping the stream in Rust.
 
