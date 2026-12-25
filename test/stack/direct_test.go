@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/sous/client"
 )
 
 // spinning is a function that never returns.
@@ -63,6 +65,8 @@ func TestRolesInSeparateProcesses(t *testing.T) {
 		in.env = append(in.env, "CS_INVOKER_TENANT_INFLIGHT=1")
 		return config
 	})
+	// The test counts the invocations of its tenant: it must be alone in it.
+	in.asAdmin()
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	hello, slow, spin := "hello_"+suffix, "slow_"+suffix, "spin_"+suffix
 	in.create(hello, `export default async function(event, ctx){ cs.log.info("hi"); return { statusCode: 200, body: "from the invoker" }; }`)
@@ -141,6 +145,25 @@ func TestRolesInSeparateProcesses(t *testing.T) {
 	in.startProcess(0)
 	in.awaitReady()
 	in.wantAnswer(hello, "from the invoker")
+}
+
+// asAdmin makes the calls of the test those of the admin tenant of the
+// stack, to which no stack test leaves queued work. A test that counts the
+// invocations of its tenant needs one: the stack outlives its tests, and the
+// work of the dev tenant that earlier tests left on the queues of the
+// installation, such as the ticks of a schedule that a failed test did not
+// delete, runs in every installation that follows.
+func (in *installation) asAdmin() {
+	in.t.Helper()
+	tokens, err := client.NewAPIKeySource(stackEnv(in.t, "SOUS_STACK_ADMIN_CREDENTIAL"), client.APIKeyOptions{BaseURL: in.control})
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	token, err := tokens.Token(context.Background())
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	in.tenant, in.token = stackEnv(in.t, "SOUS_STACK_ADMIN_TENANT"), token
 }
 
 // Work that nobody waits for is retried: a function that fails once, with
@@ -321,6 +344,7 @@ func TestAScheduleTicksAcrossARestart(t *testing.T) {
 	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/schedules", map[string]any{
 		"name": name, "every_seconds": int(every / time.Second), "overlap_policy": "parallel", "ref": map[string]any{"function": name, "alias": "prod"},
 	}, nil)
+	in.deleteLater("/namespaces/default/schedules/" + name)
 	created := time.Now()
 
 	// A new schedule waits for its first slot.
@@ -393,6 +417,7 @@ func TestAScheduleFollowsItsUpdateOnTheRealQueue(t *testing.T) {
 	daily["name"] = name
 	var created scheduleAnswer
 	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/schedules", daily, &created)
+	in.deleteLater(path)
 	time.Sleep(2 * every)
 	if n := in.count(first); n != 0 {
 		t.Fatalf("%d ticks of a schedule that ticks once a day", n)

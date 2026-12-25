@@ -148,10 +148,15 @@ func (in *installation) startProcess(i int) {
 	in.running[i] = cmd
 }
 
+// startupWait is how long the processes of an installation are given to
+// answer at /readyz. They take a second or two; on a machine busy with other
+// builds and suites they have taken more than thirty.
+const startupWait = 90 * time.Second
+
 func (in *installation) awaitReady() {
 	in.t.Helper()
 	for _, url := range in.ready {
-		in.eventually("ready at "+url, func() error {
+		in.eventuallyWithin(startupWait, "ready at "+url, func() error {
 			resp, err := http.Get(url)
 			if err != nil {
 				return err
@@ -189,17 +194,48 @@ func (in *installation) killProcess(i int) {
 
 func (in *installation) eventually(what string, check func() error) {
 	in.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	in.eventuallyWithin(30*time.Second, what, check)
+}
+
+// eventuallyWithin runs check until it succeeds, for limit at the most.
+func (in *installation) eventuallyWithin(limit time.Duration, what string, check func() error) {
+	in.t.Helper()
+	deadline := time.Now().Add(limit)
 	for {
 		err := check()
 		if err == nil {
 			return
 		}
 		if time.Now().After(deadline) {
-			in.t.Fatalf("not %s after 30s: %v", what, err)
+			in.t.Fatalf("not %s after %v: %v", what, limit, err)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// deleteLater deletes what path names, under the tenant of the
+// installation, when the test ends, however it ends. The stack outlives its
+// tests: a schedule or a subscription that a test that failed left behind
+// would go on running in the installations of the tests that follow, as
+// work of their tenant. One that is gone already is fine, and so is a
+// control plane that no longer answers.
+func (in *installation) deleteLater(path string) {
+	in.t.Cleanup(func() {
+		req, err := http.NewRequest(http.MethodDelete, in.control+"/v1/tenants/"+in.tenant+path, nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+in.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			in.t.Logf("could not delete %s after the test: %v", path, err)
+			return
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
+			in.t.Logf("could not delete %s after the test: %d", path, resp.StatusCode)
+		}
+	})
 }
 
 func (in *installation) request(method, url string, body any, headers map[string]string) (int, http.Header, []byte) {
@@ -415,8 +451,8 @@ func TestAsynchronousWorkSurvivesKilledServices(t *testing.T) {
 	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/schedules", map[string]any{
 		"name": schedule, "every_seconds": 1, "overlap_policy": "skip", "ref": map[string]any{"function": consumer, "alias": "prod"}, "payload": map[string]any{},
 	}, nil)
-	defer in.api(http.StatusNoContent, http.MethodDelete, "/namespaces/default/schedules/"+schedule, nil, nil)
-	defer in.api(http.StatusNoContent, http.MethodDelete, "/namespaces/default/subscriptions/sub_"+suffix, nil, nil)
+	in.deleteLater("/namespaces/default/schedules/" + schedule)
+	in.deleteLater("/namespaces/default/subscriptions/sub_" + suffix)
 
 	const messages = 10
 	var queued []string
