@@ -143,6 +143,7 @@ func New(deps roles.Deps) (*Executor, error) {
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython: isolatesPython(cfg.CSInvokerPool),
 		Code:          runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
+		Bundles:       openBundles(cfg.CSInvokerPool),
 	}
 	runtimes := deps.Runtimes.Build(wiring)
 	e.runner = runtime.New(wiring, runtimes)
@@ -155,6 +156,18 @@ func New(deps roles.Deps) (*Executor, error) {
 		e.workers = workers
 	}
 	return e, nil
+}
+
+// openBundles returns where the runtimes keep what they read from the bundles
+// of the functions that run inside the invoker. The bundle cache gives every
+// invocation of a version the same bytes, which the runtimes so read once;
+// with the cache off every invocation comes with bytes of its own, read from
+// the store, and keeping those open would hold them for nothing.
+func openBundles(pool config.InvokerPool) *runtime.OpenBundles {
+	if pool.Cache.BundlesMax <= 0 || pool.Cache.BytesMax <= 0 {
+		return runtime.NewOpenBundles(0, 0)
+	}
+	return runtime.NewOpenBundles(runtime.DefaultOpenBundles, runtime.DefaultOpenBundleBytes)
 }
 
 // newWorkers starts the pool of processes that functions run in, which serve
