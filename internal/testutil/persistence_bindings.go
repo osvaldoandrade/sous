@@ -17,6 +17,15 @@ func (f *FakePersistence) PutSchedule(ctx context.Context, rec domain.Schedule) 
 	return nil
 }
 
+// CreateSchedule calls CreateScheduleFn; without it, it is PutSchedule: the
+// fake keeps no records, so every name is free.
+func (f *FakePersistence) CreateSchedule(ctx context.Context, rec domain.Schedule) error {
+	if f.CreateScheduleFn != nil {
+		return f.CreateScheduleFn(ctx, rec)
+	}
+	return f.PutSchedule(ctx, rec)
+}
+
 // ListAllSchedules calls ListAllSchedulesFn; without it, there are none.
 func (f *FakePersistence) ListAllSchedules(ctx context.Context) ([]domain.Schedule, error) {
 	if f.ListAllSchedulesFn != nil {

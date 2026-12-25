@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -299,5 +300,58 @@ func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 	}
 	if err := a.s.scheduleService().ReconcileOnce(ctx); err == nil {
 		t.Fatal("a reconciliation that could not set a schedule reported no error")
+	}
+}
+
+// Two creates of one name at once: one stores its schedule and the other is
+// told that the name is taken. A check made before the write sees neither,
+// so only the write itself can tell. The queue is left with the rule of the
+// schedule that was stored, whichever request it heard from last.
+func TestConcurrentCreatesOfOneScheduleNameStoreOne(t *testing.T) {
+	a := newScheduleAPI(t)
+	a.s.store = &crossedStore{Store: a.store, afterRead: meeting(2)}
+	type answer struct {
+		cron   string
+		status int
+		body   string
+	}
+	answers := make(chan answer, 2)
+	for _, cron := range []string{"0 3 * * *", "0 4 * * *"} {
+		go func() {
+			raw, _ := json.Marshal(map[string]any{"name": "nightly", "cron": cron, "ref": map[string]any{"function": "report", "alias": "prod"}})
+			resp, err := http.Post(a.http.URL+"/v1/tenants/acme-dev/namespaces/default/schedules", "application/json", bytes.NewReader(raw))
+			if err != nil {
+				answers <- answer{cron: cron, body: err.Error()}
+				return
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			answers <- answer{cron: cron, status: resp.StatusCode, body: string(body)}
+		}()
+	}
+	var created, refused []answer
+	for range 2 {
+		select {
+		case got := <-answers:
+			switch got.status {
+			case http.StatusCreated:
+				created = append(created, got)
+			case http.StatusConflict:
+				refused = append(refused, got)
+			default:
+				t.Fatalf("a create answered %d %s", got.status, got.body)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the creates did not finish")
+		}
+	}
+	if len(created) != 1 || len(refused) != 1 || !strings.Contains(refused[0].body, `"CS_ALREADY_EXISTS"`) {
+		t.Fatalf("two creates of one name at once: created %+v, refused %+v; want one 201 and one 409 CS_ALREADY_EXISTS", created, refused)
+	}
+	if rec, ok := a.stored("nightly"); !ok || rec.Cron != created[0].cron {
+		t.Fatalf("the record = %+v, %v; want the schedule that was answered 201, %s", rec, ok, created[0].cron)
+	}
+	if queued := a.queue.schedules[cronpkg.QueueName("acme-dev", "default", "nightly")]; queued.Rule != created[0].cron {
+		t.Fatalf("the rule on the queue = %q; want the one of the schedule that was stored, %q", queued.Rule, created[0].cron)
 	}
 }

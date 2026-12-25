@@ -261,6 +261,12 @@ func (c *CountingPersistence) PutSchedule(ctx context.Context, rec domain.Schedu
 	return c.Provider.PutSchedule(ctx, rec)
 }
 
+// CreateSchedule counts the call and passes it on.
+func (c *CountingPersistence) CreateSchedule(ctx context.Context, rec domain.Schedule) error {
+	c.count("CreateSchedule")
+	return c.Provider.CreateSchedule(ctx, rec)
+}
+
 // GetSchedule counts the call and passes it on.
 func (c *CountingPersistence) GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error) {
 	c.count("GetSchedule")

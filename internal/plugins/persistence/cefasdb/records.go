@@ -60,6 +60,28 @@ func (s *Store) putJSON(ctx context.Context, what string, key rowKey, value any,
 	return writeFailure(what, err)
 }
 
+// putJSONIf stores a record where cond holds of the row stored under its key,
+// and reports whether it did.
+func (s *Store) putJSONIf(ctx context.Context, what string, key rowKey, value any, cond condition) (bool, error) {
+	doc, err := json.Marshal(value)
+	if err != nil {
+		return false, cserrors.Wrap(cserrors.CSInternal, "failed to encode "+what, err)
+	}
+	written, err := s.db.put(ctx, row{key: key, doc: doc}, cond)
+	return written, writeFailure(what, err)
+}
+
+// createJSON stores a record that is not there yet. While one is there it
+// stores nothing and fails with persistence.ErrExists: of creates at once,
+// one stores.
+func (s *Store) createJSON(ctx context.Context, what string, key rowKey, value any) error {
+	created, err := s.putJSONIf(ctx, what, key, value, s.db.absent())
+	if err != nil || created {
+		return err
+	}
+	return persistence.Exists(what + " already exists")
+}
+
 // getJSON reads a record into value and returns its row. A missing one is
 // persistence.NotFound(what).
 func (s *Store) getJSON(ctx context.Context, what string, key rowKey, value any) (row, error) {

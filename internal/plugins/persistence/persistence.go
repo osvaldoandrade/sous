@@ -203,8 +203,12 @@ type Provider interface {
 	GetActivationChildren(ctx context.Context, tenant, parentID string) ([]string, error)
 
 	// The Delete methods of schedules and bindings fail with ErrNotFound
-	// when there is no such record.
+	// when there is no such record. The Put methods store a record whatever
+	// is stored under its name; the Create methods store a new one, and fail
+	// with ErrExists while a record of the name is there, so that of creates
+	// at once one stores.
 	PutSchedule(ctx context.Context, rec domain.Schedule) error
+	CreateSchedule(ctx context.Context, rec domain.Schedule) error
 	GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error)
 	// ListSchedules lists the schedules of a namespace by name, as the List
 	// methods above.

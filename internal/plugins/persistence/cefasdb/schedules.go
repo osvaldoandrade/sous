@@ -7,9 +7,15 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
-// PutSchedule stores a schedule.
+// PutSchedule stores a schedule, whatever is stored under its name.
 func (s *Store) PutSchedule(ctx context.Context, rec domain.Schedule) error {
 	return s.putJSON(ctx, "schedule", schedules.row(rec.Tenant, rec.Namespace, rec.Name), rec, 0)
+}
+
+// CreateSchedule stores a new schedule. A name that is taken is
+// persistence.ErrExists.
+func (s *Store) CreateSchedule(ctx context.Context, rec domain.Schedule) error {
+	return s.createJSON(ctx, "schedule", schedules.row(rec.Tenant, rec.Namespace, rec.Name), rec)
 }
 
 // ListAllSchedules reads the schedules of every tenant.

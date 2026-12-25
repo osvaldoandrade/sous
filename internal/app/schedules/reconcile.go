@@ -2,8 +2,10 @@ package schedules
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/scheduler"
 )
 
@@ -76,4 +78,24 @@ func (s *Service) ReconcileOnce(ctx context.Context) error {
 		}
 	}
 	return failed
+}
+
+// alignOne brings the rule of one schedule in line with its record, as
+// ReconcileOnce does for all of them: the queue gets the rule of the record
+// as it is stored now, or loses the rule when there is no record. A request
+// calls it after the queue took its rule and its record was not stored, so
+// that the queue is not left ahead of the records until the next
+// reconciliation. It is best effort: what it cannot do, the reconciliation
+// does.
+func (s *Service) alignOne(ctx context.Context, tenant, namespace, name string) {
+	rec, err := s.store.GetSchedule(ctx, tenant, namespace, name)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		err = s.queue.DeleteRule(ctx, scheduler.QueueName(tenant, namespace, name))
+	case err == nil:
+		err = s.queue.PutRule(ctx, rec)
+	}
+	if err != nil {
+		s.logger.Warn(ctx, "the queue does not follow the record of a schedule yet: "+err.Error())
+	}
 }

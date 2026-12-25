@@ -19,9 +19,17 @@ import (
 type store struct {
 	records map[string]domain.Schedule
 	listErr error
+	// writeErr fails the writes of a record.
+	writeErr error
 }
 
-func (s *store) PutSchedule(_ context.Context, rec domain.Schedule) error {
+func (s *store) CreateSchedule(_ context.Context, rec domain.Schedule) error {
+	if s.writeErr != nil {
+		return s.writeErr
+	}
+	if _, taken := s.records[rec.Name]; taken {
+		return domain.Exists("schedule already exists")
+	}
 	s.records[rec.Name] = rec
 	return nil
 }
@@ -54,9 +62,16 @@ type queue struct {
 	rules  map[string]scheduler.Rule
 	calls  []string
 	refuse error
+	// onPut, when set, runs once when the next rule arrives, before it is
+	// taken: what another request does meanwhile.
+	onPut func()
 }
 
 func (q *queue) PutRule(_ context.Context, rec domain.Schedule) error {
+	if cross := q.onPut; cross != nil {
+		q.onPut = nil
+		cross()
+	}
 	r := scheduler.RuleOf(rec)
 	q.calls = append(q.calls, "put "+rec.Name)
 	if q.refuse != nil {
@@ -190,6 +205,100 @@ func TestWhatTheQueueRefusesIsNotStored(t *testing.T) {
 	if len(f.store.records) != 0 || len(f.trail.changes) != 0 {
 		t.Fatalf("stored %v, audited %v", f.store.records, f.trail.changes)
 	}
+}
+
+// A create finds the name free and, before it stores its record, another
+// create of the name stores its own. The first is refused like any taken
+// name, and the queue, which took the rules of both, is left with the rule
+// of the schedule that was stored.
+func TestCreateThatLosesTheNameLeavesTheRuleOfTheScheduleThatHasIt(t *testing.T) {
+	f := newFixture()
+	winner := domain.Schedule{
+		Tenant: "acme", Namespace: "default", Name: "nightly", OverlapPolicy: OverlapSkip, Ref: domain.Ref{Function: "other", Alias: "prod"},
+		Enabled: true, CreatedAtMS: 41, Kind: KindCron, Cron: "0 4 * * *", TZ: "UTC",
+	}
+	name := scheduler.QueueName("acme", "default", "nightly")
+	f.queue.onPut = func() {
+		f.queue.rules[name] = scheduler.RuleOf(winner)
+		f.store.records["nightly"] = winner
+	}
+	_, err := f.svc.Create(t.Context(), "acme", "default", nightly)
+	var csErr *cserrors.CSError
+	if !errors.Is(err, domain.ErrExists) || !errors.As(err, &csErr) || csErr.Code != cserrors.CSAlreadyExists {
+		t.Fatalf("the create that lost the name = %v, want domain.ErrExists as CS_ALREADY_EXISTS", err)
+	}
+	if f.store.records["nightly"] != winner || len(f.trail.changes) != 0 {
+		t.Fatalf("stored %+v, audited %+v", f.store.records["nightly"], f.trail.changes)
+	}
+	if r := f.queue.rules[name]; r != scheduler.RuleOf(winner) {
+		t.Fatalf("the rule on the queue = %+v, want the one of the schedule that was stored, %+v", r, scheduler.RuleOf(winner))
+	}
+}
+
+// The queue took the rule and the storage did not take the record: the
+// create fails, and the rule goes at once, since there is no schedule for
+// its ticks.
+func TestCreateThatCannotStoreLeavesNoRule(t *testing.T) {
+	f := newFixture()
+	f.store.writeErr = cserrors.New(cserrors.CSStorageWriteFailed, "down")
+	if _, err := f.svc.Create(t.Context(), "acme", "default", nightly); !errors.Is(err, f.store.writeErr) {
+		t.Fatalf("Create = %v, want the failure of the storage", err)
+	}
+	if len(f.queue.rules) != 0 || len(f.store.records) != 0 || len(f.trail.changes) != 0 {
+		t.Fatalf("the queue holds %v, the storage %v, the audit %v", f.queue.rules, f.store.records, f.trail.changes)
+	}
+	if said := f.log.said(); len(said) != 0 {
+		t.Fatalf("logged %v", said)
+	}
+}
+
+// When the queue cannot be told either, the create says so once in the log,
+// and the reconciliation removes the rule.
+func TestTheReconciliationRemovesTheRuleOfACreateThatWasNotStored(t *testing.T) {
+	f := newFixture()
+	f.store.writeErr = cserrors.New(cserrors.CSStorageWriteFailed, "down")
+	rule := scheduler.RuleOf(domain.Schedule{Tenant: "acme", Namespace: "default", Name: "nightly", Kind: KindCron, Cron: "0 3 * * *", TZ: "UTC", Enabled: true})
+	refusing := &refusesAfterTheFirstPut{queue: f.queue, err: cserrors.New(cserrors.CSCodeQUnavailable, "down")}
+	svc := New(f.store, refusing, f.trail, f.log, nil)
+	if _, err := svc.Create(t.Context(), "acme", "default", nightly); !errors.Is(err, f.store.writeErr) {
+		t.Fatalf("Create = %v, want the failure of the storage", err)
+	}
+	if r := f.queue.rules[rule.Name]; r != rule {
+		t.Fatalf("the rule on the queue = %+v, want the one the create left, %+v", r, rule)
+	}
+	if said := f.log.said(); len(said) != 1 || !strings.HasPrefix(said[0], "warn the queue does not follow the record of a schedule yet") {
+		t.Fatalf("logged %v", said)
+	}
+	refusing.err = nil
+	if err := svc.ReconcileOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.queue.rules) != 0 {
+		t.Fatalf("after the reconciliation the queue holds %v", f.queue.rules)
+	}
+}
+
+// refusesAfterTheFirstPut is a queue that takes one rule and then refuses
+// every call with err, while err is set.
+type refusesAfterTheFirstPut struct {
+	*queue
+	err  error
+	took bool
+}
+
+func (q *refusesAfterTheFirstPut) PutRule(ctx context.Context, rec domain.Schedule) error {
+	if q.took && q.err != nil {
+		return q.err
+	}
+	q.took = true
+	return q.queue.PutRule(ctx, rec)
+}
+
+func (q *refusesAfterTheFirstPut) DeleteRule(ctx context.Context, name string) error {
+	if q.took && q.err != nil {
+		return q.err
+	}
+	return q.queue.DeleteRule(ctx, name)
 }
 
 func TestAnInvalidRequestReachesNothing(t *testing.T) {

@@ -52,7 +52,8 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"bindings are listed by exact namespace":    testBindings,
 		"a topic has one subscription":              testTopicClaims,
 		"a disabled subscription lets its topic go": testDisabledSubscriptionTopics,
-		"schedules": testSchedules,
+		"schedules":                                   testSchedules,
+		"a schedule is created once":                  testCreateSchedule,
 		"a schedule runs for one holder at a time":    testScheduleRuns,
 		"function data is separate per tenant":        testKV,
 		"a counter is incremented":                    testKVIncr,
@@ -771,6 +772,44 @@ func testSchedules(t *testing.T, a, b *Store) {
 	}
 	// Deleting what is not there says so.
 	wantNotFound(t, a.DeleteSchedule(ctx, tenant, "default", "s"))
+}
+
+// A schedule is created where its name is free, and once: of creates of one
+// name at once, one stores its schedule, and the others are told that the
+// name is taken and change nothing. Deleting the schedule frees the name.
+func testCreateSchedule(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	schedule := func(every int) domain.Schedule {
+		return domain.Schedule{Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: every, Enabled: true}
+	}
+	var mu sync.Mutex
+	stored := 0
+	created := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.CreateSchedule(ctx, schedule(i+1))
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSAlreadyExists {
+			return false, nil
+		}
+		if err == nil {
+			mu.Lock()
+			stored = i + 1
+			mu.Unlock()
+		}
+		return err == nil, err
+	})
+	if created != 1 {
+		t.Fatalf("%d of 16 concurrent creates of one name succeeded, want 1", created)
+	}
+	if got := must(b.GetSchedule(ctx, tenant, "default", "s")); got.EverySeconds != stored {
+		t.Fatalf("the schedule = %+v, want the one of the create that succeeded, every %d s", got, stored)
+	}
+	// A name is taken in its own tenant and namespace only.
+	check(t, a.CreateSchedule(ctx, domain.Schedule{Tenant: newTenant(), Namespace: "default", Name: "s"}))
+	check(t, a.CreateSchedule(ctx, domain.Schedule{Tenant: tenant, Namespace: "other", Name: "s"}))
+	check(t, b.DeleteSchedule(ctx, tenant, "default", "s"))
+	check(t, a.CreateSchedule(ctx, schedule(99)))
+	if got := must(b.GetSchedule(ctx, tenant, "default", "s")); got.EverySeconds != 99 {
+		t.Fatalf("the schedule created after the delete = %+v", got)
+	}
 }
 
 // A tick marks its schedule as running, so that the next tick can tell that

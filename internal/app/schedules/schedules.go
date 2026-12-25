@@ -19,7 +19,9 @@ import (
 type Store interface {
 	// GetSchedule fails with domain.ErrNotFound when there is no record.
 	GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error)
-	PutSchedule(ctx context.Context, rec domain.Schedule) error
+	// CreateSchedule stores a new schedule. It fails with domain.ErrExists
+	// while a schedule of the name is there: of creates at once, one stores.
+	CreateSchedule(ctx context.Context, rec domain.Schedule) error
 	// DeleteSchedule fails with domain.ErrNotFound when there is no record.
 	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
 	ListAllSchedules(ctx context.Context) ([]domain.Schedule, error)
@@ -69,10 +71,13 @@ func New(store Store, queue Queue, trail audit.Trail, logger Logger, now func() 
 
 // Create validates req and creates the schedule in the namespace. A name
 // that is taken is refused with domain.ErrExists, as for subscriptions and
-// worker bindings: a second schedule under it would replace the first, its
-// rule and its ticks. The queue is asked next: it is the judge of the rule,
-// and a schedule it produces ticks for without a record removes itself at
-// its first tick. What the queue refuses is not stored.
+// worker bindings, before the queue is asked: a second schedule under it
+// would replace the rule and the ticks of the first. The queue is asked
+// next: it is the judge of the rule, and what it refuses is not stored. The
+// record is stored last, and only while the name is still free: of creates
+// of one name at once, one stores, and the others are refused like any taken
+// name. A create that asked the queue and did not store its record puts the
+// queue back in line with what is stored (alignOne).
 func (s *Service) Create(ctx context.Context, tenant, namespace string, req Request) (domain.Schedule, error) {
 	if err := Validate(&req); err != nil {
 		return domain.Schedule{}, err
@@ -94,14 +99,19 @@ func (s *Service) Create(ctx context.Context, tenant, namespace string, req Requ
 	}
 	switch _, err := s.store.GetSchedule(ctx, tenant, namespace, rec.Name); {
 	case err == nil:
-		return domain.Schedule{}, domain.Exists(fmt.Sprintf("a schedule named %q exists: delete it first to change it", rec.Name))
+		return domain.Schedule{}, taken(rec.Name)
 	case !errors.Is(err, domain.ErrNotFound):
 		return domain.Schedule{}, err
 	}
 	if err := s.queue.PutRule(ctx, rec); err != nil {
 		return domain.Schedule{}, err
 	}
-	if err := s.store.PutSchedule(ctx, rec); err != nil {
+	if err := s.store.CreateSchedule(ctx, rec); err != nil {
+		// The queue took the rule of a schedule that was not stored.
+		s.alignOne(ctx, tenant, namespace, rec.Name)
+		if errors.Is(err, domain.ErrExists) {
+			return domain.Schedule{}, taken(rec.Name)
+		}
 		return domain.Schedule{}, err
 	}
 	s.trail.Committed(ctx, audit.Change{
@@ -111,6 +121,11 @@ func (s *Service) Create(ctx context.Context, tenant, namespace string, req Requ
 		Detail:   map[string]any{"every_seconds": rec.EverySeconds, "overlap_policy": rec.OverlapPolicy},
 	})
 	return rec, nil
+}
+
+// taken is the refusal of a name that a schedule has.
+func taken(name string) error {
+	return domain.Exists(fmt.Sprintf("a schedule named %q exists: delete it first to change it", name))
 }
 
 // Delete deletes the schedule and stops its ticks. It does not wait for the
