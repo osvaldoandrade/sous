@@ -188,7 +188,7 @@ Throws an error that, when the workflow function ends with it, closes the run an
 
 ### Domains
 
-Cadence knows no tenants: whoever names a domain may start workflows in it and signal or cancel its runs. So a workflow may name a domain other than its run's, in `executeChild`, `signalExternal` and `cancelExternal`, only when its tenant owns that domain, as the poller's configuration says (`cs_cadence_poller.tenant_domains`, in the [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). A call that names another domain throws a `TypeError`. The run's own domain, named or left out, is always allowed.
+Cadence knows no tenants: a domain is what it keeps apart. So a workflow may name a domain other than its run's, in `executeChild`, `signalExternal` and `cancelExternal`, only when its tenant owns that domain, as the poller's configuration says (`cs_cadence_poller.tenant_domains`, in the [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). A call that names another domain throws a `TypeError`. The run's own domain, named or left out, is always allowed.
 
 ### Returning
 

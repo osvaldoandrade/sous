@@ -12,9 +12,8 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 )
 
-// Cadence keeps nothing apart but its domains: whoever names a domain and a
-// task list takes their tasks. So a tenant binds only the domains the
-// configuration gives it (cs_cadence_poller.tenant_domains). The stack gives
+// Cadence keeps nothing apart but its domains, so a tenant binds only the
+// domains the configuration gives it (cs_cadence_poller.tenant_domains). The stack gives
 // the domain of the tests, sous-test, to the tenant that runs functions, and
 // a domain of its own to the admin tenant. The admin tenant may not bind
 // sous-test, by a create or by an update; the tenant that owns it binds it,

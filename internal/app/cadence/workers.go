@@ -35,10 +35,9 @@ type Store interface {
 }
 
 // Domains tells which Cadence domains each tenant owns. Cadence keeps
-// nothing apart but its domains: whoever names a domain and a task list takes
-// their tasks. So a binding may name only a domain of its tenant.
-// domain.CadenceDomains, which the operator gives in the configuration, is
-// one.
+// nothing apart but its domains, so a binding may name only a domain of its
+// tenant. domain.CadenceDomains, which the operator gives in the
+// configuration, is one.
 type Domains interface {
 	// Owns reports whether the domain is one of the tenant's.
 	Owns(tenant, domain string) bool

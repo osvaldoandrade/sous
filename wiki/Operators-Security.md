@@ -158,7 +158,7 @@ Cross-tenant access is denied at the authorize() layer with `CS_AUTHZ_RESOURCE_M
 
 Sous reaches CefasDB with one credential, which opens the data of all tenants. CefasDB does not know Sous's tenants; their separation is enforced by Sous. Give the credential to nothing but the Sous processes, and let only them reach CefasDB's port.
 
-Cadence does not know Sous's tenants either. A domain is what it keeps apart, and whoever names a domain and a task list takes their tasks, with their input, and answers them. Sous gives each tenant the domains that the operator lists in `cs_cadence_poller.tenant_domains`, each domain to one tenant at most. A worker binding names only a domain of its tenant: the control plane refuses another with `403 CS_AUTHZ_DENIED`, the same answer whether another tenant has the domain or none does, and the poller takes no task of a stored binding whose tenant does not own its domain. See [Domains](Event-Sources-Cadence-Activities#domains).
+Cadence does not know Sous's tenants either: a domain is what it keeps apart. Sous gives each tenant the domains that the operator lists in `cs_cadence_poller.tenant_domains`, each domain to one tenant at most. A worker binding names only a domain of its tenant: the control plane refuses another with `403 CS_AUTHZ_DENIED`, the same answer whether another tenant has the domain or none does, and the poller takes no task of a stored binding whose tenant does not own its domain. See [Domains](Event-Sources-Cadence-Activities#domains).
 
 ## Secrets
 

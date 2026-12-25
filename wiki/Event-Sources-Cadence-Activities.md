@@ -67,7 +67,7 @@ One activity binding of a task list maps every activity type that Cadence sends 
 
 ### Domains
 
-Cadence knows nothing of the tenants of Sous. A domain is what it keeps apart, and whoever names a domain and a task list takes their tasks, with their input. So a tenant binds only its own domains, which the operator gives in `cs_cadence_poller.tenant_domains` (see [Configuration](#configuration)). A create or an update of a binding that names another domain is refused with `403 CS_AUTHZ_DENIED`, whose message names the domain; the answer is the same whether another tenant has the domain or none does. A tenant that the setting leaves out has no domain, and binds none.
+Cadence knows nothing of the tenants of Sous: a domain is what it keeps apart. So a tenant binds only its own domains, which the operator gives in `cs_cadence_poller.tenant_domains` (see [Configuration](#configuration)). A create or an update of a binding that names another domain is refused with `403 CS_AUTHZ_DENIED`, whose message names the domain; the answer is the same whether another tenant has the domain or none does. A tenant that the setting leaves out has no domain, and binds none.
 
 An update is also how a paused binding is enabled again, so a binding stored with a domain its tenant does not own, such as one created before tenants had domains, is not enabled by it: such a binding is updated to a domain of its tenant, or deleted. The poller does not poll it in the meantime (see below).
 

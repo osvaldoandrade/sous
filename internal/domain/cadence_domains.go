@@ -7,10 +7,9 @@ import (
 )
 
 // CadenceDomains are the Cadence domains of each tenant, by tenant. Cadence
-// knows no tenants: a domain is what it keeps apart, and anyone who names a
-// domain and a task list may take its tasks or start its workflows. So a
-// tenant may use only the domains it is given here, and a domain is given to
-// one tenant at most. A tenant left out uses none.
+// knows no tenants: a domain is what it keeps apart. So a tenant may use only
+// the domains it is given here, and a domain is given to one tenant at most.
+// A tenant left out uses none.
 type CadenceDomains map[string][]string
 
 // Owns reports whether the domain is one of the tenant's.
