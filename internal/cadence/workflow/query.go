@@ -21,7 +21,7 @@ const stackTraceQuery = "__stack_trace"
 // queryable are the calls of the workflow API that neither decide nor wait:
 // the only ones a query handler may make. Any other call, of what the API has
 // now or gains later, throws in a handler.
-var queryable = map[string]bool{"now": true, "random": true, "setQueryHandler": true}
+var queryable = map[string]bool{"now": true, "random": true, "setQueryHandler": true, "isCancelRequested": true}
 
 // queryState is what an activation keeps for queries: the handlers the
 // workflow set, and whether one runs.
@@ -156,13 +156,14 @@ func (a *activation) queryTypes() []string {
 // stackTrace is the answer to stackTraceQuery: what the run waits for, one
 // line each, sorted. A line names what the history has not ended yet, by its
 // ID (an activity with its type, a timer, or whatever else the workflow
-// awaits by an ID), or a signal the workflow waits for, by its name. A run
-// whose function has ended waits for nothing.
+// awaits by an ID), a signal the workflow waits for, by its name, or the
+// request to cancel the run. A run whose function has ended waits for
+// nothing.
 func (a *activation) stackTrace(ended bool) string {
 	if ended {
 		return ""
 	}
-	lines := make([]string, 0, len(a.waiting)+len(a.signalWaiters))
+	lines := make([]string, 0, len(a.waiting)+len(a.signalWaiters)+len(a.cancelWaiters))
 	for id := range a.waiting {
 		lines = append(lines, a.waitingFor(id))
 	}
@@ -170,6 +171,9 @@ func (a *activation) stackTrace(ended bool) string {
 		for range waits {
 			lines = append(lines, "signal "+name)
 		}
+	}
+	for range a.cancelWaiters {
+		lines = append(lines, "the request to cancel the run")
 	}
 	slices.Sort(lines)
 	return strings.Join(lines, "\n")

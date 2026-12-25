@@ -8,14 +8,15 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cadence"
 )
 
-// cancelable gives a promise the method cancel(), which calls cancel.
+// cancelable gives a promise the method cancel(), which calls cancel. A
+// cancel decides, so a query handler may not call it (guarded).
 func (a *activation) cancelable(promise goja.Value, cancel func()) goja.Value {
 	obj := promise.ToObject(a.rt)
-	err := obj.Set("cancel", func(goja.FunctionCall) goja.Value {
+	err := obj.Set("cancel", a.guarded("cancel", func(goja.FunctionCall) goja.Value {
 		a.step()
 		cancel()
 		return goja.Undefined()
-	})
+	}))
 	if err != nil {
 		a.fail(err)
 	}
