@@ -45,6 +45,7 @@ package python
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"os/exec"
@@ -100,6 +101,9 @@ type Runner struct {
 	// invocation (giving the operator the option to swap the binary on
 	// the running pod without restarting cs-invoker-pool).
 	python3Path string
+	// lookPath finds the program of a name on the PATH: exec.LookPath, but
+	// in tests that count the searches.
+	lookPath func(name string) (string, error)
 	// isolate runs each interpreter in namespaces of its own, where the
 	// system has them (Wiring.IsolatePython).
 	isolate bool
@@ -147,6 +151,7 @@ func New(w rt.Wiring) *Runner {
 		keep:                w.KeepPython,
 		scratch:             int64(w.PythonScratchMB) << 20,
 		meter:               systemCPUMeter(),
+		lookPath:            exec.LookPath,
 		bundles:             w.Bundles,
 	}
 	if r.httpClient == nil {
@@ -196,9 +201,6 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	python3 := r.python3Path
 	if python3 == "" {
 		python3 = "python3"
-	}
-	if _, err := exec.LookPath(python3); err != nil {
-		return rt.Failed("RuntimeUnavailable", "python3 not on PATH: "+err.Error(), cserrors.CSRuntimeException, start)
 	}
 
 	timeout := invocationTimeout(request, manifest)
@@ -259,6 +261,12 @@ func (r *Runner) interpreterFor(ctx context.Context, key, python3 string, files 
 			p.run.allowance = allowance
 			return p, nil
 		}
+	}
+	// Only an interpreter that has to be started is looked for: one that is
+	// kept runs already, and searching the PATH for it at every invocation
+	// took a fifth of what such an invocation takes.
+	if _, err := r.lookPath(python3); err != nil {
+		return nil, &startFailure{errType: "RuntimeUnavailable", err: fmt.Errorf("python3 not on PATH: %w", err)}
 	}
 	run := &interpreterRun{
 		memoryMB:   memoryMB,

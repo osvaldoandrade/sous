@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os/exec"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -77,6 +78,37 @@ func runs(t *testing.T, out rt.ExecutionOutput) int {
 	}
 	body(t, out, &got)
 	return got.Runs
+}
+
+// The runner looks for python3 when it has to start an interpreter, and not
+// for an invocation that the interpreter it kept serves: that one runs
+// already, and the search of the PATH would be a fifth of what such an
+// invocation takes.
+func TestAKeptInterpreterIsNotLookedForAgain(t *testing.T) {
+	skipIfNoPython3(t)
+	r := keptRunner(t, newDoubles(t), 0)
+	searches := 0
+	r.lookPath = func(name string) (string, error) {
+		searches++
+		return exec.LookPath(name)
+	}
+	bundle := buildPyBundle(t, defaultManifest(), counting)
+	for n := 1; n <= 3; n++ {
+		if got := runs(t, r.Execute(t.Context(), bundle, invocationOf(n, "", 10*time.Second))); got != n {
+			t.Fatalf("invocation %d counted %d: the interpreter was not kept", n, got)
+		}
+	}
+	if searches != 1 {
+		t.Fatalf("three invocations of one kept interpreter searched the PATH %d times, want once, to start it", searches)
+	}
+	// An interpreter that has to be started is looked for, and one that is
+	// not found fails the invocation as before.
+	r.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	other := buildPyBundle(t, defaultManifest(), counting+"# another version\n")
+	out := r.Execute(t.Context(), other, invocationOf(4, "", 10*time.Second))
+	if out.Status != "error" || out.Error == nil || out.Error.Type != "RuntimeUnavailable" || !strings.Contains(out.Error.Message, "python3 not on PATH") {
+		t.Fatalf("without python3 on the PATH: %s %+v", out.Status, out.Error)
+	}
 }
 
 // A kept interpreter serves the next invocations of its version: the module
