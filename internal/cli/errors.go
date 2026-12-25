@@ -21,8 +21,9 @@ func explain(err error) error {
 	if errors.As(err, &known) {
 		return err
 	}
-	// A key that Tikti refused when a 401 asked for a new token says more
-	// than the 401.
+	// A key that Tikti refused, for the first token of a call or for a new
+	// one after a 401, is a refusal of the key: the SDK returns the error of
+	// a renewal that failed, not the 401.
 	if errors.Is(err, client.ErrAPIKeyRefused) {
 		return &failure.Error{
 			Kind:    failure.Refused,

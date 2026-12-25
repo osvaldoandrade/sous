@@ -320,8 +320,10 @@ impl SigningKeys {
     /// `rotateSigningKey`: a new key pair replaces the active key. The private
     /// key is in this answer only.
     ///
-    /// The server ignores an `Idempotency-Key` here, since it never stores the
-    /// answer: the call is never repeated, with a key or without.
+    /// The server does not honour an `Idempotency-Key` here, since it never
+    /// stores the answer, which holds the private key: the call sends none,
+    /// even when [`idempotency_key`](Call::idempotency_key) gives one, and is
+    /// never repeated.
     pub fn rotate(&self) -> Call<RotatedSigningKey> {
         self.client
             .call(

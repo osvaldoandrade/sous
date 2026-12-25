@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::path::{Component, Path, PathBuf};
@@ -17,9 +18,9 @@ use crate::error::{Error, Result};
 use crate::retry::new_idempotency_key;
 use crate::signing::SignRequest;
 use crate::types::{
-    Alias, CreateFunctionRequest, DraftUploaded, Durability, Function, FunctionDetail, List,
-    ListOptions, Logs, PublishVersionRequest, SamplingPolicy, UploadDraftRequest, VersionAuthz,
-    VersionConfig, VersionPublished,
+    Alias, CreateFunctionRequest, DraftUploaded, Durability, ErrorCode, Function, FunctionDetail,
+    List, ListOptions, Logs, PublishVersionRequest, SamplingPolicy, UploadDraftRequest,
+    VersionAuthz, VersionConfig, VersionPublished,
 };
 
 /// The functions of the namespace.
@@ -154,21 +155,35 @@ impl Functions {
     /// Deploys the function in directory `dir`, as `cs` does:
     ///
     /// 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`
-    ///    (also when none is named), `cs-python` and `cs-wasm`.
-    /// 2. It creates the function when it does not exist, and refuses one
-    ///    that exists on another runtime than the manifest's, with
+    ///    (also when none is named), `cs-python` and `cs-wasm`. It reads each
+    ///    capability it sends by its type, as the Go and TypeScript deploys
+    ///    do: `kv.prefixes`, `kv.ops`, `codeq.publishTopics`,
+    ///    `http.allowHosts` and `invoke.functions` are lists of strings, and
+    ///    `http.timeoutMs` a whole number. One of another type, a list with
+    ///    a null item, or a group or `capabilities` that is not an object
+    ///    ends the deploy with [`Error::Manifest`], naming it, before it
+    ///    sends anything. Null counts as left out, and the capabilities it
+    ///    does not read are not read.
+    /// 2. It creates the function when the server answers that it does not
+    ///    exist, with the code [`ErrorCode::NotFound`]; any other error, a
+    ///    404 of another code included, ends the deploy. It refuses a
+    ///    function that exists on another runtime than the manifest's, with
     ///    [`Error::Manifest`], before it uploads anything.
     /// 3. It uploads a draft of `manifest.json`, the entry file of the runtime
     ///    (`function.js`, `function.py` or `module.wasm`) and the files that
     ///    the manifest's imports name by `path`, none of which may be outside
     ///    the directory, nor be read through a symbolic link that leads out
-    ///    of it: such a file ends the deploy with [`Error::Io`]. A `path` is
-    ///    a clean relative one, such as `lib/zod.js`, which is how the server
-    ///    takes the files of a bundle: another ends the deploy with
-    ///    [`Error::Manifest`] before it sends anything.
+    ///    of it or whose target is an absolute path, wherever it leads, as
+    ///    the Go SDK refuses it: such a file ends the deploy with
+    ///    [`Error::Io`]. A link with a relative target that stays inside is
+    ///    followed. A `path` is a clean relative one, such as `lib/zod.js`,
+    ///    which is how the server takes the files of a bundle: another ends
+    ///    the deploy with [`Error::Manifest`] before it sends anything.
     /// 4. It publishes the draft, signed by the options'
-    ///    [signer](DeployOptions::with_signer) when they have one, and points
-    ///    the alias of the options at the new version.
+    ///    [signer](DeployOptions::with_signer) when they have one, naming the
+    ///    alias of the options: the server writes the version and points the
+    ///    alias at it in one operation, so the deploy does both or neither,
+    ///    as in the Go SDK. Nothing follows the publish.
     ///
     /// The function is the one the options name, or else the one the
     /// manifest names in its `name`, or else the one named as the directory,
@@ -176,16 +191,17 @@ impl Functions {
     ///
     /// The configuration of the version is the one of the options, with the
     /// limits of the manifest (`timeoutMs`, `memoryMb`, `maxConcurrency`) that
-    /// are set filling those the options leave at `None` or 0. The alias is
-    /// set with `setAlias` after the publish, rather than by the publish
-    /// itself, so that it moves also when the publish answers with a version
-    /// made before.
+    /// are set filling those the options leave at `None` or 0.
     ///
     /// The create and the publish each carry a random `Idempotency-Key`, so
     /// that the [`RetryPolicy`](crate::RetryPolicy) repeats them as it does
     /// the other steps. The keys last for one deploy: another makes new ones.
     /// A system that gives no random bytes for them ends the deploy with
     /// [`Error::Random`] before it sends anything.
+    ///
+    /// Each request sends the [`request_id`](DeployOptions::request_id) of the
+    /// options, when they have one, so that the server logs the steps of a
+    /// deploy under one id.
     ///
     /// The files are read with `std::fs`, which blocks the task while it reads
     /// a manifest and an entry file; these are small, and the calls that
@@ -208,6 +224,10 @@ impl Functions {
         dir: impl AsRef<Path>,
         options: DeployOptions,
     ) -> Result<Deployment> {
+        // Each request sends the request id of the options; one that a header
+        // cannot hold stops the deploy here, before anything is read or sent.
+        let request_id = options.request_id.clone().unwrap_or_default();
+        crate::client::request_id_header(&request_id)?;
         let bundle = Bundle::read(dir.as_ref(), options.name.as_deref())?;
         let name = bundle.name.as_str();
         if options.sign.is_some() && bundle.has_imports {
@@ -226,7 +246,7 @@ impl Functions {
         let create_key = new_idempotency_key()?;
         let publish_key = new_idempotency_key()?;
 
-        let (function, created) = match self.get(name).await {
+        let (function, created) = match self.get(name).request_id(&request_id).await {
             // The record of a function keeps the runtime it was created
             // with, and the server does not hold a version to it: a manifest
             // of another runtime would publish versions that the record does
@@ -244,14 +264,21 @@ impl Functions {
                 });
             }
             Ok(detail) => (detail.function, false),
-            Err(err) if err.is_not_found() => {
+            // A function is missing when the server says so by the code, as
+            // in the Go SDK: a 404 of another code, such as that of a server
+            // without the route, is the error of the deploy.
+            Err(err) if err.code() == Some(&ErrorCode::NotFound) => {
                 let request = CreateFunctionRequest {
                     name: name.to_owned(),
                     runtime: Some(bundle.runtime.clone()),
                     entry: Some(bundle.entry.clone()),
                     handler: Some("default".to_owned()),
                 };
-                let function = self.create(&request).idempotency_key(create_key).await?;
+                let function = self
+                    .create(&request)
+                    .idempotency_key(create_key)
+                    .request_id(&request_id)
+                    .await?;
                 (function, true)
             }
             Err(err) => return Err(err),
@@ -259,8 +286,13 @@ impl Functions {
 
         let draft = self
             .upload_draft(name, UploadDraftRequest::from_files(bundle.files))
+            .request_id(&request_id)
             .await?;
 
+        // The publish names the alias, as in the Go SDK: the server writes the
+        // version and points the alias at it in one operation, so the deploy
+        // does both or neither.
+        let alias = options.alias.filter(|alias| !alias.is_empty());
         let mut publish = self
             .client
             .versions()
@@ -269,10 +301,11 @@ impl Functions {
                 &PublishVersionRequest {
                     draft_id: draft.draft_id.clone(),
                     config: Some(config.clone()),
-                    alias: None,
+                    alias: alias.clone(),
                 },
             )
-            .idempotency_key(publish_key);
+            .idempotency_key(publish_key)
+            .request_id(&request_id);
         if let Some(sign) = &options.sign {
             let request = SignRequest::new(
                 &draft.sha256,
@@ -291,16 +324,11 @@ impl Functions {
             publish = publish.signature(sign.0(draft.clone(), request).await?);
         }
         let version = publish.await?;
-
-        let alias = match options.alias.as_deref().filter(|a| !a.is_empty()) {
-            Some(alias) => Some(
-                self.client
-                    .aliases()
-                    .set(name, alias, version.version)
-                    .await?,
-            ),
-            None => None,
-        };
+        let alias = alias.map(|alias| Alias {
+            alias,
+            version: version.version,
+            updated_at_ms: version.published_at_ms,
+        });
 
         Ok(Deployment {
             function,
@@ -328,7 +356,7 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
     config.memory_mb = pick(config.memory_mb, limits.memory_mb);
     config.max_concurrency = pick(config.max_concurrency, limits.max_concurrency);
     if config.capabilities.is_none() {
-        config.capabilities = Some(manifest_capabilities(bundle.capabilities.as_ref()));
+        config.capabilities = Some(manifest_capabilities(&bundle.capabilities));
     }
     if config.durability.is_none() {
         config.durability = bundle.durability.clone();
@@ -354,26 +382,31 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
 /// 0, as the server reads them. `"invoke": {"functions"}` is there only when
 /// the manifest lists functions under it, so that a manifest without it
 /// keeps the configuration, and the signature, it had.
-fn manifest_capabilities(capabilities: Option<&Value>) -> Map<String, Value> {
-    let field = |group: &str, name: &str| {
-        capabilities
-            .and_then(|c| c.get(group))
-            .and_then(|g| g.get(name))
-            .cloned()
-    };
-    let list = |group: &str, name: &str| field(group, name).unwrap_or(Value::Null);
-    let timeout = field("http", "timeoutMs").unwrap_or_else(|| Value::from(0));
-    let shaped = serde_json::json!({
-        "kv": {"prefixes": list("kv", "prefixes"), "ops": list("kv", "ops")},
-        "codeq": {"publish_topics": list("codeq", "publishTopics")},
-        "http": {"allow_hosts": list("http", "allowHosts"), "timeout_ms": timeout},
-    });
-    let mut map = match shaped {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    };
-    if let Some(functions) =
-        field("invoke", "functions").filter(|f| f.as_array().is_some_and(|list| !list.is_empty()))
+fn manifest_capabilities(capabilities: &ManifestCapabilities) -> Map<String, Value> {
+    let list = |list: &Option<Vec<String>>| list.clone().map_or(Value::Null, Value::from);
+    let mut map = Map::new();
+    map.insert(
+        "kv".into(),
+        serde_json::json!({
+            "prefixes": list(&capabilities.kv_prefixes),
+            "ops": list(&capabilities.kv_ops),
+        }),
+    );
+    map.insert(
+        "codeq".into(),
+        serde_json::json!({"publish_topics": list(&capabilities.codeq_publish_topics)}),
+    );
+    map.insert(
+        "http".into(),
+        serde_json::json!({
+            "allow_hosts": list(&capabilities.http_allow_hosts),
+            "timeout_ms": capabilities.http_timeout_ms.unwrap_or(0),
+        }),
+    );
+    if let Some(functions) = capabilities
+        .invoke_functions
+        .as_ref()
+        .filter(|functions| !functions.is_empty())
     {
         map.insert(
             "invoke".into(),
@@ -403,7 +436,8 @@ pub struct DeployOptions {
     /// The name of the function. When `None` or empty, the `name` of the
     /// manifest, or else the base name of the directory.
     pub name: Option<String>,
-    /// The alias to point at the new version. None when `None`.
+    /// The alias the publish points at the new version. None when `None` or
+    /// empty.
     pub alias: Option<String>,
     /// The configuration of the version. A limit left at `None` or 0 takes the
     /// manifest's, and capabilities left out take the manifest's; the deploy
@@ -412,6 +446,12 @@ pub struct DeployOptions {
     pub config: VersionConfig,
     /// The signing callback, set with [`with_signer`](DeployOptions::with_signer).
     pub sign: Option<Signer>,
+    /// The request id that each request of the deploy sends as
+    /// `X-Request-Id`: the read of the function, its creation, the upload
+    /// and the publish. None when `None` or blank; one that a header cannot
+    /// hold stops the deploy with [`Error::InvalidArgument`] before it sends
+    /// anything.
+    pub request_id: Option<String>,
 }
 
 impl DeployOptions {
@@ -421,6 +461,13 @@ impl DeployOptions {
             alias: Some(alias.into()),
             ..Default::default()
         }
+    }
+
+    /// Sends the request id `id` with each request of the deploy: see
+    /// [`request_id`](DeployOptions::request_id).
+    pub fn with_request_id(mut self, id: impl Into<String>) -> Self {
+        self.request_id = Some(id.into());
+        self
     }
 
     /// Signs the publish: `sign` is called after the upload with the draft
@@ -494,7 +541,9 @@ pub struct Deployment {
     pub config: VersionConfig,
     /// The version the draft became.
     pub version: VersionPublished,
-    /// The alias, when the options named one.
+    /// The alias the publish pointed at the version, when the options named
+    /// one: its name, that version, and as `updated_at_ms` the time of the
+    /// publish, which wrote the alias with the version.
     pub alias: Option<Alias>,
 }
 
@@ -507,6 +556,8 @@ struct Manifest {
     runtime: Option<String>,
     #[serde(default)]
     limits: Option<ManifestLimits>,
+    /// Read by type with [`ManifestCapabilities::read`], which names a member
+    /// it refuses.
     #[serde(default)]
     capabilities: Option<Value>,
     #[serde(default)]
@@ -562,6 +613,120 @@ struct ManifestImport {
     path: Option<String>,
 }
 
+/// The capabilities of a manifest that a deploy reads, each by its type, as
+/// the Go and TypeScript deploys read them. A member left out, or null, is
+/// `None`, and the publish sends it as it did: a list as `null`, the timeout
+/// as 0.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ManifestCapabilities {
+    kv_prefixes: Option<Vec<String>>,
+    kv_ops: Option<Vec<String>>,
+    codeq_publish_topics: Option<Vec<String>>,
+    http_allow_hosts: Option<Vec<String>>,
+    http_timeout_ms: Option<i64>,
+    invoke_functions: Option<Vec<String>>,
+}
+
+/// A group of the capabilities of a manifest, by its name.
+type Group<'a> = (&'static str, Option<&'a Map<String, Value>>);
+
+impl ManifestCapabilities {
+    /// Reads the `capabilities` of a manifest, or gives the reason it refuses
+    /// one of them, which names it, such as `capabilities.kv.prefixes`: a
+    /// member, a group or the capabilities of another type than its own, or
+    /// a list with an item that is not a string. Null, as a member or a
+    /// group, is as if it were left out, and members it does not read are
+    /// not read, whatever their type.
+    fn read(capabilities: Option<&Value>) -> std::result::Result<Self, String> {
+        let capabilities = match capabilities {
+            None | Some(Value::Null) => return Ok(ManifestCapabilities::default()),
+            Some(Value::Object(capabilities)) => capabilities,
+            Some(other) => {
+                return Err(format!(
+                    "capabilities is not an object, but {}",
+                    kind(other)
+                ));
+            }
+        };
+        let group = |name: &'static str| match capabilities.get(name) {
+            None | Some(Value::Null) => Ok((name, None)),
+            Some(Value::Object(group)) => Ok((name, Some(group))),
+            Some(other) => Err(format!(
+                "capabilities.{name} is not an object, but {}",
+                kind(other)
+            )),
+        };
+        let (kv, codeq, http, invoke) = (
+            group("kv")?,
+            group("codeq")?,
+            group("http")?,
+            group("invoke")?,
+        );
+        Ok(ManifestCapabilities {
+            kv_prefixes: strings(kv, "prefixes")?,
+            kv_ops: strings(kv, "ops")?,
+            codeq_publish_topics: strings(codeq, "publishTopics")?,
+            http_allow_hosts: strings(http, "allowHosts")?,
+            http_timeout_ms: whole_number(http, "timeoutMs")?,
+            invoke_functions: strings(invoke, "functions")?,
+        })
+    }
+}
+
+/// The member `name` of a group of capabilities, a list of strings: `None`
+/// when it is left out or null.
+fn strings(group: Group<'_>, name: &str) -> std::result::Result<Option<Vec<String>>, String> {
+    let (group_name, group) = group;
+    match group.and_then(|group| group.get(name)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| match item {
+                Value::String(item) => Ok(item.clone()),
+                other => Err(format!(
+                    "capabilities.{group_name}.{name} is not a list of strings: its item {at} \
+                     is {}",
+                    kind(other)
+                )),
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map(Some),
+        Some(other) => Err(format!(
+            "capabilities.{group_name}.{name} is not a list of strings, but {}",
+            kind(other)
+        )),
+    }
+}
+
+/// The member `name` of a group of capabilities, a whole number: `None` when
+/// it is left out or null.
+fn whole_number(group: Group<'_>, name: &str) -> std::result::Result<Option<i64>, String> {
+    let (group_name, group) = group;
+    match group.and_then(|group| group.get(name)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number.as_i64().map(Some).ok_or_else(|| {
+            format!("capabilities.{group_name}.{name} is not a whole number, but {number}")
+        }),
+        Some(other) => Err(format!(
+            "capabilities.{group_name}.{name} is not a whole number, but {}",
+            kind(other)
+        )),
+    }
+}
+
+/// What a JSON value is, in an error of the manifest.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
 /// The files of a function directory, as a deploy uploads them.
 struct Bundle {
     name: String,
@@ -569,7 +734,7 @@ struct Bundle {
     entry: String,
     manifest_path: PathBuf,
     limits: ManifestLimits,
-    capabilities: Option<Value>,
+    capabilities: ManifestCapabilities,
     durability: Option<Durability>,
     sampling: Option<ManifestSampling>,
     logs: Option<Logs>,
@@ -620,6 +785,13 @@ impl Bundle {
                 reason: format!("the runtime {runtime:?} is none of {}", RUNTIMES.join(", ")),
             });
         }
+        let capabilities =
+            ManifestCapabilities::read(manifest.capabilities.as_ref()).map_err(|reason| {
+                Error::Manifest {
+                    path: manifest_path.clone(),
+                    reason,
+                }
+            })?;
         let entry = entry_file(&runtime).to_owned();
 
         let mut files = BTreeMap::new();
@@ -653,7 +825,7 @@ impl Bundle {
             entry,
             manifest_path,
             limits: manifest.limits.unwrap_or_default(),
-            capabilities: manifest.capabilities,
+            capabilities,
             durability: manifest.durability.filter(|d| !d.as_str().is_empty()),
             sampling: manifest.sampling,
             logs: manifest.logs.filter(|l| !l.as_str().is_empty()),
@@ -663,27 +835,110 @@ impl Bundle {
     }
 }
 
-/// Reads the file `file` of the function directory `dir`, where the system
-/// resolves it. A symbolic link, of the file or of a directory on the way to
-/// it, may lead out of the directory: such a file is refused, so that the
+/// Reads the file `file` of the function directory `dir`, resolved one name
+/// at a time. A symbolic link, of the file or of a directory on the way to
+/// it, is followed only when its target is a relative path that stays inside
+/// the directory. One whose target is an absolute path is refused wherever
+/// it leads, as the Go SDK refuses it, and so is one that leads out: the
 /// function of a repository from somewhere else sends no file of this
 /// machine as its code.
 fn read_inside(dir: &Path, file: &Path) -> Result<Vec<u8>> {
     let path = dir.join(file);
     let read = || {
-        let resolved = std::fs::canonicalize(&path)?;
-        if !resolved.starts_with(std::fs::canonicalize(dir)?) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "it is {}, outside the function directory: a symbolic link leads out of it",
-                    resolved.display()
-                ),
-            ));
+        let root = std::fs::canonicalize(dir)?;
+        let resolved = std::fs::canonicalize(resolve_inside(&root, file)?)?;
+        // Where the system resolves the file now, which a link that changed
+        // since must not have moved out.
+        if !resolved.starts_with(&root) {
+            return Err(refused(format!(
+                "it is {}, outside the function directory: a symbolic link leads out of it",
+                resolved.display()
+            )));
         }
         std::fs::read(resolved)
     };
     read().map_err(|source| Error::Io { path, source })
+}
+
+/// The most symbolic links a file of a function directory is read through:
+/// links that lead to each other end there.
+const MAX_LINKS: usize = 40;
+
+/// A step of a relative path.
+enum Step {
+    /// `..`.
+    Up,
+    /// A name.
+    Name(OsString),
+}
+
+/// The steps of `path`, or `None` for a path that is absolute.
+fn steps(path: &Path) -> Option<Vec<Step>> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::CurDir => None,
+            Component::ParentDir => Some(Some(Step::Up)),
+            Component::Normal(name) => Some(Some(Step::Name(name.to_owned()))),
+            Component::RootDir | Component::Prefix(_) => Some(None),
+        })
+        .collect()
+}
+
+/// The path of `file` inside `root`, a directory whose own path holds no
+/// symbolic link, with each symbolic link on the way replaced by its target,
+/// as the system would resolve it, while that target is a relative path
+/// that stays inside `root`.
+fn resolve_inside(root: &Path, file: &Path) -> std::io::Result<PathBuf> {
+    let mut pending: VecDeque<Step> = steps(file)
+        .ok_or_else(|| refused(format!("{} is an absolute path", file.display())))?
+        .into();
+    let mut names: Vec<OsString> = Vec::new();
+    let mut links = 0;
+    while let Some(step) = pending.pop_front() {
+        let name = match step {
+            Step::Up => {
+                if names.pop().is_none() {
+                    return Err(refused(
+                        "a symbolic link leads out of the function directory".into(),
+                    ));
+                }
+                continue;
+            }
+            Step::Name(name) => name,
+        };
+        let at = root.join(names.iter().collect::<PathBuf>()).join(&name);
+        let link = std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink());
+        if !link {
+            // A name that is missing is reported by the read.
+            names.push(name);
+            continue;
+        }
+        links += 1;
+        if links > MAX_LINKS {
+            return Err(refused(format!(
+                "{} is read through more than {MAX_LINKS} symbolic links",
+                file.display()
+            )));
+        }
+        let target = std::fs::read_link(&at)?;
+        let Some(target_steps) = steps(&target) else {
+            return Err(refused(format!(
+                "{} is a symbolic link to the absolute path {}, which a deploy does not follow",
+                at.display(),
+                target.display()
+            )));
+        };
+        // The target stands for the link, from the directory the link is in.
+        for step in target_steps.into_iter().rev() {
+            pending.push_front(step);
+        }
+    }
+    Ok(root.join(names.iter().collect::<PathBuf>()))
+}
+
+/// The error of a file that a deploy does not read.
+fn refused(reason: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, reason)
 }
 
 fn directory_name(dir: &Path) -> Option<String> {
@@ -759,7 +1014,8 @@ mod tests {
             entry: "function.js".into(),
             manifest_path: PathBuf::from("manifest.json"),
             limits,
-            capabilities,
+            capabilities: ManifestCapabilities::read(capabilities.as_ref())
+                .expect("capabilities of their types"),
             durability: None,
             sampling: None,
             logs: None,
@@ -844,6 +1100,34 @@ mod tests {
         assert_eq!(with(Value::Null), None);
     }
 
+    /// The reason a capability is refused names it, and says what it is.
+    #[test]
+    fn a_capability_of_another_type_is_refused_by_its_name() {
+        let refused = |capabilities: Value| {
+            ManifestCapabilities::read(Some(&capabilities)).expect_err("refused")
+        };
+        assert_eq!(
+            refused(serde_json::json!({"kv": {"prefixes": ["a/", null]}})),
+            "capabilities.kv.prefixes is not a list of strings: its item 1 is null"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"kv": {"ops": 5}})),
+            "capabilities.kv.ops is not a list of strings, but a number"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"http": {"timeoutMs": 1.5}})),
+            "capabilities.http.timeoutMs is not a whole number, but 1.5"
+        );
+        assert_eq!(
+            refused(serde_json::json!({"invoke": true})),
+            "capabilities.invoke is not an object, but a boolean"
+        );
+        assert_eq!(
+            refused(serde_json::json!("all")),
+            "capabilities is not an object, but a string"
+        );
+    }
+
     #[test]
     fn the_entry_file_follows_the_runtime() {
         assert_eq!(entry_file("cs-js"), "function.js");
@@ -866,5 +1150,50 @@ mod tests {
             directory_name(Path::new("/tmp/functions/hello/..")),
             Some("functions".into())
         );
+    }
+
+    /// A relative link is followed while it stays inside the directory: not
+    /// when it climbs out of it, even to come back, as the `os.Root` of the
+    /// Go SDK refuses it, and not through a loop of links.
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_link_is_followed_while_it_stays_inside() {
+        use std::os::unix::fs::symlink;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = std::env::temp_dir().join(format!(
+            "sous-client-links-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let root = parent.join("hello");
+        std::fs::create_dir_all(root.join("lib")).expect("mkdir");
+        std::fs::write(root.join("greet.js"), b"inside").expect("write");
+        std::fs::write(parent.join("secret.js"), b"outside").expect("write");
+        let root = std::fs::canonicalize(&root).expect("root");
+        for (link, target) in [
+            ("lib/inside.js", "../greet.js"),
+            ("lib/out.js", "../../secret.js"),
+            ("lib/back.js", "../../hello/greet.js"),
+            ("lib/loop.js", "loop.js"),
+        ] {
+            symlink(target, root.join(link)).expect("link");
+        }
+        let resolved = |file: &str| resolve_inside(&root, Path::new(file));
+
+        assert_eq!(
+            resolved("lib/inside.js").expect("inside"),
+            root.join("greet.js")
+        );
+        for file in ["lib/out.js", "lib/back.js", "lib/loop.js"] {
+            let err = resolved(file).expect_err(file);
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{file}: {err}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }

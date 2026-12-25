@@ -56,6 +56,11 @@ type DeployOptions struct {
 	// function whose manifest declares imports cannot be signed: Deploy
 	// refuses it, with ErrNotSignable, before it sends anything.
 	Sign func(ctx context.Context, req SignRequest) (string, error)
+	// RequestID, when set, is sent as the X-Request-Id of each request of the
+	// deploy, as client.RequestID sends it: an empty or blank one sends none,
+	// and one that a header cannot hold stops the deploy, with
+	// ErrInvalidArgument, before anything is sent.
+	RequestID string
 }
 
 // SignRequest is what the signature of a publish covers: see
@@ -93,6 +98,31 @@ type DeployResult struct {
 	Alias string
 }
 
+// stringList is a list of strings of manifest.json. An item that is null is
+// no string, and is refused, as the TypeScript and Rust SDKs refuse it:
+// encoding/json would read it as "". A list that is null is absent.
+type stringList []string
+
+func (l *stringList) UnmarshalJSON(raw []byte) error {
+	var items []*string
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return err
+	}
+	if items == nil {
+		*l = nil
+		return nil
+	}
+	list := make(stringList, len(items))
+	for i, item := range items {
+		if item == nil {
+			return fmt.Errorf("item %d of a list is null, not a string", i)
+		}
+		list[i] = *item
+	}
+	*l = list
+	return nil
+}
+
 // manifest is what Deploy reads of manifest.json: the name of the function,
 // which the server does not read, the fields that the server fills a
 // configuration in with, and those that name files.
@@ -108,18 +138,18 @@ type manifest struct {
 	} `json:"limits"`
 	Capabilities struct {
 		KV struct {
-			Prefixes []string `json:"prefixes"`
-			Ops      []string `json:"ops"`
+			Prefixes stringList `json:"prefixes"`
+			Ops      stringList `json:"ops"`
 		} `json:"kv"`
 		CodeQ struct {
-			PublishTopics []string `json:"publishTopics"`
+			PublishTopics stringList `json:"publishTopics"`
 		} `json:"codeq"`
 		HTTP struct {
-			AllowHosts []string `json:"allowHosts"`
-			TimeoutMS  int      `json:"timeoutMs"`
+			AllowHosts stringList `json:"allowHosts"`
+			TimeoutMS  int        `json:"timeoutMs"`
 		} `json:"http"`
 		Invoke struct {
-			Functions []string `json:"functions"`
+			Functions stringList `json:"functions"`
 		} `json:"invoke"`
 	} `json:"capabilities"`
 	Imports map[string]struct {
@@ -276,7 +306,9 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 	if runtime == "" {
 		runtime = defaultRuntime
 	}
-	detail, err := s.Get(ctx, name)
+	// Every request of the deploy carries its request id.
+	withID := func(more ...CallOption) []CallOption { return append(more, RequestID(opts.RequestID)) }
+	detail, err := s.Get(ctx, name, withID()...)
 	switch {
 	case err == nil:
 		result.Function = detail.Function
@@ -286,7 +318,7 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 	case IsNotFound(err):
 		entry, _ := entryFile(runtime)
 		created, err := s.Create(ctx, api.CreateFunctionRequest{Name: name, Runtime: runtime, Entry: entry, Handler: "default"},
-			IdempotencyKey(NewIdempotencyKey()))
+			withID(IdempotencyKey(NewIdempotencyKey()))...)
 		if err != nil {
 			return result, fmt.Errorf("sous: deploy %s: create the function: %w", name, err)
 		}
@@ -295,12 +327,12 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 		return result, fmt.Errorf("sous: deploy %s: read the function: %w", name, err)
 	}
 
-	if result.Draft, err = s.UploadDraft(ctx, name, Draft{Files: files}); err != nil {
+	if result.Draft, err = s.UploadDraft(ctx, name, Draft{Files: files}, withID()...); err != nil {
 		return result, fmt.Errorf("sous: deploy %s: upload the draft: %w", name, err)
 	}
 
 	config := m.configFor(opts.Config)
-	publish := []CallOption{IdempotencyKey(NewIdempotencyKey())}
+	publish := withID(IdempotencyKey(NewIdempotencyKey()))
 	if opts.Sign != nil {
 		signature, err := opts.Sign(ctx, SignRequest{
 			Tenant: s.c.tenant, Namespace: s.c.namespace, Function: name, Draft: result.Draft, Config: config,

@@ -2,6 +2,16 @@
 export interface RequestOptions {
   /** Ends the call, its retries and its waits. */
   signal?: AbortSignal | undefined;
+  /**
+   * The X-Request-Id of the call, which the server writes in its log and in
+   * the request id of an error, as `client.RequestID` of the Go SDK and
+   * `.request_id` of the Rust SDK send it. Every request of the call carries
+   * it: each attempt, and each page that a list or a log reads. Without it,
+   * or with an empty one, the server makes one. One that a header cannot
+   * hold, anything but visible ASCII, spaces and tabs, is a TypeError,
+   * before anything is sent.
+   */
+  requestId?: string | undefined;
 }
 
 /** The options of a call that changes something. */

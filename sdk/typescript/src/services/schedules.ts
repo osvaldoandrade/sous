@@ -14,6 +14,7 @@ export class SchedulesService extends Service {
       json: request,
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -29,6 +30,7 @@ export class SchedulesService extends Service {
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/schedules`,
       query: pageQuery(options),
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -38,6 +40,7 @@ export class SchedulesService extends Service {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/schedules/${name}`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -53,6 +56,7 @@ export class SchedulesService extends Service {
       json: request,
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -62,6 +66,7 @@ export class SchedulesService extends Service {
       method: "DELETE",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/schedules/${name}`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 }

@@ -99,6 +99,46 @@ async fn a_call_carries_the_user_agent_the_token_and_its_options() {
     assert_eq!(requests[0].body, br#"{"name":"hello","runtime":"cs-js"}"#);
 }
 
+/// A request id that is empty or blank sends no `X-Request-Id`. One with a
+/// character other than visible ASCII, a space or a tab fails the call
+/// before anything is sent, as `HeaderValue` refuses it.
+#[tokio::test]
+async fn a_request_id_is_sent_only_when_it_names_one() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "ok"})))
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    for id in ["", "  ", "\t", "req 1\tok~"] {
+        client.health().live().request_id(id).await.expect("a call");
+    }
+    let sent: Vec<Option<String>> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let id = r.headers.get("x-request-id").and_then(|v| v.to_str().ok());
+            id.map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(sent, [None, None, None, Some("req 1\tok~".to_owned())]);
+
+    for id in [
+        "req\n1",
+        "req\r1",
+        "req\u{0}1",
+        "req\u{7f}1",
+        "réq-1",
+        "req\u{a0}1",
+    ] {
+        let err = client.health().live().request_id(id).await.expect_err(id);
+        assert!(matches!(err, Error::InvalidArgument(_)), "{id:?}: {err:?}");
+    }
+    assert_eq!(count(&server).await, 4);
+}
+
 #[tokio::test]
 async fn health_info_and_the_provider_go_without_a_token() {
     let server = MockServer::start().await;

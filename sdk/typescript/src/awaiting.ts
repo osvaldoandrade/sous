@@ -12,6 +12,20 @@ export function isPending(status: string): boolean {
 /** How long each read of an activation asks the server to hold its answer. */
 export const holdFor = "60s";
 
+/**
+ * The ?wait= of a read: a duration such as `30s`, and a whole number of
+ * seconds, as they are, and a number of seconds that is not whole in
+ * milliseconds, the nearest whole number of them and 1 at least, as the Rust
+ * SDK writes it: the server reads whole seconds or a duration, and refuses
+ * 0.5.
+ */
+export function waitParam(wait: string | number | undefined): string | number | undefined {
+  if (typeof wait !== "number" || Number.isInteger(wait) || !Number.isFinite(wait)) {
+    return wait;
+  }
+  return `${Math.max(1, Math.round(wait * 1000))}ms`;
+}
+
 // A server holds a read with ?wait= until the activation is final or the
 // wait is over. One that answers a pending activation sooner did not hold
 // it, and is asked again only after a pause.

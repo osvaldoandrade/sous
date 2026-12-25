@@ -101,11 +101,78 @@ func TestDecodeError(t *testing.T) {
 	}
 }
 
+// The message of an answer that is not an envelope is its first 512 bytes,
+// as in the TypeScript and Rust SDKs, cut before a character that does not
+// fit whole.
 func TestTheMessageOfAnAnswerThatIsNotAnEnvelopeIsItsStart(t *testing.T) {
-	body := strings.Repeat("é", 400)
-	got := decodeError(502, http.Header{}, []byte(body), now)
-	if len(got.Message) > maxMessageBytes || !utf8.ValidString(got.Message) || !strings.HasPrefix(body, got.Message) {
-		t.Errorf("message of %d bytes: %q", len(got.Message), got.Message)
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"a long body", strings.Repeat("a", 600), strings.Repeat("a", 512)},
+		{"a body of 512 bytes", strings.Repeat("b", 512), strings.Repeat("b", 512)},
+		{"a character across the cut", strings.Repeat("c", 511) + "éd", strings.Repeat("c", 511)},
+		{"characters of two bytes", strings.Repeat("é", 400), strings.Repeat("é", 256)},
+		{"spaces around it", " \n<html>Bad Gateway</html>\n", "<html>Bad Gateway</html>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decodeError(502, http.Header{}, []byte(tc.body), now)
+			if got.Code != api.CodeInternal || got.Message != tc.want {
+				t.Errorf("%s with a message of %d bytes, want %d: %q", got.Code, len(got.Message), len(tc.want), got.Message)
+			}
+		})
+	}
+}
+
+// Retry-After is a whole number of seconds written in digits alone, or an
+// HTTP date in the form IMF-fixdate. Anything else counts as absent, and so
+// do 0 and a date that has passed; a wait longer than a day is a day.
+func TestRetryAfterIsDigitsOrAnIMFFixdate(t *testing.T) {
+	// now is Monday 21 December 2026, 12:00:00 UTC.
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"3", 3 * time.Second},
+		{"007", 7 * time.Second},
+		{"120", 2 * time.Minute},
+		{"86400", 24 * time.Hour},
+		{"86401", 24 * time.Hour},
+		{"99999999999999999999", 24 * time.Hour},
+		{"0", 0},
+		{"", 0},
+		{"+3", 0},
+		{"-1", 0},
+		{"1.5", 0},
+		{"1e3", 0},
+		{"0x10", 0},
+		{"3s", 0},
+		{"1 0", 0},
+		{"٣", 0},
+		{"soon", 0},
+		// The spaces and tabs around a field value are not part of it (RFC
+		// 9110, section 5.5); net/http drops them before the client reads it.
+		{" 3\t", 3 * time.Second},
+		{"Mon, 21 Dec 2026 12:01:30 GMT", 90 * time.Second},
+		{"Wed, 23 Dec 2026 12:00:00 GMT", 24 * time.Hour},
+		{"Mon, 21 Dec 2026 12:00:00 GMT", 0},
+		{"Mon, 21 Dec 2026 11:59:00 GMT", 0},
+		// The obsolete forms of an HTTP date, RFC 850 and asctime.
+		{"Monday, 21-Dec-26 12:01:00 GMT", 0},
+		{"Mon Dec 21 12:01:00 2026", 0},
+		// An IMF-fixdate written loosely: in lower case, with an hour of one
+		// digit, with two spaces for one, with the wrong day of the week, or
+		// in another zone.
+		{"mon, 21 dec 2026 12:01:00 GMT", 0},
+		{"Tue, 22 Dec 2026 9:00:00 GMT", 0},
+		{"Mon,  21 Dec 2026 12:01:00 GMT", 0},
+		{"Tue, 21 Dec 2026 12:01:00 GMT", 0},
+		{"Mon, 21 Dec 2026 12:01:00 UTC", 0},
+	} {
+		if got := retryAfter(tc.value, now); got != tc.want {
+			t.Errorf("Retry-After %q: %v, want %v", tc.value, got, tc.want)
+		}
 	}
 }
 

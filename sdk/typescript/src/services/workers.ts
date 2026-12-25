@@ -14,6 +14,7 @@ export class WorkersService extends Service {
       json: request,
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -29,6 +30,7 @@ export class WorkersService extends Service {
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/cadence/workers`,
       query: pageQuery(options),
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -38,6 +40,7 @@ export class WorkersService extends Service {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/cadence/workers/${name}`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -49,6 +52,7 @@ export class WorkersService extends Service {
       json: request,
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -58,6 +62,7 @@ export class WorkersService extends Service {
       method: "DELETE",
       path: path`/v1/tenants/${this.tenant}/namespaces/${this.namespace}/cadence/workers/${name}`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 }

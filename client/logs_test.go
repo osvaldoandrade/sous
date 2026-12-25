@@ -225,6 +225,32 @@ func TestFollowEndsAtAnEndedActivationWithoutALog(t *testing.T) {
 	}
 }
 
+// Once the activation ended, its log is read again at once, and after a page
+// without a line three more times at most, 100, 200 and 400 ms apart, as in
+// the TypeScript and Rust SDKs: the pauses count from the end, whatever they
+// grew to while it ran, and lines that come late do not start them again.
+func TestFollowReadsAnEndedLogThreeTimesMoreAtMost(t *testing.T) {
+	empty, late := stream(trailer(false, 0)), stream(entry(0, "[info] late"), trailer(false, 1))
+	s := &logServer{
+		pages:    []string{empty, empty, empty, empty, late, stream(trailer(false, 1))},
+		statuses: []string{api.ActivationRunning, api.ActivationRunning, "success"},
+	}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{}))
+	if err != nil || !reflect.DeepEqual(lines, []string{"0:[info] late"}) {
+		t.Fatalf("lines %q, error %v", lines, err)
+	}
+	// Two pauses while it ran, which the server answered at once; then the
+	// read at once after the end, and three more after a page without a line.
+	want := []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond}
+	if got := h.waits(); !equalDurations(got, want) {
+		t.Errorf("pauses %v, want %v", got, want)
+	}
+	if len(s.logReads) != 8 || len(s.waitsAsked) != 3 {
+		t.Errorf("%d reads of the log, %d of the activation; want 8 and 3", len(s.logReads), len(s.waitsAsked))
+	}
+}
+
 func TestFollowStartsAtItsCursorAndEndsAtEOF(t *testing.T) {
 	s := &logServer{pages: []string{stream(entry(5, "x"), trailer(true, 6))}, statuses: []string{"success"}}
 	h := newHarness(t, s.answer)

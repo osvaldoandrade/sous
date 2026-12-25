@@ -4,6 +4,7 @@
 mod common;
 
 use std::error::Error as _;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use common::*;
@@ -71,6 +72,89 @@ async fn the_key_is_exchanged_where_the_control_plane_says_and_the_token_is_cach
         .whoami()
         .await
         .expect("whoami with the cached token");
+}
+
+/// The paths of the requests the server received, each with its
+/// `User-Agent`.
+async fn agents(server: &MockServer) -> Vec<(String, Option<String>)> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let agent = r.headers.get("user-agent").and_then(|v| v.to_str().ok());
+            (r.url.path().to_owned(), agent.map(str::to_owned))
+        })
+        .collect()
+}
+
+/// The requests of the source name the SDK in their `User-Agent`, after the
+/// one the builder of the client was given, as the calls of the client do and
+/// as the Go SDK does.
+#[tokio::test]
+async fn the_requests_of_the_source_name_the_sdk_after_the_agent_of_the_builder() {
+    let server = MockServer::start().await;
+    provider(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth2/token"))
+        .respond_with(token("tok-1", 3600))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/auth/whoami"))
+        .respond_with(whoami())
+        .mount(&server)
+        .await;
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .api_key("sk")
+        .user_agent("deployer/2.0")
+        .build()
+        .expect("client");
+    client.auth().whoami().await.expect("whoami");
+    let agent = Some(format!(
+        "deployer/2.0 sous-rust/{}",
+        env!("CARGO_PKG_VERSION")
+    ));
+    assert_eq!(
+        agents(&server).await,
+        [
+            ("/v1/auth/provider".to_owned(), agent.clone()),
+            ("/v1/oauth2/token".to_owned(), agent.clone()),
+            ("/v1/auth/whoami".to_owned(), agent),
+        ]
+    );
+}
+
+/// A source made on its own names the SDK alone, also when the builder of
+/// its HTTP client names another agent.
+#[tokio::test]
+async fn a_source_of_its_own_names_the_sdk() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(token("tok-1", 3600))
+        .mount(&server)
+        .await;
+    let token_url = format!("{}/token", server.uri());
+    let source = ApiKey::new(&token_url, "sk").expect("source");
+    source.token().await.expect("a token");
+    let source = ApiKey::new(&token_url, "sk")
+        .expect("source")
+        .with_http_client_builder(
+            sous_client::reqwest::Client::builder().user_agent("of-the-builder/1"),
+        )
+        .expect("a client");
+    source.token().await.expect("a token");
+    let agent = Some(format!("sous-rust/{}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        agents(&server).await,
+        [
+            ("/token".to_owned(), agent.clone()),
+            ("/token".to_owned(), agent)
+        ]
+    );
 }
 
 #[tokio::test]
@@ -169,14 +253,151 @@ async fn access_token_gives_the_token_with_when_it_expires() {
     assert!(!format!("{first:?}").contains("tok-1"), "{first:?}");
 }
 
+/// The expiry of a token counts from the start of its exchange, the read of
+/// the token URL from the control plane included: slow answers do not
+/// stretch it past the lifetime Tikti gave.
+#[tokio::test]
+async fn the_expiry_counts_from_the_start_of_the_exchange() {
+    let delay = Duration::from_millis(500);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/auth/provider"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(delay)
+                .set_body_json(json!({
+                    "provider": "tikti",
+                    "issuer": server.uri(),
+                    "token_url": format!("{}/v1/oauth2/token", server.uri()),
+                    "audience": "sous"
+                })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth2/token"))
+        .respond_with(token("tok-1", 3600).set_delay(delay))
+        .mount(&server)
+        .await;
+    let source = ApiKey::from_provider(&server.uri(), "sk").expect("source");
+
+    let before = SystemTime::now();
+    let token = source.access_token().await.expect("a token");
+    let late = token
+        .expires_at
+        .duration_since(before)
+        .expect("an expiry after the call")
+        .saturating_sub(Duration::from_secs(3600));
+    // The two answers came a second after the call began.
+    assert!(
+        late < delay,
+        "the expiry is {late:?} past an hour after the call began"
+    );
+}
+
+/// The expiry a source reports is on the clock it was given, as the Go and
+/// TypeScript sources take one, far from the system's or not. A clock that
+/// stands still keeps the token, which it never sees expire.
+#[tokio::test]
+async fn the_expiry_is_on_the_clock_of_the_source() {
+    let hour = Duration::from_secs(3600);
+    // A clock in another century, and one in 1970.
+    for at in [
+        SystemTime::UNIX_EPOCH + Duration::from_secs(4_102_444_800),
+        SystemTime::UNIX_EPOCH,
+    ] {
+        let server = MockServer::start().await;
+        two_tokens(&server, hour.as_secs()).await;
+        let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+            .expect("source")
+            .with_clock(move || at);
+        let first = source.access_token().await.expect("a token");
+        assert_eq!(first.token, "tok-1");
+        assert_eq!(first.expires_at, at + hour);
+        assert_eq!(source.access_token().await.expect("kept"), first);
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(exchanges(&requests), 1, "a clock at {at:?}");
+    }
+}
+
+/// A clock of the caller's, which the test moves.
+fn moved_clock(start: SystemTime) -> (Arc<Mutex<SystemTime>>, impl Fn() -> SystemTime) {
+    let now = Arc::new(Mutex::new(start));
+    let clock = now.clone();
+    (now, move || *clock.lock().expect("the clock"))
+}
+
+/// A clock given also decides when the source renews its token, as in the
+/// Go and TypeScript SDKs: moved past the renewal time, it makes the next
+/// call exchange the key again.
+#[tokio::test]
+async fn a_clock_given_decides_when_a_token_is_renewed() {
+    let server = MockServer::start().await;
+    two_tokens(&server, 100).await;
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let (now, clock) = moved_clock(start);
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+        .expect("source")
+        .with_clock(clock);
+    let at = |seconds| start + Duration::from_secs(seconds);
+
+    let first = source.access_token().await.expect("first");
+    assert_eq!((first.token.as_str(), first.expires_at), ("tok-1", at(100)));
+    // A token of 100 s is renewed 20 s before it expires.
+    *now.lock().expect("the clock") = at(79);
+    assert_eq!(source.access_token().await.expect("kept"), first);
+    *now.lock().expect("the clock") = at(81);
+    let renewed = source.access_token().await.expect("renewed");
+    assert_eq!(
+        (renewed.token.as_str(), renewed.expires_at),
+        ("tok-2", at(181))
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(exchanges(&requests), 2);
+}
+
+/// By that clock too, a token kept through a renewal that failed serves
+/// until it expires, and no longer.
+#[tokio::test]
+async fn a_clock_given_decides_whether_a_kept_token_is_still_valid() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(token("tok-1", 100))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let (now, clock) = moved_clock(start);
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+        .expect("source")
+        .with_clock(clock);
+    let first = source.access_token().await.expect("first");
+    *now.lock().expect("the clock") = start + Duration::from_secs(90);
+    assert_eq!(source.access_token().await.expect("kept"), first);
+    *now.lock().expect("the clock") = start + Duration::from_secs(101);
+    let err = source.access_token().await.expect_err("an expired token");
+    assert_eq!(unavailable_status(&err), Some(503), "{err:?}");
+}
+
 #[tokio::test]
 async fn a_renewed_token_comes_with_the_expiry_of_its_exchange() {
     let server = MockServer::start().await;
     two_tokens(&server, 2).await;
-    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+        .expect("source")
+        .with_renew_before(Duration::from_secs(60));
     let first = source.access_token().await.expect("first");
     assert_eq!(first.token, "tok-1");
-    // A lifetime of 2 s is renewed after half of it.
+    // A lifetime of 2 s is renewed after half of it, the most a time given
+    // with with_renew_before takes.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let renewed = source.access_token().await.expect("renewed");
     assert_eq!(renewed.token, "tok-2");
@@ -204,9 +425,12 @@ async fn a_token_that_outlives_a_failed_renewal_keeps_its_expiry() {
         .with_priority(2)
         .mount(&server)
         .await;
-    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+        .expect("source")
+        .with_renew_before(Duration::from_secs(60));
     let first = source.access_token().await.expect("first");
-    // A lifetime of 4 s is renewed after half of it.
+    // A lifetime of 4 s is renewed after half of it, the most a time given
+    // with with_renew_before takes.
     tokio::time::sleep(Duration::from_millis(2100)).await;
     // The renewal fails, and the token has almost two seconds left.
     assert_eq!(source.access_token().await.expect("kept"), first);
@@ -441,12 +665,16 @@ async fn the_key_follows_no_redirect_whatever_client_the_caller_gave() {
 /// making, and the source turns redirects off in it.
 #[tokio::test]
 async fn the_source_takes_the_builder_of_a_client_and_holds_it_to_no_redirects() {
+    use sous_client::reqwest::header::{HeaderMap, HeaderValue};
+
     let (tikti, thief) = (MockServer::start().await, MockServer::start().await);
     redirecting_token_url(&tikti, &thief).await;
-    let builder = || sous_client::reqwest::Client::builder().user_agent("of-the-caller/1");
+    let mut headers = HeaderMap::new();
+    headers.insert("x-of-the-caller", HeaderValue::from_static("1"));
+    let builder = sous_client::reqwest::Client::builder().default_headers(headers);
     let source = ApiKey::new(&format!("{}/v1/oauth2/token", tikti.uri()), "sk")
         .expect("source")
-        .with_http_client_builder(builder())
+        .with_http_client_builder(builder)
         .expect("a client");
     let err = source.token().await.expect_err("a redirect gave a token");
     assert_eq!(unavailable_status(&err), Some(307), "{err:?}");
@@ -454,8 +682,38 @@ async fn the_source_takes_the_builder_of_a_client_and_holds_it_to_no_redirects()
     // The request was made with the client of the builder.
     let requests = tikti.received_requests().await.unwrap_or_default();
     assert_eq!(
-        requests[0].headers.get("user-agent").map(|v| v.as_bytes()),
-        Some(&b"of-the-caller/1"[..])
+        requests[0]
+            .headers
+            .get("x-of-the-caller")
+            .map(|v| v.as_bytes()),
+        Some(&b"1"[..])
+    );
+}
+
+/// A source takes an agent of its own, which its requests send before the
+/// SDK's, and refuses one that a header cannot hold.
+#[tokio::test]
+async fn a_source_puts_the_agent_it_was_given_before_the_sdk() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(token("tok-1", 3600))
+        .mount(&server)
+        .await;
+    let token_url = format!("{}/token", server.uri());
+    let source = ApiKey::new(&token_url, "sk")
+        .expect("source")
+        .with_user_agent(" cli/3 ")
+        .expect("an agent");
+    source.token().await.expect("a token");
+    let agent = Some(format!("cli/3 sous-rust/{}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(agents(&server).await, [("/token".to_owned(), agent)]);
+
+    let refused = ApiKey::new(&token_url, "sk")
+        .expect("source")
+        .with_user_agent("cli/3\nbeta");
+    assert!(
+        matches!(refused, Err(Error::InvalidArgument(_))),
+        "{refused:?}"
     );
 }
 

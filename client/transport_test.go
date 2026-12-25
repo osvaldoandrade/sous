@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/osvaldoandrade/sous/api"
@@ -115,6 +116,38 @@ func TestEveryCallCarriesItsHeaders(t *testing.T) {
 	}
 	if !jsonEqual(t, got.Body, `{"name":"fn","runtime":"","entry":"","handler":""}`) {
 		t.Errorf("body %s", got.Body)
+	}
+}
+
+// A request id that is empty or blank asks for none, and the server makes
+// one; one with a character that a header cannot hold is refused before
+// anything is sent, as in the TypeScript and Rust SDKs.
+func TestARequestIDIsSentOnlyWhenAHeaderHoldsIt(t *testing.T) {
+	for _, id := range []string{"", "  \t"} {
+		h := newHarness(t, ok(api.Function{}))
+		if _, err := h.c.Functions.Get(context.Background(), "fn", RequestID(id)); err != nil {
+			t.Fatalf("request id %q: %v", id, err)
+		}
+		if got := h.only().Header.Values("X-Request-Id"); len(got) != 0 {
+			t.Errorf("request id %q sent X-Request-Id %q", id, got)
+		}
+	}
+	for _, id := range []string{"req\n42", "req\x7f", "réq-42"} {
+		h := newHarness(t, ok(api.Function{}))
+		_, err := h.c.Functions.Get(context.Background(), "fn", RequestID(id))
+		if !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("request id %q: error %v, want ErrInvalidArgument", id, err)
+		}
+		if got := h.requests(); len(got) != 0 {
+			t.Errorf("request id %q: %d requests, want none", id, len(got))
+		}
+	}
+	h := newHarness(t, ok(api.Function{}))
+	if _, err := h.c.Functions.Get(context.Background(), "fn", RequestID("req 42\tb")); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.only().Header.Get("X-Request-Id"); got != "req 42\tb" {
+		t.Errorf("X-Request-Id %q", got)
 	}
 }
 
@@ -386,6 +419,62 @@ func TestANetworkFailureIsRetriedWhenTheCallIsRepeatable(t *testing.T) {
 	}
 }
 
+// zeros is an endless body of zero bytes.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+// A call that may be repeated is repeated after an attempt that got no
+// complete answer: no answer at all, or an answer whose body broke off while
+// it was read. An answer longer than the client reads is the final error of
+// the call: the same request would get it again.
+func TestOnlyAnIncompleteAnswerIsRepeated(t *testing.T) {
+	answer := func(r *http.Request, body io.Reader) *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body), Request: r}
+	}
+	for _, tc := range []struct {
+		name     string
+		first    func(r *http.Request) (*http.Response, error)
+		requests int32
+		tooLarge bool
+	}{
+		{"no answer", func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("connection reset by peer")
+		}, 2, false},
+		{"a body that broke off", func(r *http.Request) (*http.Response, error) {
+			return answer(r, io.MultiReader(strings.NewReader(`{"na`), iotest.ErrReader(io.ErrUnexpectedEOF))), nil
+		}, 2, false},
+		{"an answer longer than the client reads", func(r *http.Request) (*http.Response, error) {
+			return answer(r, io.LimitReader(zeros{}, maxAnswerBytes+1)), nil
+		}, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent atomic.Int32
+			h := newHarness(t, nil, func(o *Options) {
+				o.HTTPClient = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+					if sent.Add(1) == 1 {
+						return tc.first(r)
+					}
+					return answer(r, strings.NewReader(`{"name":"nightly"}`)), nil
+				})}
+			})
+			got, err := h.c.Schedules.Get(context.Background(), "nightly")
+			if sent.Load() != tc.requests {
+				t.Errorf("%d requests, want %d", sent.Load(), tc.requests)
+			}
+			if tc.tooLarge {
+				if !errors.Is(err, ErrAnswerTooLarge) {
+					t.Errorf("error %v, want ErrAnswerTooLarge", err)
+				}
+				return
+			}
+			if err != nil || got.Name != "nightly" {
+				t.Errorf("%+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestACanceledCallIsNotRetried(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var sent atomic.Int32
@@ -475,14 +564,23 @@ func TestA401RenewsTheTokenOnce(t *testing.T) {
 	}
 }
 
-func TestAFailedRenewalReportsBothErrors(t *testing.T) {
+// When the renewal of the token after a 401 fails, the call fails with the
+// error of the source alone, wrapped with what the client was doing, as in
+// the TypeScript and Rust SDKs: the 401 is why it renewed, not how it ended.
+func TestAFailedRenewalIsTheErrorOfTheSource(t *testing.T) {
 	renewal := errors.New("the identity provider is down")
 	h := newHarness(t, func(w http.ResponseWriter, _ request) {
 		writeError(w, http.StatusUnauthorized, string(api.CodeAuthnExpiredToken), "expired")
 	}, func(o *Options) { o.TokenSource = &refresher{err: renewal} })
 	_, err := h.c.Auth.Whoami(context.Background())
-	if !errors.Is(err, renewal) || !IsUnauthorized(err) || len(h.requests()) != 1 {
+	if !errors.Is(err, renewal) || len(h.requests()) != 1 {
 		t.Fatalf("error %v after %d requests", err, len(h.requests()))
+	}
+	if apiErr, ok := AsAPIError(err); ok {
+		t.Errorf("the error %q holds the answer %v", err, apiErr)
+	}
+	if !strings.Contains(err.Error(), "GET /v1/auth/whoami: renew the token: ") {
+		t.Errorf("the error %q does not say what the client was doing", err)
 	}
 }
 

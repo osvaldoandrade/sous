@@ -1,6 +1,7 @@
 import { SousError, SousNetworkError, TokenExchangeError, apiErrorFromBody } from "./errors.js";
 import { isRecord, parseJson } from "./json.js";
 import { httpUrl, isHttpUrl, trimBaseUrl } from "./urls.js";
+import { userAgentOf } from "./version.js";
 
 /** What a call asks of a {@link TokenSource}. */
 export interface TokenRequest {
@@ -51,8 +52,9 @@ export interface ApiKeyTokenSourceOptions {
   /** The fetch of the exchanges. Default: the global fetch. */
   fetch?: typeof fetch;
   /**
-   * How long before it expires a token is replaced, in milliseconds.
-   * Default 60000, and never more than a fifth of the token's lifetime.
+   * How long before it expires a token is replaced, in milliseconds, half of
+   * the token's lifetime at most. Without it, or with 0, a fifth of the
+   * lifetime, a minute at most, as in the Go SDK.
    */
   renewBeforeMs?: number;
   /**
@@ -60,6 +62,11 @@ export interface ApiKeyTokenSourceOptions {
    * tokens is on. Default `Date.now`.
    */
   now?: () => number;
+  /**
+   * A product name put before `sous-ts/<version>` in the User-Agent of the
+   * requests of the source, as the option of the client of that name does.
+   */
+  userAgent?: string | undefined;
 }
 
 /** An access token, and when it expires. */
@@ -77,7 +84,9 @@ export interface AccessToken {
 const exchangeTimeoutMs = 15_000;
 // Spaces the attempts to renew a token that is still valid.
 const renewalPauseMs = 10_000;
-const defaultRenewBeforeMs = 60_000;
+// The longest time before its expiry that a token is renewed by default, as
+// in the Go SDK.
+const maxRenewBeforeMs = 60_000;
 // The longest lifetime of a token, as in the Go SDK. With it, the expiry of
 // a token is a date whatever its expires_in says.
 const maxLifetimeSeconds = 366 * 86_400;
@@ -96,14 +105,17 @@ interface CachedToken {
 /**
  * Exchanges a Tikti API key for access tokens (OAuth 2.0
  * client_credentials), caches them, and renews them shortly before they
- * expire. Calls go on with a token that is still valid while its renewal
- * runs, and every call waiting for a token shares one exchange.
+ * expire. Callers that need a token at once share one exchange and wait for
+ * it, also while the token it renews is still valid, as in the Go and Rust
+ * SDKs. A renewal that fails gives them the token while it is valid, and the
+ * next renewal waits ten seconds.
  */
 export class ApiKeyTokenSource implements TokenSource {
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
   readonly #renewBeforeMs: number;
   readonly #now: () => number;
+  readonly #userAgent: string;
   readonly #baseUrl: string | undefined;
   #tokenUrl: Promise<string> | undefined;
   #cached: CachedToken | undefined;
@@ -119,8 +131,9 @@ export class ApiKeyTokenSource implements TokenSource {
     }
     this.#apiKey = apiKey;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.#renewBeforeMs = options.renewBeforeMs ?? defaultRenewBeforeMs;
+    this.#renewBeforeMs = options.renewBeforeMs ?? 0;
     this.#now = options.now ?? Date.now;
+    this.#userAgent = userAgentOf(options.userAgent);
     if (options.tokenUrl !== undefined) {
       this.#tokenUrl = Promise.resolve(httpUrl(String(options.tokenUrl), "tokenUrl"));
     } else if (options.baseUrl !== undefined) {
@@ -155,14 +168,29 @@ export class ApiKeyTokenSource implements TokenSource {
       }
       return untilAborted(this.#exchange(), request.signal);
     }
-    if (cached !== undefined && now < cached.expiresAt) {
-      if (now >= cached.renewAt) {
-        // A failed renewal leaves the token in use until it expires.
-        this.#exchange().catch(() => undefined);
-      }
+    if (cached !== undefined && now < cached.renewAt && now < cached.expiresAt) {
       return Promise.resolve(cached);
     }
-    return untilAborted(this.#exchange(), request.signal);
+    // The caller of a token that is due to be renewed waits for the renewal,
+    // as one without a token waits for the exchange, which they all share.
+    return untilAborted(this.#renewal(), request.signal);
+  }
+
+  /**
+   * A new token, from the exchange that every caller shares. A renewal that
+   * fails while the token it replaces is still valid gives that token: the
+   * failure put off the next renewal (see #issue).
+   */
+  async #renewal(): Promise<CachedToken> {
+    try {
+      return await this.#exchange();
+    } catch (error) {
+      const cached = this.#cached;
+      if (cached !== undefined && this.#now() < cached.expiresAt) {
+        return cached;
+      }
+      throw error;
+    }
   }
 
   #exchange(): Promise<CachedToken> {
@@ -182,7 +210,11 @@ export class ApiKeyTokenSource implements TokenSource {
     try {
       const tokenUrl = await this.#resolveTokenUrl();
       const { token, lifetimeMs } = await this.#request(tokenUrl);
-      const ahead = Math.min(this.#renewBeforeMs, lifetimeMs / 5);
+      // A token is used for half its lifetime at least, as in the Go SDK, so
+      // that a renewBeforeMs longer than the lifetime does not exchange the
+      // key for every call.
+      const ahead =
+        this.#renewBeforeMs > 0 ? Math.min(this.#renewBeforeMs, lifetimeMs / 2) : Math.min(lifetimeMs / 5, maxRenewBeforeMs);
       const issued = { token, expiresAt: started + lifetimeMs, renewAt: started + lifetimeMs - ahead };
       this.#cached = issued;
       return issued;
@@ -211,7 +243,7 @@ export class ApiKeyTokenSource implements TokenSource {
     let response: Response;
     try {
       response = await this.#fetch(url, {
-        headers: { accept: "application/json" },
+        headers: { accept: "application/json", "user-agent": this.#userAgent },
         redirect: "manual",
         signal: AbortSignal.timeout(exchangeTimeoutMs),
       });
@@ -242,7 +274,7 @@ export class ApiKeyTokenSource implements TokenSource {
     try {
       response = await this.#fetch(tokenUrl, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json", "user-agent": this.#userAgent },
         body: form.toString(),
         // The key goes only where it was meant to go.
         redirect: "manual",

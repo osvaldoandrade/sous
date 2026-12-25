@@ -1,3 +1,4 @@
+import { textOf } from "./bytes.js";
 import { isRecord, parseJson } from "./json.js";
 import type { DeterminismViolation, ErrorCode, ErrorDetail } from "./models.js";
 
@@ -26,8 +27,9 @@ export interface SousApiErrorInit {
 /**
  * An answer outside 2xx. Its fields come from the error envelope
  * `{"error":{code,message,request_id,details}}`. An answer that is not an
- * envelope, such as the HTML of a proxy, has the code `CS_INTERNAL` and the
- * start of its body as the message.
+ * envelope, such as the HTML of a proxy, has the code `CS_INTERNAL`, and as
+ * the message the first 512 bytes of its body, trimmed, as in the Go and Rust
+ * SDKs.
  */
 export class SousApiError extends SousError {
   override name = "SousApiError";
@@ -37,7 +39,11 @@ export class SousApiError extends SousError {
   readonly code: SousErrorCode;
   /** The request id: the envelope's, or else the `X-Request-Id` of the answer. */
   readonly requestId: string | undefined;
-  /** How long `Retry-After` asks to wait, in milliseconds. */
+  /**
+   * How long `Retry-After` asks to wait, in milliseconds, a day at most: from
+   * a number of seconds in digits alone or an HTTP date in the IMF-fixdate
+   * form, and undefined for any other value.
+   */
   readonly retryAfter: number | undefined;
   /** The fields at fault, for an invalid request. */
   readonly details: readonly ErrorDetail[];
@@ -72,6 +78,27 @@ export class SousNetworkError extends SousError {
 }
 
 /**
+ * An answer larger than the client reads, 32 MiB, as in the Go SDK: the
+ * call ends at the bound, without reading the rest, and is not sent again,
+ * since the same request would get the same answer. The `Response` that
+ * `invocations.http` returns, which its caller reads, has no such bound.
+ */
+export class AnswerTooLargeError extends SousError {
+  override name = "AnswerTooLargeError";
+  readonly method: string;
+  readonly url: string;
+  /** The most bytes of an answer the client reads. */
+  readonly limit: number;
+
+  constructor(method: string, url: string, limit: number) {
+    super(`${method} ${url}: the answer is larger than the client reads: more than ${limit} bytes`);
+    this.method = method;
+    this.url = url;
+    this.limit = limit;
+  }
+}
+
+/**
  * A call that names the tenant, made by a client that has none. Nothing was
  * sent: `withTenant` gives the client its tenant.
  */
@@ -101,14 +128,9 @@ export class TokenExchangeError extends SousError {
   }
 }
 
-// The part of a body that is not an envelope kept as the message.
+// The bytes of UTF-8 of a body that is not an envelope kept as the message,
+// as in the Go and Rust SDKs.
 const bodyStart = 512;
-
-/** Reads the error of an answer outside 2xx. */
-export async function apiErrorOf(response: Response): Promise<SousApiError> {
-  const text = await response.text().catch(() => "");
-  return apiErrorFromBody(response, text);
-}
 
 /** The error of an answer whose body was already read. */
 export function apiErrorFromBody(response: Response, text: string): SousApiError {
@@ -167,28 +189,70 @@ export function parseEnvelope(text: string): ParsedEnvelope | undefined {
   };
 }
 
+// The longest wait of a Retry-After, as in the Go SDK: a longer one is a day.
+const maxRetryAfterMs = 86_400_000;
+
 /**
- * The wait `Retry-After` asks for, in milliseconds: a number of seconds or
- * an HTTP date. A wait of 0, a time that has passed and a header that is
- * neither are as no header: the call then waits the backoff of its policy.
+ * The wait `Retry-After` asks for, in milliseconds, a day at most: a whole
+ * number of seconds in digits alone, or an HTTP date in the IMF-fixdate form
+ * (`Sun, 06 Nov 1994 08:49:37 GMT`). Any other value is as no header, and so
+ * are a wait of 0 and a date that has passed: the call then waits the backoff
+ * of its policy.
  */
 export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
   if (value === null) {
     return undefined;
   }
-  const trimmed = value.trim();
-  const wait = /^\d+$/.test(trimmed) ? Number(trimmed) * 1000 : Date.parse(trimmed) - now;
-  return wait > 0 ? wait : undefined;
+  const wait = /^[0-9]+$/.test(value) ? Number(value) * 1000 : imfFixdate(value) - now;
+  return wait > 0 ? Math.min(wait, maxRetryAfterMs) : undefined;
 }
 
-function startOf(text: string): string {
-  let start = text.trim().slice(0, bodyStart);
-  // Do not cut a character of two UTF-16 units in half.
-  const last = start.charCodeAt(start.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    start = start.slice(0, -1);
+const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const imfFixdatePattern = new RegExp(`^(${weekdays.join("|")}), ([0-9]{2}) (${months.join("|")}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT$`);
+
+/**
+ * The time of an HTTP date in the IMF-fixdate form of RFC 9110, or NaN for
+ * any other text: a date of another form, or one that does not exist, such
+ * as 31 Feb, 24:00:00 or a weekday that is not the date's.
+ */
+function imfFixdate(value: string): number {
+  const fields = imfFixdatePattern.exec(value);
+  if (fields === null) {
+    return Number.NaN;
   }
-  return start;
+  const [weekday = "", day, month = "", year, hour, minute, second] = fields.slice(1);
+  const date = new Date(0);
+  // setUTCFullYear, since Date.UTC takes a year below 100 for one of the 1900s.
+  date.setUTCFullYear(Number(year), months.indexOf(month), Number(day));
+  date.setUTCHours(Number(hour), Number(minute), Number(second));
+  // A field out of its range moves the date to another one.
+  const exists =
+    date.getUTCDate() === Number(day) &&
+    date.getUTCMonth() === months.indexOf(month) &&
+    date.getUTCHours() === Number(hour) &&
+    date.getUTCMinutes() === Number(minute) &&
+    date.getUTCSeconds() === Number(second) &&
+    weekdays[date.getUTCDay()] === weekday;
+  return exists ? date.getTime() : Number.NaN;
+}
+
+/**
+ * The start of a body that is not an envelope, for a message, as the Go and
+ * Rust SDKs take it: its first bodyStart bytes of UTF-8, cut at the start of
+ * a character, so that none is cut in half, then trimmed. The spaces before
+ * the text count within the bytes.
+ */
+function startOf(text: string): string {
+  // A unit of UTF-16 is one byte of UTF-8 at least: the units up to
+  // bodyStart hold the bytes up to it, and the byte after the cut.
+  const bytes = new TextEncoder().encode(text.slice(0, bodyStart + 1));
+  let end = Math.min(bytes.length, bodyStart);
+  // A byte 10xxxxxx goes on with the character before it.
+  while (end > 0 && end < bytes.length && ((bytes[end] ?? 0) & 0xc0) === 0x80) {
+    end--;
+  }
+  return textOf(bytes.subarray(0, end)).trim();
 }
 
 function isDetail(value: unknown): value is ErrorDetail {

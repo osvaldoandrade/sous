@@ -90,7 +90,9 @@
 //! envelope: status, `CS_*` code, message, request id, `Retry-After` and
 //! details. An answer that is not an envelope, such as a proxy's HTML page, is
 //! `CS_INTERNAL` with the start of the body as its message. A call that got no
-//! answer is [`Error::Http`].
+//! complete answer, none at all or one whose body broke off, is
+//! [`Error::Http`]; one whose answer is longer than the 32 MiB the client
+//! reads is [`Error::AnswerTooLarge`].
 //!
 //! ```no_run
 //! # async fn run(client: sous_client::Client) {
@@ -113,9 +115,9 @@
 //!
 //! A call is repeated only when repeating it cannot do the work twice — a
 //! call with an `Idempotency-Key`, a `GET`, `PUT` or `DELETE` of the control
-//! plane, or a `GET` or `HEAD` through the gateway — after a network failure,
-//! or after 429 or 503, as the [`RetryPolicy`] says. It is never repeated
-//! after 500 or 504.
+//! plane, or a `GET` or `HEAD` through the gateway — after an attempt that got
+//! no complete answer, or after 429 or 503, as the [`RetryPolicy`] says. It is
+//! never repeated after 500 or 504.
 //!
 //! # Lists
 //!

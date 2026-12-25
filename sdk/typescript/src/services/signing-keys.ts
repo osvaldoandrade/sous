@@ -17,6 +17,7 @@ export class SigningKeysService extends Service {
       path: path`/v1/tenants/${this.tenant}/signing-keys/rotate`,
       noRetry: true,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -26,6 +27,7 @@ export class SigningKeysService extends Service {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/signing-keys/active`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -36,6 +38,7 @@ export class SigningKeysService extends Service {
       path: path`/v1/tenants/${this.tenant}/signing-keys/${kid}:revoke`,
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 }

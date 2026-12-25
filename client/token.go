@@ -23,7 +23,8 @@ type TokenSource interface {
 
 // A TokenRefresher is a TokenSource that can replace a token the server
 // refused. A call answered with 401 asks it for a new token once, and is then
-// sent once more.
+// sent once more. When Refresh fails, the call fails with its error, wrapped
+// with what the call was doing, and not with the 401.
 type TokenRefresher interface {
 	TokenSource
 	// Refresh returns a token to use instead of refused.
@@ -55,6 +56,10 @@ const (
 	maxRenewBefore = time.Minute
 	// renewalPause spaces the attempts to renew a token that is still valid.
 	renewalPause = 10 * time.Second
+	// exchangeTimeout bounds each request of an exchange, the read of the
+	// token URL and the exchange of the key, besides the context of the call:
+	// callers that need a token wait for the exchange together.
+	exchangeTimeout = 15 * time.Second
 )
 
 // APIKeyOptions configure an APIKeySource.
@@ -87,16 +92,20 @@ type APIKeyOptions struct {
 type AccessToken struct {
 	// Token is the bearer token.
 	Token string
-	// ExpiresAt is when the token expires: the time of the exchange plus the
-	// lifetime the token URL answered, its expires_in. It is a time of the
-	// wall clock, without a monotonic reading, to store or to show.
+	// ExpiresAt is when the token expires: the time the exchange started plus
+	// the lifetime the token URL answered, its expires_in, so that a token
+	// that took two seconds to come is taken to expire two seconds sooner. It
+	// is a time of the wall clock, without a monotonic reading, to store or to
+	// show.
 	ExpiresAt time.Time
 }
 
 // APIKeySource is a TokenSource that exchanges a Tikti API key of the tenant
 // for access tokens (OAuth 2.0 client_credentials) and keeps the token until
 // shortly before it expires. It is safe for concurrent use: callers that need
-// a new token at once share one exchange.
+// a new token at once share one exchange. Each request of an exchange, the
+// read of the token URL and the exchange of the key, ends after 15 seconds,
+// or sooner when the context of the call ends sooner.
 type APIKeySource struct {
 	key         string
 	baseURL     string
@@ -214,6 +223,10 @@ func (s *APIKeySource) release() { <-s.lock }
 // exchange trades the key for a new token and keeps it. The caller holds the
 // lock.
 func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
+	// The lifetime of the token counts from the start of the exchange, before
+	// its requests: the token URL starts it when it answers, a while later,
+	// and a token taken to expire too soon is renewed in time.
+	started := s.now()
 	if s.tokenURL == "" {
 		tokenURL, err := s.providerTokenURL(ctx)
 		if err != nil {
@@ -221,6 +234,8 @@ func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
 		}
 		s.tokenURL = tokenURL
 	}
+	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancel()
 	form := url.Values{"grant_type": {"client_credentials"}, "client_secret": {s.key}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -259,14 +274,13 @@ func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
 	case body.AccessToken == "" || body.ExpiresIn <= 0:
 		return "", fmt.Errorf("sous: exchange the API key at %s: the answer has no token or no lifetime", s.tokenURL)
 	}
-	now := s.now()
 	lifetime := time.Duration(min(body.ExpiresIn, 366*86400)) * time.Second
 	renewBefore := s.renewBefore
 	if renewBefore <= 0 {
 		renewBefore = min(lifetime/5, maxRenewBefore)
 	}
 	s.token = body.AccessToken
-	s.expiresAt = now.Add(lifetime)
+	s.expiresAt = started.Add(lifetime)
 	// A token is used for half its lifetime at least, so that a RenewBefore
 	// longer than the lifetime does not exchange the key on every call.
 	s.renewAt = s.expiresAt.Add(-min(renewBefore, lifetime/2))
@@ -275,6 +289,8 @@ func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
 
 // providerTokenURL reads the token URL from GET /v1/auth/provider.
 func (s *APIKeySource) providerTokenURL(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/v1/auth/provider", nil)
 	if err != nil {
 		return "", fmt.Errorf("sous: read the token URL: %w", err)

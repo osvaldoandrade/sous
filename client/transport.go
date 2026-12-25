@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -80,6 +81,9 @@ func (c *call) String() string { return c.method + " " + c.path }
 // An answer that is an error becomes an *APIError.
 func (t *transport) do(ctx context.Context, c *call, opts []CallOption) (*answer, error) {
 	o := applyOptions(opts)
+	if o.err != nil {
+		return nil, fmt.Errorf("sous: %s: %w", c, o.err)
+	}
 	if c.once {
 		o.idempotencyKey = ""
 	}
@@ -123,7 +127,10 @@ func (t *transport) do(ctx context.Context, c *call, opts []CallOption) (*answer
 		fresh = false
 		a, err := t.send(ctx, c, target, header, token)
 		if err != nil {
-			if ctx.Err() == nil && retry && attempt < attempts {
+			// An attempt without a complete answer is repeated: one that got
+			// no answer, or one whose body broke off. An answer longer than
+			// the client reads is not: the same request would get it again.
+			if ctx.Err() == nil && retry && attempt < attempts && !errors.Is(err, ErrAnswerTooLarge) {
 				if werr := t.wait(ctx, t.retry.backoff(attempt, t.jitter)); werr == nil {
 					continue
 				}
@@ -139,7 +146,9 @@ func (t *transport) do(ctx context.Context, c *call, opts []CallOption) (*answer
 				renewed = true
 				renewedToken, rerr := refresher.Refresh(ctx, token)
 				if rerr != nil {
-					return nil, fmt.Errorf("%w; renew the token: %w", apiErr, rerr)
+					// The 401 is why the token was renewed; the call ends with
+					// why it could not be.
+					return nil, fmt.Errorf("sous: %s: renew the token: %w", c, rerr)
 				}
 				token, fresh = renewedToken, true
 				// The renewal and its retry come on top of the attempts.

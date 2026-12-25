@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -63,6 +64,65 @@ func TestWaitHoldsWithinItsDeadline(t *testing.T) {
 	}
 	if w := h.only().Query.Get("wait"); w != "28s" {
 		t.Errorf("wait %s within an HTTP client timeout of 30s", w)
+	}
+}
+
+// Activations.Get with Wait asks the server to hold its answer while the
+// activation runs (?wait=), as long as Wait says: in whole seconds, one at
+// least and 60 at most, and within the deadline of the context and the
+// timeout of the HTTP client, as Invocations.Wait holds its reads. Without
+// Wait, or with a wait of 0, it reads the activation as it is.
+func TestActivationsGetWaitsAsLongAsWaitSays(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wait     CallOption
+		deadline time.Duration
+		timeout  time.Duration
+		// want are the values of wait the server may get; none when empty.
+		want []string
+	}{
+		{name: "no wait", wait: nil},
+		{name: "a wait of 0", wait: Wait(0)},
+		{name: "a wait below 0", wait: Wait(-time.Second)},
+		{name: "a wait of 30 seconds", wait: Wait(30 * time.Second), want: []string{"30s"}},
+		{name: "a wait longer than the server holds", wait: Wait(2 * time.Minute), want: []string{"60s"}},
+		// A wait that nothing cuts is asked as it is, as the TypeScript and
+		// Rust SDKs ask it: in milliseconds when it is not whole seconds.
+		{name: "a wait of a second and a half", wait: Wait(1500 * time.Millisecond), want: []string{"1500ms"}},
+		{name: "a wait shorter than a second", wait: Wait(100 * time.Millisecond), want: []string{"100ms"}},
+		{name: "a wait shorter than a millisecond", wait: Wait(100 * time.Microsecond), want: []string{"1ms"}},
+		{name: "a wait within the deadline", wait: Wait(5 * time.Second), deadline: 20 * time.Second, want: []string{"5s"}},
+		{name: "a wait cut to the deadline", wait: Wait(time.Minute), deadline: 20 * time.Second, want: []string{"17s", "18s"}},
+		{name: "a wait cut to the timeout of the HTTP client", wait: Wait(time.Minute), timeout: 30 * time.Second, want: []string{"28s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, statuses(api.ActivationRunning), func(o *Options) {
+				if tc.timeout > 0 {
+					o.HTTPClient = &http.Client{Timeout: tc.timeout}
+				}
+			})
+			ctx := context.Background()
+			if tc.deadline > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+				defer cancel()
+			}
+			got, err := h.c.Activations.Get(ctx, "act-1", tc.wait)
+			if err != nil || got.Status != api.ActivationRunning {
+				t.Fatalf("%+v, %v", got, err)
+			}
+			r := h.only()
+			if r.Path != "/v1/tenants/acme/activations/act-1" {
+				t.Errorf("path %s", r.Path)
+			}
+			wait, held := r.Query["wait"]
+			switch {
+			case len(tc.want) == 0 && held:
+				t.Errorf("wait %q, want none", wait)
+			case len(tc.want) > 0 && (len(wait) != 1 || !slices.Contains(tc.want, wait[0])):
+				t.Errorf("wait %q, want one of %q", wait, tc.want)
+			}
+		})
 	}
 }
 

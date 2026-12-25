@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiKeyTokenSource, SousError, StaticTokenSource, TokenExchangeError, type TokenRequest, type TokenSource } from "../src/index.js";
+import { ApiKeyTokenSource, SousError, StaticTokenSource, TokenExchangeError, VERSION, type TokenRequest, type TokenSource } from "../src/index.js";
 import { clientOf, sendError, sendJson, serve } from "./helpers.js";
 
 const info = {
@@ -166,6 +166,27 @@ test("the token URL comes from GET /v1/auth/provider when it is not given", asyn
   assert.equal(server.requests[1]?.headers.authorization, undefined);
 });
 
+test("the requests of an API-key source name the SDK, after the product of the caller, as in Go", async (t) => {
+  const server = await serve(t, (req, res) => {
+    if (req.path === "/v1/auth/provider") {
+      sendJson(res, 200, { provider: "tikti", issuer: "i", token_url: `http://${req.headers.host}/token`, audience: "sous" });
+    } else {
+      sendJson(res, 200, { access_token: "tok", expires_in: 300 });
+    }
+  });
+  await new ApiKeyTokenSource({ apiKey: "k", baseUrl: server.url }).token();
+  await new ApiKeyTokenSource({ apiKey: "k", baseUrl: server.url, userAgent: " deployer/2.1 " }).token();
+  assert.deepEqual(
+    server.requests.map((r) => [r.path, r.headers["user-agent"]]),
+    [
+      ["/v1/auth/provider", `sous-ts/${VERSION}`],
+      ["/token", `sous-ts/${VERSION}`],
+      ["/v1/auth/provider", `deployer/2.1 sous-ts/${VERSION}`],
+      ["/token", `deployer/2.1 sous-ts/${VERSION}`],
+    ],
+  );
+});
+
 test("calls that wait for a token at once share one exchange", async (t) => {
   const server = await serve(t, (req, res) => {
     if (req.path === "/token") {
@@ -179,7 +200,7 @@ test("calls that wait for a token at once share one exchange", async (t) => {
   assert.equal(server.requests.filter((r) => r.path === "/token").length, 1);
 });
 
-test("a token is renewed shortly before it expires, and used while the renewal runs", async (t) => {
+test("a token is renewed a minute before it expires, and the caller waits for the renewal, as in Go and Rust", async (t) => {
   let issued = 0;
   const server = await serve(t, (_req, res) => {
     issued++;
@@ -188,14 +209,89 @@ test("a token is renewed shortly before it expires, and used while the renewal r
   let now = 1_000_000;
   const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => now });
   assert.equal(await source.token(), "tok-1");
-  now += 200_000;
-  assert.equal(await source.token(), "tok-1", "a token with 100 s left is kept");
-  now += 50_000;
-  assert.equal(await source.token(), "tok-1", "a token within a minute of its end is used while it is renewed");
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(await source.token(), "tok-2");
+  now += 239_000;
+  assert.equal(await source.token(), "tok-1", "a token with 61 s left is kept");
+  now += 2_000;
+  assert.equal(await source.token(), "tok-2", "a token within a minute of its end is renewed, and the caller gets the new one");
   now += 300_000;
   assert.equal(await source.token(), "tok-3", "an expired token is never used");
+  assert.equal(issued, 3);
+});
+
+test("a token is renewed a fifth of its lifetime before it expires, a minute at most, and renewBeforeMs is half of it at most, as in Go", async (t) => {
+  let issued = 0;
+  let expiresIn = 100;
+  const server = await serve(t, (_req, res) => {
+    issued++;
+    sendJson(res, 200, { access_token: `tok-${issued}`, expires_in: expiresIn });
+  });
+  let now = 1_000_000;
+  // The token the source gives at each time, in seconds after its first exchange.
+  const tokensAt = async (options: { renewBeforeMs?: number }, ...seconds: number[]): Promise<string[]> => {
+    const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => now, ...options });
+    const start = now;
+    const tokens = [await source.token()];
+    for (const second of seconds) {
+      now = start + second * 1000;
+      tokens.push(await source.token());
+    }
+    return tokens;
+  };
+  // 100 s of lifetime: a fifth of it, 20 s before it expires.
+  assert.deepEqual(await tokensAt({}, 79, 81), ["tok-1", "tok-1", "tok-2"]);
+  // renewBeforeMs above a fifth of the lifetime, and above half of it.
+  assert.deepEqual(await tokensAt({ renewBeforeMs: 40_000 }, 59, 61), ["tok-3", "tok-3", "tok-4"]);
+  assert.deepEqual(await tokensAt({ renewBeforeMs: 90_000 }, 49, 51), ["tok-5", "tok-5", "tok-6"]);
+  // 0 is the default, as in Go.
+  assert.deepEqual(await tokensAt({ renewBeforeMs: 0 }, 79, 81), ["tok-7", "tok-7", "tok-8"]);
+  // An hour of lifetime: a minute before it expires.
+  expiresIn = 3600;
+  assert.deepEqual(await tokensAt({}, 3539, 3541), ["tok-9", "tok-9", "tok-10"]);
+});
+
+test("callers that need a token while it is renewed share the exchange, and all get the new token", async (t) => {
+  let issued = 0;
+  const server = await serve(t, (_req, res) => {
+    issued++;
+    setTimeout(() => sendJson(res, 200, { access_token: `tok-${issued}`, expires_in: 300 }), issued === 1 ? 0 : 30);
+  });
+  let now = 1_000_000;
+  const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => now });
+  assert.equal(await source.token(), "tok-1");
+  now += 250_000;
+  const [one, other, access] = await Promise.all([source.token(), source.token(), source.accessToken()]);
+  assert.deepEqual([one, other, access.token], ["tok-2", "tok-2", "tok-2"]);
+  assert.equal(issued, 2);
+});
+
+test("a renewal that fails while the token is still valid gives that token, and the next one waits ten seconds", async (t) => {
+  let exchanges = 0;
+  let failing = false;
+  const server = await serve(t, (_req, res) => {
+    exchanges++;
+    if (failing) {
+      sendJson(res, 503, { error: "temporarily_unavailable" });
+    } else {
+      sendJson(res, 200, { access_token: `tok-${exchanges}`, expires_in: 300 });
+    }
+  });
+  let now = 1_000_000;
+  const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => now });
+  assert.equal(await source.token(), "tok-1");
+  failing = true;
+  now += 250_000;
+  assert.equal(await source.token(), "tok-1", "the renewal failed: the token that is still valid");
+  assert.equal(exchanges, 2, "the caller waited for the renewal");
+  now += 9_000;
+  assert.equal(await source.token(), "tok-1");
+  assert.equal(exchanges, 2, "no renewal within ten seconds of the one that failed");
+  failing = false;
+  now += 1_000;
+  assert.equal(await source.token(), "tok-3", "ten seconds on, the caller waits for a new renewal");
+  // A token that has expired is never given: a renewal that fails then is the caller's error.
+  failing = true;
+  now += 300_000;
+  await assert.rejects(source.token(), TokenExchangeError);
 });
 
 test("accessToken gives the token with when it expires: its expires_in from the exchange", async (t) => {
@@ -217,16 +313,9 @@ test("accessToken gives the token with when it expires: its expires_in from the 
   now += 50_000;
   assert.deepEqual(
     await source.accessToken(),
-    { token: "tok-1", expiresAt: new Date(1_300_000) },
-    "a token within a minute of its end is used while it is renewed",
+    { token: "tok-2", expiresAt: new Date(1_550_000) },
+    "a token within a minute of its end is renewed, and the new one expires 300 s after its exchange",
   );
-  // The renewal runs on its own: ask again until its token is there.
-  let renewed = await source.accessToken();
-  for (let tries = 0; renewed.token === "tok-1" && tries < 500; tries++) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    renewed = await source.accessToken();
-  }
-  assert.deepEqual(renewed, { token: "tok-2", expiresAt: new Date(1_550_000) }, "the new token expires 300 s after its exchange");
   assert.equal(issued, 2);
 });
 

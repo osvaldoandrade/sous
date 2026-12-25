@@ -1,5 +1,5 @@
-//! `deploy` reads a function directory and creates, uploads, publishes and
-//! sets the alias, as `cs` does; `upload_draft` takes files or an archive.
+//! `deploy` reads a function directory and creates, uploads, and publishes
+//! naming the alias, as `cs` does; `upload_draft` takes files or an archive.
 
 mod common;
 
@@ -13,7 +13,7 @@ use common::*;
 use serde_json::{Value, json};
 use sous_client::services::{DeployOptions, DraftUpload};
 use sous_client::signing::SignRequest;
-use sous_client::types::{VersionAuthz, VersionConfig};
+use sous_client::types::{ErrorCode, VersionAuthz, VersionConfig};
 use sous_client::{Bytes, Error};
 use wiremock::matchers::{body_json, header, method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -102,7 +102,10 @@ fn decoded(files: &Value, name: &str) -> Vec<u8> {
         .expect("base64")
 }
 
-async fn publish_and_alias(server: &MockServer, config: Value) {
+/// A control plane that takes the upload of the files of `function_dir` and
+/// their publish. It answers a `setAlias` too, which a deploy does not send,
+/// so that a test can tell what one sent.
+async fn upload_and_publish(server: &MockServer) {
     Mock::given(method("PUT"))
         .and(path(format!("{HELLO}/draft")))
         .and(header("content-type", "application/json"))
@@ -122,7 +125,6 @@ async fn publish_and_alias(server: &MockServer, config: Value) {
         .await;
     Mock::given(method("POST"))
         .and(path(format!("{HELLO}/versions")))
-        .and(body_json(json!({"draft_id": "drf_1", "config": config})))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
             "version": 7, "sha256": "cd", "published_at_ms": 6
         })))
@@ -131,13 +133,32 @@ async fn publish_and_alias(server: &MockServer, config: Value) {
         .await;
     Mock::given(method("PUT"))
         .and(path(format!("{HELLO}/aliases/prod")))
-        .and(body_json(json!({"version": 7})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "alias": "prod", "version": 7, "updated_at_ms": 8
         })))
-        .expect(1)
         .mount(server)
         .await;
+}
+
+/// The requests the server received, each as its method and path.
+async fn sent(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect()
+}
+
+/// The body of the publish the server received.
+async fn publish_body(server: &MockServer) -> Value {
+    let requests = server.received_requests().await.unwrap_or_default();
+    let publish = requests
+        .iter()
+        .find(|r| r.method.as_str() == "POST" && r.url.path() == format!("{HELLO}/versions"))
+        .expect("a publish");
+    serde_json::from_slice(&publish.body).expect("json")
 }
 
 fn function_dir() -> TempDir {
@@ -149,8 +170,11 @@ fn function_dir() -> TempDir {
     ])
 }
 
+/// The publish names the alias, as in the Go SDK: the server writes the
+/// version and points the alias at it in one operation, so a deploy does
+/// both or neither. Nothing follows the publish.
 #[tokio::test]
-async fn deploy_creates_a_missing_function_then_uploads_publishes_and_sets_the_alias() {
+async fn deploy_creates_a_missing_function_then_uploads_and_publishes_naming_the_alias() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(HELLO))
@@ -170,10 +194,7 @@ async fn deploy_creates_a_missing_function_then_uploads_publishes_and_sets_the_a
         .expect(1)
         .mount(&server)
         .await;
-    // Only the limits the manifest sets: maxConcurrency is 0.
-    // The whole configuration, every field explicit: the manifest's limits,
-    // maxConcurrency 0 included, and its capabilities.
-    publish_and_alias(&server, full_config(3000, json!([]))).await;
+    upload_and_publish(&server).await;
 
     let dir = function_dir();
     let deployed = client(&server)
@@ -185,23 +206,26 @@ async fn deploy_creates_a_missing_function_then_uploads_publishes_and_sets_the_a
     assert_eq!(deployed.function.name, "hello");
     assert_eq!(deployed.draft.draft_id, "drf_1");
     assert_eq!(deployed.version.version, 7);
-    assert_eq!(deployed.alias.map(|a| a.version), Some(7));
-    let order: Vec<String> = server
-        .received_requests()
-        .await
-        .unwrap_or_default()
-        .iter()
-        .map(|r| format!("{} {}", r.method, r.url.path()))
-        .collect();
     assert_eq!(
-        order,
+        sent(&server).await,
         [
             format!("GET {HELLO}"),
             format!("POST {FUNCTIONS}"),
             format!("PUT {HELLO}/draft"),
             format!("POST {HELLO}/versions"),
-            format!("PUT {HELLO}/aliases/prod"),
         ]
+    );
+    // The whole configuration, every field explicit: the manifest's limits,
+    // maxConcurrency 0 included, and its capabilities; and the alias.
+    assert_eq!(
+        publish_body(&server).await,
+        json!({"draft_id": "drf_1", "config": full_config(3000, json!([])), "alias": "prod"})
+    );
+    // The alias the publish pointed at the version.
+    let alias = deployed.alias.expect("an alias");
+    assert_eq!(
+        (alias.alias.as_str(), alias.version, alias.updated_at_ms),
+        ("prod", 7, 6)
     );
 }
 
@@ -221,7 +245,7 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
         .expect(0)
         .mount(&server)
         .await;
-    publish_and_alias(&server, full_config(9000, json!(["role:app"]))).await;
+    upload_and_publish(&server).await;
 
     let dir = function_dir();
     let options = DeployOptions {
@@ -242,6 +266,50 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
         .await
         .expect("deployed");
     assert!(!deployed.created);
+    assert_eq!(
+        publish_body(&server).await,
+        json!({"draft_id": "drf_1", "config": full_config(9000, json!(["role:app"])), "alias": "prod"})
+    );
+}
+
+/// A function is missing when the server says so with `CS_NOT_FOUND`, as in
+/// the Go SDK. A 404 of another code, such as the plain answer of a server
+/// that does not have the route, is no missing function: the deploy ends
+/// with it, and creates nothing.
+#[tokio::test]
+async fn deploy_creates_a_function_only_when_the_server_says_it_is_missing() {
+    for answer in [
+        ResponseTemplate::new(404).set_body_raw("404 page not found\n", "text/plain"),
+        ResponseTemplate::new(404).set_body_json(json!({"message": "no route"})),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(HELLO))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(FUNCTIONS))
+            .respond_with(ResponseTemplate::new(201).set_body_json(function("hello")))
+            .mount(&server)
+            .await;
+        let dir = plain_dir();
+        let err = client(&server)
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+            .expect_err("a 404 that is no missing function");
+        let sent: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.url.path()))
+            .collect();
+        assert_eq!(sent, [format!("GET {HELLO}")], "{err:?}");
+        assert_eq!(err.status(), Some(404), "{err:?}");
+        assert_eq!(err.code(), Some(&ErrorCode::Internal), "{err:?}");
+    }
 }
 
 /// A control plane that has every function, of the runtime given, and
@@ -474,6 +542,170 @@ async fn deploy_reads_no_file_through_a_link_out_of_the_directory() {
     }
 }
 
+/// A symbolic link whose target is an absolute path is refused wherever it
+/// leads, inside the directory too, as the Go SDK refuses it: of the file,
+/// of a directory on the way to it, or met through another link. A link with
+/// a relative target that stays inside is the way to share a file.
+#[cfg(unix)]
+#[tokio::test]
+async fn deploy_refuses_a_link_whose_target_is_an_absolute_path() {
+    use std::os::unix::fs::symlink;
+
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    let refused = async |dir: &TempDir, file: &str| {
+        let outcome = client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await;
+        assert!(
+            matches!(&outcome, Err(Error::Io { path, source })
+                if path.ends_with(file) && source.kind() == std::io::ErrorKind::InvalidInput),
+            "{file}: {outcome:?}"
+        );
+    };
+
+    let entry = TempDir::new(&[
+        ("manifest.json", br#"{"name":"hello"}"#),
+        ("src/function.js", b"inside"),
+    ]);
+    symlink(
+        entry.path().join("src/function.js"),
+        entry.path().join("function.js"),
+    )
+    .expect("link");
+    refused(&entry, "function.js").await;
+
+    let on_the_way = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","imports":{"g":{"path":"lib/greet.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+        ("vendor/greet.js", b"inside"),
+    ]);
+    symlink(
+        on_the_way.path().join("vendor"),
+        on_the_way.path().join("lib"),
+    )
+    .expect("link");
+    refused(&on_the_way, "lib/greet.js").await;
+
+    let through = TempDir::new(&[
+        ("manifest.json", br#"{"name":"hello"}"#),
+        ("src/function.js", b"inside"),
+    ]);
+    symlink(through.path().join("src"), through.path().join("absolute")).expect("link");
+    symlink("absolute/function.js", through.path().join("function.js")).expect("link");
+    refused(&through, "function.js").await;
+    assert_eq!(count(&server).await, 0);
+
+    // A relative target that climbs and comes down again inside is followed.
+    let relative = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","imports":{"g":{"path":"lib/greet.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+        ("vendor/greet.js", b"inside"),
+    ]);
+    std::fs::create_dir(relative.path().join("lib")).expect("mkdir");
+    symlink("../vendor/greet.js", relative.path().join("lib/greet.js")).expect("link");
+    client
+        .functions()
+        .deploy(relative.path(), DeployOptions::default())
+        .await
+        .expect("a relative link inside the directory");
+}
+
+/// The deploy reads each capability of the manifest by its type, as the Go
+/// and TypeScript deploys do: lists of strings, and a whole number for
+/// `http.timeoutMs`. A member, a group or the capabilities of another type,
+/// or a list with a null item, is refused before anything is sent, naming
+/// the member.
+#[tokio::test]
+async fn deploy_reads_each_capability_of_the_manifest_by_its_type() {
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    let deployed = async |capabilities: Value| {
+        let manifest = json!({"name": "hello", "capabilities": capabilities}).to_string();
+        let dir = TempDir::new(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("function.js", b"x"),
+        ]);
+        client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+    };
+    let mut not_refused = Vec::new();
+    for (capabilities, member) in [
+        (
+            json!({"kv": {"prefixes": ["a/", null]}}),
+            "capabilities.kv.prefixes",
+        ),
+        (json!({"kv": {"ops": 5}}), "capabilities.kv.ops"),
+        (
+            json!({"http": {"timeoutMs": "x"}}),
+            "capabilities.http.timeoutMs",
+        ),
+        (
+            json!({"http": {"timeoutMs": 1.5}}),
+            "capabilities.http.timeoutMs",
+        ),
+        (
+            json!({"http": {"allowHosts": "a.example"}}),
+            "capabilities.http.allowHosts",
+        ),
+        (
+            json!({"codeq": {"publishTopics": [true]}}),
+            "capabilities.codeq.publishTopics",
+        ),
+        (
+            json!({"invoke": {"functions": [1]}}),
+            "capabilities.invoke.functions",
+        ),
+        (json!({"kv": ["a/"]}), "capabilities.kv"),
+        (json!("all"), "capabilities"),
+    ] {
+        match deployed(capabilities.clone()).await {
+            Err(Error::Manifest { reason, .. }) if reason.starts_with(&format!("{member} ")) => {}
+            Ok(_) => not_refused.push(format!("{capabilities} was deployed")),
+            Err(err) => not_refused.push(format!("{capabilities}: {err}")),
+        }
+    }
+    assert!(not_refused.is_empty(), "{not_refused:#?}");
+    assert_eq!(count(&server).await, 0);
+
+    // Null, as a member or a group, counts as absent, and what the deploy
+    // does not read stays unread.
+    deployed(json!({
+        "kv": {"prefixes": null, "ops": ["get"], "ttl": "1h"},
+        "codeq": null,
+        "http": {"timeoutMs": null},
+        "invoke": {"functions": null},
+        "queues": 5
+    }))
+    .await
+    .expect("deployed");
+    let requests = server.received_requests().await.unwrap_or_default();
+    let publish = requests
+        .iter()
+        .find(|r| r.method.as_str() == "POST")
+        .expect("a publish");
+    let body: Value = serde_json::from_slice(&publish.body).expect("json");
+    assert_eq!(
+        body["config"]["capabilities"],
+        json!({
+            "kv": {"prefixes": null, "ops": ["get"]},
+            "codeq": {"publish_topics": null},
+            "http": {"allow_hosts": null, "timeout_ms": 0}
+        })
+    );
+}
+
 /// A function that exists runs on the runtime it was created with: a deploy
 /// of a manifest that names another is refused before anything is uploaded.
 #[tokio::test]
@@ -566,13 +798,6 @@ async fn control_plane(server: &MockServer, unavailable: &[(&str, &str)]) {
                 "version": 7, "sha256": "cd", "published_at_ms": 6
             })),
         ),
-        (
-            "PUT",
-            format!("{HELLO}/aliases/prod"),
-            ResponseTemplate::new(200).set_body_json(json!({
-                "alias": "prod", "version": 7, "updated_at_ms": 8
-            })),
-        ),
     ];
     for (verb, to, answer) in steps {
         Mock::given(method(verb))
@@ -635,6 +860,58 @@ async fn deploy_gives_its_create_and_its_publish_keys_of_their_own() {
     assert_eq!(distinct.len(), 4, "{keys:?}");
 }
 
+/// A deploy sends the request id of its options with each of its requests,
+/// as the Go and TypeScript deploys do: the read of the function, its
+/// creation, the upload and the publish. One that a header cannot hold stops
+/// it before anything is sent.
+#[tokio::test]
+async fn deploy_sends_its_request_id_with_each_request() {
+    let server = MockServer::start().await;
+    control_plane(&server, &[]).await;
+    let dir = plain_dir();
+    let functions = client(&server).functions();
+    functions
+        .deploy(
+            dir.path(),
+            DeployOptions::with_alias("prod").with_request_id("req_deploy_1"),
+        )
+        .await
+        .expect("deployed");
+    let ids: Vec<(String, Option<String>)> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let id = r.headers.get("x-request-id").and_then(|v| v.to_str().ok());
+            (
+                format!("{} {}", r.method, r.url.path()),
+                id.map(str::to_owned),
+            )
+        })
+        .collect();
+    let id = Some("req_deploy_1".to_owned());
+    assert_eq!(
+        ids,
+        [
+            (format!("GET {HELLO}"), id.clone()),
+            (format!("POST {FUNCTIONS}"), id.clone()),
+            (format!("PUT {HELLO}/draft"), id.clone()),
+            (format!("POST {HELLO}/versions"), id),
+        ]
+    );
+
+    let err = functions
+        .deploy(
+            dir.path(),
+            DeployOptions::default().with_request_id("req\ndeploy"),
+        )
+        .await
+        .expect_err("an id that a header cannot hold");
+    assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
+    assert_eq!(count(&server).await, 4);
+}
+
 #[tokio::test]
 async fn deploy_repeats_a_create_and_a_publish_answered_503_under_the_same_key() {
     let versions = format!("{HELLO}/versions");
@@ -657,8 +934,8 @@ async fn deploy_repeats_a_create_and_a_publish_answered_503_under_the_same_key()
         assert_eq!(deployed.alias.map(|a| a.version), Some(7), "{name}");
 
         let requests = server.received_requests().await.unwrap_or_default();
-        // Each step once, and the refused ones once more.
-        assert_eq!(requests.len(), 5 + unavailable.len(), "{name}");
+        // Each of the four steps once, and the refused ones once more.
+        assert_eq!(requests.len(), 4 + unavailable.len(), "{name}");
         for (verb, to) in unavailable {
             let keys: Vec<Option<String>> = requests
                 .iter()

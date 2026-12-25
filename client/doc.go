@@ -21,7 +21,8 @@
 // context, and ends with it.
 //
 // A call takes options after its arguments, such as IdempotencyKey, which
-// makes it take effect once whatever the number of times it is sent.
+// makes it take effect once whatever the number of times it is sent, or
+// Wait, which holds a read of an activation until it ends.
 //
 // # Tokens
 //
@@ -31,7 +32,8 @@
 // names, and renews them before they expire. Its AccessToken gives the token
 // with when it expires, for a caller that stores the token or shows how long
 // it lasts. A call answered with 401 asks a TokenRefresher, such as an
-// APIKeySource, for a new token once, and is then sent once more.
+// APIKeySource, for a new token once, and is then sent once more; when the
+// renewal fails, the call fails with the error of the source.
 //
 // # Errors
 //
@@ -47,11 +49,12 @@
 // A call is repeated only when repeating it cannot do the work twice: a call
 // with an IdempotencyKey, a GET, PUT or DELETE of the control plane, or a
 // GET or HEAD through the gateway, whose other methods reach a function that
-// may not be idempotent. It is repeated after a network failure without an
-// answer and after 429 or 503, which say that nothing ran (through the
-// gateway, only the gateway's own), waiting for the Retry-After of the
-// answer or for an exponential backoff with jitter; never after 500 or 504.
-// RetryPolicy sets the number of attempts, 3 by default.
+// may not be idempotent. It is repeated after an attempt without a complete
+// answer, a network failure or a body that broke off, and after 429 or 503,
+// which say that nothing ran (through the gateway, only the gateway's own),
+// waiting for the Retry-After of the answer or for an exponential backoff
+// with jitter; never after 500 or 504, nor after an answer longer than the
+// client reads. RetryPolicy sets the number of attempts, 3 by default.
 //
 // # Lists
 //

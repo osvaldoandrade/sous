@@ -79,7 +79,7 @@ func (s *InvocationsService) Wait(ctx context.Context, activationID string, opts
 	var activation api.Activation
 	for {
 		started := s.c.t.now()
-		read, err := s.c.Activations.wait(ctx, activationID, s.c.hold(ctx), opts)
+		read, err := s.c.Activations.wait(ctx, activationID, s.c.hold(ctx, maxHold), opts)
 		if err != nil {
 			return activation, err
 		}
@@ -105,17 +105,23 @@ func final(status string) bool {
 	return status != api.ActivationQueued && status != api.ActivationRunning
 }
 
-// hold is how long a request for an activation is held, within the deadline
-// of ctx and the timeout of the HTTP client.
-func (c *Client) hold(ctx context.Context) time.Duration {
-	hold := maxHold
+// hold is how long a request for an activation is held when want is asked
+// for: maxHold at most. A wait that the deadline of ctx or the timeout of the
+// HTTP client cuts is fitted within it, in whole seconds and minHold at
+// least; one that neither cuts is asked as it is.
+func (c *Client) hold(ctx context.Context, want time.Duration) time.Duration {
+	hold := min(want, maxHold)
+	fitted := hold
 	if deadline, ok := ctx.Deadline(); ok {
-		hold = min(hold, time.Until(deadline)-holdMargin)
+		fitted = min(fitted, time.Until(deadline)-holdMargin)
 	}
 	if timeout := c.t.http.Timeout; timeout > 0 {
-		hold = min(hold, timeout-holdMargin)
+		fitted = min(fitted, timeout-holdMargin)
 	}
-	return max(hold, minHold).Truncate(time.Second)
+	if fitted == hold {
+		return hold
+	}
+	return max(fitted, minHold).Truncate(time.Second)
 }
 
 // WebRequest is a request to a function through the HTTP gateway.
@@ -166,7 +172,7 @@ type WebResponse struct {
 // A request with an Idempotency-Key runs the function once, so the client
 // may repeat it, whatever its method. Without a key only a GET or a HEAD is
 // repeated: the function behind the other methods may not be idempotent. A
-// request is repeated after a network failure that left it without an
+// request is repeated after a network failure that left it without a complete
 // answer, and after the gateway's own 429 or 503; a
 // status of the function is its answer, and never repeated. The answer to a
 // HEAD has no body to tell the two apart, so a HEAD is repeated after a
@@ -205,5 +211,10 @@ func (s *InvocationsService) HTTP(ctx context.Context, req WebRequest, opts ...C
 
 // waitQuery is the query of a read of an activation held up to hold.
 func waitQuery(hold time.Duration) url.Values {
+	if hold%time.Second != 0 {
+		// A wait that is not whole seconds is asked in milliseconds, one at
+		// least, as the TypeScript and Rust SDKs ask it.
+		return url.Values{"wait": {strconv.FormatInt(max(hold.Milliseconds(), 1), 10) + "ms"}}
+	}
 	return url.Values{"wait": {strconv.Itoa(int(hold/time.Second)) + "s"}}
 }

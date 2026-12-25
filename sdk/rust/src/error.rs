@@ -2,7 +2,6 @@
 
 use std::time::{Duration, SystemTime};
 
-use bytes::Bytes;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
 
@@ -18,8 +17,10 @@ const MESSAGE_PREFIX_BYTES: usize = 512;
 /// What went wrong with a call.
 ///
 /// An answer of the server outside 2xx is always [`Error::Api`], whether its
-/// body is the error envelope of the API or not. A call that got no answer at
-/// all is [`Error::Http`].
+/// body is the error envelope of the API or not, unless it is longer than the
+/// client reads: [`Error::AnswerTooLarge`]. A call that got no complete
+/// answer, none at all or one whose body broke off while it was read, is
+/// [`Error::Http`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -42,7 +43,10 @@ pub enum Error {
         /// `request_id`, or else the `X-Request-Id` header of the answer.
         request_id: Option<String>,
         /// How long the server asked to wait before the call is repeated
-        /// (`Retry-After`), when it said.
+        /// (`Retry-After`), when it said: a day at most. A header that is
+        /// neither a whole number of seconds in digits alone nor an HTTP
+        /// date in the IMF-fixdate form, or that asks for no wait, gives
+        /// `None`.
         retry_after: Option<Duration>,
         /// The fields of the request at fault, for an invalid request.
         details: Vec<ErrorDetail>,
@@ -51,10 +55,22 @@ pub enum Error {
         violations: Vec<DeterminismViolation>,
     },
 
-    /// The call got no answer: the connection failed, timed out or was cut,
-    /// or the body of the answer could not be read.
+    /// The call got no complete answer: the connection failed, timed out or
+    /// was cut, or the body of the answer, whatever its status, broke off
+    /// while it was read. The last attempt's failure, when the call was
+    /// repeated.
     #[error("the call to Sous failed: {0}")]
     Http(#[from] reqwest::Error),
+
+    /// The answer is longer than the client reads, 32 MiB, as in the Go SDK.
+    /// The call is not repeated: the same request would get it again.
+    #[error("the answer to {operation} is larger than the {limit} bytes the client reads")]
+    AnswerTooLarge {
+        /// The operationId of the call.
+        operation: &'static str,
+        /// The most bytes the client reads of an answer.
+        limit: usize,
+    },
 
     /// The server answered with a body this crate cannot read as the type the
     /// operation answers.
@@ -179,7 +195,10 @@ impl Error {
         }
     }
 
-    /// Whether the server answered 404, whatever the code.
+    /// Whether the server answered 404, whatever the code. A record that does
+    /// not exist is told by the code [`ErrorCode::NotFound`], as the deploy
+    /// tells a missing function: a 404 of another code may come from a
+    /// server that does not have the route.
     pub fn is_not_found(&self) -> bool {
         self.status() == Some(404)
     }
@@ -237,14 +256,6 @@ impl Error {
             violations: Vec::new(),
         }
     }
-
-    /// The error of a [`reqwest::Response`] outside 2xx, whose body is read.
-    pub(crate) async fn from_response(response: reqwest::Response) -> Error {
-        let status = response.status().as_u16();
-        let headers = response.headers().clone();
-        let body = response.bytes().await.unwrap_or_else(|_| Bytes::new());
-        Error::from_answer(status, &headers, &body)
-    }
 }
 
 /// The message of an answer that is not an envelope: the start of its body,
@@ -279,8 +290,8 @@ pub(crate) fn is_gateway_error(status: u16, headers: &HeaderMap, body: &[u8]) ->
 }
 
 /// What the status and the headers of an answer of the gateway say of
-/// [`is_gateway_error`], before its body is read.
-pub(crate) fn may_be_gateway_error(status: u16, headers: &HeaderMap) -> bool {
+/// [`is_gateway_error`], whatever its body.
+fn may_be_gateway_error(status: u16, headers: &HeaderMap) -> bool {
     status >= 400 && !is_marked_as_function(headers) && is_json(headers)
 }
 
@@ -323,11 +334,17 @@ fn is_envelope(body: &[u8]) -> bool {
     serde_json::from_slice::<Envelope>(body).is_ok_and(|e| e.error.code.starts_with("CS_"))
 }
 
-/// The wait the `Retry-After` of an answer asks for: a number of seconds, as
-/// the API sends it, or an HTTP date, as a proxy in front of it may. `None`
-/// without the header, for one that is neither, and for a wait of 0 or a date
-/// that has passed, which ask for no wait of their own: a call then waits the
-/// backoff of its policy.
+/// The longest wait a `Retry-After` gives, as in the Go SDK: a day, longer
+/// than any wait a policy honours.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(86_400);
+
+/// The wait the `Retry-After` of an answer asks for: a whole number of
+/// seconds in digits alone, as the API sends it, or an HTTP date in the
+/// IMF-fixdate form, as a proxy in front of it may, a day at most. `None`
+/// without the header, for one that is neither, such as `+3`, `1.5` or a
+/// date of another form, and for a wait of 0 or a date that has passed,
+/// which ask for no wait of their own: a call then waits the backoff of its
+/// policy.
 pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     retry_after_at(headers, SystemTime::now())
 }
@@ -339,14 +356,22 @@ fn retry_after_at(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
         .to_str()
         .ok()?
         .trim();
-    let wait = match value.parse::<u64>() {
-        Ok(seconds) => Duration::from_secs(seconds),
-        Err(_) => httpdate::parse_http_date(value)
-            .ok()?
-            .duration_since(now)
-            .ok()?,
+    // `str::parse` takes a sign, which the three SDKs do not. Digits alone
+    // fail to parse only when there are more than a u64 holds: far more than
+    // a day.
+    let wait = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        Duration::from_secs(value.parse().unwrap_or(u64::MAX))
+    } else {
+        // A date is an IMF-fixdate, as Go and TypeScript read it. httpdate
+        // also reads the RFC 850 and asctime forms, which do not read back
+        // as they were written: that is how Go tells them too.
+        let at = httpdate::parse_http_date(value).ok()?;
+        if httpdate::fmt_http_date(at) != value {
+            return None;
+        }
+        at.duration_since(now).ok()?
     };
-    (!wait.is_zero()).then_some(wait)
+    (!wait.is_zero()).then(|| wait.min(MAX_RETRY_AFTER))
 }
 
 #[cfg(test)]
@@ -430,12 +455,9 @@ mod tests {
                 "Mon, 21 Dec 2026 10:00:02 GMT",
                 Some(Duration::from_secs(2)),
             ),
-            // The forms of a date that HTTP once had.
-            (
-                "Monday, 21-Dec-26 10:01:00 GMT",
-                Some(Duration::from_secs(60)),
-            ),
-            ("Mon Dec 21 10:00:05 2026", Some(Duration::from_secs(5))),
+            // The forms of a date that HTTP once had are no IMF-fixdate.
+            ("Monday, 21-Dec-26 10:01:00 GMT", None),
+            ("Mon Dec 21 10:00:05 2026", None),
             ("0", None),
             ("Mon, 21 Dec 2026 10:00:00 GMT", None),
             ("Mon, 21 Dec 2026 09:59:00 GMT", None),
@@ -447,6 +469,64 @@ mod tests {
             assert_eq!(got, want, "Retry-After: {header}");
         }
         assert_eq!(retry_after_at(&HeaderMap::new(), now), None);
+    }
+
+    /// A number of seconds is written in digits alone, as the three SDKs
+    /// read it: what is not, nor a date, is as if the header were absent. A
+    /// wait of more than a day is a day.
+    #[test]
+    fn retry_after_is_digits_alone_or_a_date_and_a_day_at_most() {
+        // Mon, 21 Dec 2026 10:00:00 GMT.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let day = Some(Duration::from_secs(86_400));
+        let want = [
+            ("+3", None),
+            ("3 0", None),
+            ("3s", None),
+            ("0x10", None),
+            ("1e3", None),
+            ("3.0", None),
+            ("007", Some(Duration::from_secs(7))),
+            ("86400", day),
+            ("86401", day),
+            ("100000", day),
+            ("99999999999999999999999", day),
+            ("Wed, 23 Dec 2026 10:00:00 GMT", day),
+            (
+                "Tue, 22 Dec 2026 09:59:59 GMT",
+                Some(Duration::from_secs(86_399)),
+            ),
+        ];
+        let got = want.map(|(header, _)| {
+            let wait = retry_after_at(&headers(&[("retry-after", header)]), now);
+            (header, wait)
+        });
+        assert_eq!(got, want);
+    }
+
+    /// A date is an IMF-fixdate, as the three SDKs read it, and is kept only
+    /// when it reads back as it was written: the RFC 850 and asctime forms
+    /// that `httpdate` also reads give no wait, nor does a date in lower
+    /// case.
+    #[test]
+    fn a_retry_after_date_is_an_imf_fixdate() {
+        // Sun, 06 Nov 1994 08:49:00 GMT: 37 s before the dates below.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(784_111_740);
+        let want = [
+            (
+                "Sun, 06 Nov 1994 08:49:37 GMT",
+                Some(Duration::from_secs(37)),
+            ),
+            ("Sunday, 06-Nov-94 08:49:37 GMT", None),
+            ("Sun Nov  6 08:49:37 1994", None),
+            ("sun, 06 nov 1994 08:49:37 gmt", None),
+            ("Mon, 06 Nov 1994 08:49:37 GMT", None),
+        ];
+        let got = want.map(|(header, _)| {
+            let wait = retry_after_at(&headers(&[("retry-after", header)]), now);
+            (header, wait)
+        });
+        assert_eq!(got, want);
     }
 
     #[test]

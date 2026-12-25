@@ -146,9 +146,6 @@ export function controlPlane(exists: boolean, runtime = "cs-js"): Handler {
       case `POST ${fns}/hello/versions`:
         sendJson(res, 201, { version: 4, sha256: "9f", published_at_ms: 2 });
         return;
-      case `PUT ${fns}/hello/aliases/prod`:
-        sendJson(res, 200, { alias: "prod", version: 4, updated_at_ms: 3 });
-        return;
       default:
         sendError(res, 404, "CS_NOT_FOUND", `no route ${route}`);
     }

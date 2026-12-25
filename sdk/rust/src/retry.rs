@@ -19,26 +19,35 @@ use crate::error::{Error, Result};
 ///   methods may reach a function that is not idempotent.
 ///
 /// [`SigningKeys::rotate`](crate::services::SigningKeys::rotate) is never
-/// repeated: the server ignores its key, so a repeat would rotate twice.
+/// repeated, and sends no key even when given one: the server does not honour
+/// a key there, so a repeat would rotate twice.
 ///
-/// It is repeated after a network failure that got no answer, and after an
-/// answer 429 or 503, waiting for the answer's `Retry-After` when it has one
-/// and otherwise for an exponential backoff with jitter. Through the gateway
-/// only the gateway's own 429 and 503 count, not the function's; the
-/// answer to a `HEAD` has no body to tell them from the function's, so a
-/// `HEAD` is repeated after a network failure only. A call is never repeated
-/// after 500 or 504: 504 means that the function itself ran out of time.
+/// It is repeated after an attempt that got no complete answer: no answer at
+/// all, or one whose body broke off while it was read, whatever its status.
+/// It is not repeated after an answer longer than the 32 MiB the client
+/// reads, [`Error::AnswerTooLarge`](crate::Error::AnswerTooLarge): the same
+/// request would get it again.
+/// It is also repeated after an answer 429 or 503, waiting for the answer's
+/// `Retry-After` when it has one and otherwise for an exponential backoff
+/// with jitter. Through the gateway only the gateway's own 429 and 503 count,
+/// not the function's; the answer to a `HEAD` has no body to tell them from
+/// the function's, so a `HEAD` is repeated only after an attempt that got no
+/// answer. A call is never repeated after 500 or 504: 504 means that the
+/// function itself ran out of time.
 ///
-/// A `Retry-After` is a number of seconds or an HTTP date. One of 0, or of a
-/// time that has passed, counts as absent, and the call waits its backoff.
-/// Any other is waited for whole. One that asks for more than the
-/// maximum backoff, 30 s by default, is not: the call is not repeated, and its
+/// A `Retry-After` is a whole number of seconds, written in digits alone, or
+/// an HTTP date in the IMF-fixdate form, `Sun, 06 Nov 1994 08:49:37 GMT`;
+/// anything else, such as `+3`, `1.5` or a date of another form, counts as
+/// absent, and so does one of 0 or of a time that has passed: the call waits
+/// its backoff. One of more than a day counts as a day. Any other is waited for
+/// whole. One that asks for more than the maximum backoff, 30 s by default,
+/// is not: the call is not repeated, and its
 /// [`Error::Api`](crate::Error::Api) goes back at once with its `retry_after`,
 /// for the caller to decide. Dropping the future of a call ends its wait at
 /// once.
 ///
-/// The default is 3 attempts in all; [`RetryPolicy::none`] is 1, which turns
-/// retries off.
+/// The default is 3 attempts in all, and a policy of 0 attempts is the
+/// default; [`RetryPolicy::none`] is 1, which turns retries off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
     max_attempts: u32,
@@ -46,10 +55,13 @@ pub struct RetryPolicy {
     max_backoff: Duration,
 }
 
+/// The attempts of the default policy, and of a policy of 0 attempts.
+const DEFAULT_MAX_ATTEMPTS: u32 = 3;
+
 impl Default for RetryPolicy {
     fn default() -> Self {
         RetryPolicy {
-            max_attempts: 3,
+            max_attempts: DEFAULT_MAX_ATTEMPTS,
             initial_backoff: Duration::from_millis(200),
             max_backoff: Duration::from_secs(30),
         }
@@ -58,10 +70,15 @@ impl Default for RetryPolicy {
 
 impl RetryPolicy {
     /// A policy of `max_attempts` attempts in all, the first one included. 0
-    /// counts as 1.
+    /// is the default of 3, as in the Go SDK: a count nobody set. Use
+    /// [`RetryPolicy::none`] to turn retries off.
     pub fn new(max_attempts: u32) -> Self {
         RetryPolicy {
-            max_attempts: max_attempts.max(1),
+            max_attempts: if max_attempts == 0 {
+                DEFAULT_MAX_ATTEMPTS
+            } else {
+                max_attempts
+            },
             ..RetryPolicy::default()
         }
     }
@@ -148,7 +165,16 @@ mod tests {
     fn the_default_is_three_attempts() {
         assert_eq!(RetryPolicy::default().max_attempts(), 3);
         assert_eq!(RetryPolicy::none().max_attempts(), 1);
-        assert_eq!(RetryPolicy::new(0).max_attempts(), 1);
+        assert_eq!(RetryPolicy::new(1).max_attempts(), 1);
+        assert_eq!(RetryPolicy::new(5).max_attempts(), 5);
+    }
+
+    /// A policy of 0 attempts is one nobody set, as in the Go SDK: the
+    /// default, not a policy that sends nothing or turns retries off.
+    #[test]
+    fn a_policy_of_zero_attempts_is_the_default_of_three() {
+        assert_eq!(RetryPolicy::new(0).max_attempts(), 3);
+        assert_eq!(RetryPolicy::new(0), RetryPolicy::default());
     }
 
     #[test]
