@@ -114,7 +114,7 @@ func TestHTTPSendsTheRequestToTheGateway(t *testing.T) {
 		Function: "reconcile",
 		Ref:      "prod",
 		Method:   http.MethodPatch,
-		Path:     "/orders/42/..//a b",
+		Path:     "/orders/42/...//a b",
 		Query:    url.Values{"dry": {"true"}},
 		Header:   http.Header{"Content-Type": {"text/plain"}},
 		Body:     []byte("hello"),
@@ -126,7 +126,7 @@ func TestHTTPSendsTheRequestToTheGateway(t *testing.T) {
 		t.Errorf("response %+v", resp)
 	}
 	r := gw.only()
-	if r.Method != http.MethodPatch || r.Path != "/v1/web/acme/payments/reconcile/prod/orders/42/%2E%2E//a%20b" {
+	if r.Method != http.MethodPatch || r.Path != "/v1/web/acme/payments/reconcile/prod/orders/42/...//a%20b" {
 		t.Errorf("request %s %s", r.Method, r.Path)
 	}
 	if r.Query.Get("dry") != "true" || string(r.Body) != "hello" || r.Header.Get("Content-Type") != "text/plain" ||
@@ -392,9 +392,20 @@ func TestTheControlPlaneRepeatsPUTAndDELETE(t *testing.T) {
 	}
 }
 
+// A request without a function or a reference is not sent, nor one whose
+// function, reference or path holds a segment "." or "..", which a URL would
+// resolve to another route.
 func TestHTTPNeedsAFunctionAndARef(t *testing.T) {
 	control, gw := gateway(t, nil)
-	for _, req := range []WebRequest{{Ref: "prod"}, {Function: "fn"}} {
+	for _, req := range []WebRequest{
+		{Ref: "prod"},
+		{Function: "fn"},
+		{Function: "..", Ref: "prod"},
+		{Function: "fn", Ref: "."},
+		{Function: "fn", Ref: "prod", Path: "orders/../../other/prod"},
+		{Function: "fn", Ref: "prod", Path: "/./orders"},
+		{Function: "fn", Ref: "prod", Path: "orders/.."},
+	} {
 		if _, err := control.c.Invocations.HTTP(context.Background(), req); !errors.Is(err, ErrInvalidArgument) {
 			t.Errorf("%+v: %v", req, err)
 		}

@@ -41,7 +41,7 @@ A client may start without a tenant, such as a login that learns the tenant from
 
 Every call takes a context or a cancellation signal: `context.Context`, `AbortSignal`, or a future that can be dropped.
 
-Every path segment is escaped. A name holding `/`, `?`, `#` or `..` reaches the server as one segment. It never becomes another route.
+Every path segment is escaped. A name holding `/`, `?`, `#` or `..` reaches the server as one segment. It never becomes another route. A name that is empty, `.` or `..` is refused before anything is sent: a URL resolves the dots, escaped or not, to another route. The same holds for each segment of the path that `Invocations.HTTP` sends below a function.
 
 ## Tokens
 

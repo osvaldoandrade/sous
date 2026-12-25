@@ -127,7 +127,8 @@ type WebRequest struct {
 	// Method is the HTTP method; GET when empty.
 	Method string
 	// Path is the rest of the path, below the function, which it receives in
-	// rawPath. Its segments are escaped one by one, so its slashes stay.
+	// rawPath. Its segments are escaped one by one, so its slashes stay. A
+	// segment "." or ".." is refused: it would leave the function.
 	Path string
 	// Query is the query string the function receives.
 	Query url.Values
@@ -179,7 +180,11 @@ func (s *InvocationsService) HTTP(ctx context.Context, req WebRequest, opts ...C
 		return nil, err
 	}
 	if req.Path != "" {
-		path += "/" + subpath(req.Path)
+		below, err := subpath(req.Path)
+		if err != nil {
+			return nil, err
+		}
+		path += "/" + below
 	}
 	method := req.Method
 	if method == "" {
