@@ -56,6 +56,11 @@ type DeployOptions struct {
 	// function whose manifest declares imports cannot be signed: Deploy
 	// refuses it, with ErrNotSignable, before it sends anything.
 	Sign func(ctx context.Context, req SignRequest) (string, error)
+	// RequestID, when set, is sent as the X-Request-Id of each request of the
+	// deploy, as client.RequestID sends it: an empty or blank one sends none,
+	// and one that a header cannot hold stops the deploy, with
+	// ErrInvalidArgument, before anything is sent.
+	RequestID string
 }
 
 // SignRequest is what the signature of a publish covers: see
@@ -301,7 +306,9 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 	if runtime == "" {
 		runtime = defaultRuntime
 	}
-	detail, err := s.Get(ctx, name)
+	// Every request of the deploy carries its request id.
+	withID := func(more ...CallOption) []CallOption { return append(more, RequestID(opts.RequestID)) }
+	detail, err := s.Get(ctx, name, withID()...)
 	switch {
 	case err == nil:
 		result.Function = detail.Function
@@ -311,7 +318,7 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 	case IsNotFound(err):
 		entry, _ := entryFile(runtime)
 		created, err := s.Create(ctx, api.CreateFunctionRequest{Name: name, Runtime: runtime, Entry: entry, Handler: "default"},
-			IdempotencyKey(NewIdempotencyKey()))
+			withID(IdempotencyKey(NewIdempotencyKey()))...)
 		if err != nil {
 			return result, fmt.Errorf("sous: deploy %s: create the function: %w", name, err)
 		}
@@ -320,12 +327,12 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 		return result, fmt.Errorf("sous: deploy %s: read the function: %w", name, err)
 	}
 
-	if result.Draft, err = s.UploadDraft(ctx, name, Draft{Files: files}); err != nil {
+	if result.Draft, err = s.UploadDraft(ctx, name, Draft{Files: files}, withID()...); err != nil {
 		return result, fmt.Errorf("sous: deploy %s: upload the draft: %w", name, err)
 	}
 
 	config := m.configFor(opts.Config)
-	publish := []CallOption{IdempotencyKey(NewIdempotencyKey())}
+	publish := withID(IdempotencyKey(NewIdempotencyKey()))
 	if opts.Sign != nil {
 		signature, err := opts.Sign(ctx, SignRequest{
 			Tenant: s.c.tenant, Namespace: s.c.namespace, Function: name, Draft: result.Draft, Config: config,

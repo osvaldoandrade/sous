@@ -244,6 +244,33 @@ func TestDeployUsesAFunctionThatExists(t *testing.T) {
 	}
 }
 
+// A deploy sends the request id of its options with each of its requests,
+// as the TypeScript and Rust deploys do, and one that no header holds stops
+// it before anything is sent.
+func TestDeploySendsItsRequestIDWithEachRequest(t *testing.T) {
+	p := &controlPlane{functions: map[string]api.Function{}}
+	h := newHarness(t, p.answer)
+	dir := functionDir(t, "hello", map[string]string{"manifest.json": `{"runtime":"cs-js"}`, "function.js": "export default () => 1"})
+	if _, err := h.c.Functions.Deploy(context.Background(), dir, DeployOptions{Alias: "prod", RequestID: "req-deploy-1"}); err != nil {
+		t.Fatal(err)
+	}
+	got := h.requests()
+	if len(got) != 4 {
+		t.Fatalf("%d requests, want the read, the creation, the upload and the publish", len(got))
+	}
+	for _, r := range got {
+		if id := r.Header.Get("X-Request-Id"); id != "req-deploy-1" {
+			t.Errorf("%s %s sent the request id %q", r.Method, r.Path, id)
+		}
+	}
+
+	h = newHarness(t, p.answer)
+	_, err := h.c.Functions.Deploy(context.Background(), dir, DeployOptions{RequestID: "req\n1"})
+	if !errors.Is(err, ErrInvalidArgument) || len(h.requests()) != 0 {
+		t.Errorf("error %v after %d requests, want ErrInvalidArgument before any", err, len(h.requests()))
+	}
+}
+
 // A deploy names the function as its options do, or else as the manifest
 // does, or else by the base name of the directory.
 func TestDeployNamesTheFunction(t *testing.T) {
