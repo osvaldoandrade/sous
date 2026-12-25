@@ -23,6 +23,17 @@ const (
 	DecisionFailWorkflowExecution DecisionType = "FailWorkflowExecution"
 )
 
+// The decisions of cancellation: of a timer or an activity, and of the run.
+const (
+	// DecisionCancelTimer cancels a timer a decision before started.
+	DecisionCancelTimer DecisionType = "CancelTimer"
+	// DecisionRequestCancelActivityTask asks Cadence to cancel an activity
+	// a decision before scheduled.
+	DecisionRequestCancelActivityTask DecisionType = "RequestCancelActivityTask"
+	// DecisionCancelWorkflowExecution closes the run as canceled.
+	DecisionCancelWorkflowExecution DecisionType = "CancelWorkflowExecution"
+)
+
 // Decision is one decision of a workflow. Exactly one of the attribute
 // pointers is set, the one of Type.
 type Decision struct {
@@ -32,6 +43,9 @@ type Decision struct {
 	RecordMarker              *RecordMarkerDecision
 	CompleteWorkflowExecution *CompleteWorkflowDecision
 	FailWorkflowExecution     *FailWorkflowDecision
+	CancelTimer               *CancelTimerDecision
+	RequestCancelActivityTask *RequestCancelActivityTaskDecision
+	CancelWorkflowExecution   *CancelWorkflowDecision
 }
 
 // ScheduleActivityTaskDecision schedules an activity. ActivityID is unique in
@@ -90,5 +104,28 @@ type CompleteWorkflowDecision struct {
 // FailWorkflowDecision closes the run as failed, with a reason and details.
 type FailWorkflowDecision struct {
 	Reason  string
+	Details []byte
+}
+
+// CancelTimerDecision cancels the timer TimerID. Cadence records
+// TimerCanceled, or CancelTimerFailed when the timer is not running: it
+// fired before the decision task started, or no timer has that ID.
+type CancelTimerDecision struct {
+	TimerID string
+}
+
+// RequestCancelActivityTaskDecision asks Cadence to cancel the activity
+// ActivityID. Cadence records ActivityTaskCancelRequested; it cancels an
+// activity that no worker started at once (ActivityTaskCanceled), and tells
+// the worker of one that runs in the answer to its next heartbeat. For an
+// activity that is not running any more it records
+// RequestCancelActivityTaskFailed too.
+type RequestCancelActivityTaskDecision struct {
+	ActivityID string
+}
+
+// CancelWorkflowDecision closes the run as canceled, with details. Cadence
+// takes it whether or not someone asked to cancel the run.
+type CancelWorkflowDecision struct {
 	Details []byte
 }
