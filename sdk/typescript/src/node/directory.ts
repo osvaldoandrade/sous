@@ -104,8 +104,9 @@ function namesOf(path: string): string[] {
 
 /**
  * Deploys the function in dir: creates it when it is missing, uploads its
- * draft, publishes it with the limits its manifest sets, signed when
- * options has a signer, and points the alias of options at the new version.
+ * draft, and publishes it with the limits its manifest sets, signed when
+ * options has a signer, and with the alias of options, which the publish
+ * points at the new version.
  * The function is the one options names, or else the one the manifest names
  * in its `name`, or else the one of the base name of dir.
  */

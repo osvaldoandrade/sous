@@ -4,7 +4,6 @@ import { isRecord } from "./json.js";
 import { entryFile, importPaths, manifestFile, manifestName, parseManifest, runtimeOf, type FunctionManifest } from "./manifest.js";
 import type { Alias, DraftUploaded, FunctionRecord, VersionConfig, VersionPublished } from "./models.js";
 import type { RequestOptions } from "./options.js";
-import type { AliasesService } from "./services/aliases.js";
 import type { FunctionsService } from "./services/functions.js";
 import type { VersionsService } from "./services/versions.js";
 
@@ -49,7 +48,12 @@ export interface DeployOptions extends RequestOptions {
    * needs the name here or in the manifest.
    */
   name?: string | undefined;
-  /** The alias to point at the new version. Without one, no alias moves. */
+  /**
+   * The alias to point at the new version. The publish names it, as in the
+   * Go SDK, and the server moves it in the write of the version: a deploy
+   * publishes and moves the alias, or does neither. Without one, or with an
+   * empty one, no alias moves.
+   */
   alias?: string | undefined;
   /**
    * The configuration of the version, such as `authz.invoke_http_roles`.
@@ -76,21 +80,24 @@ export interface DeployResult {
   created: boolean;
   draft: DraftUploaded;
   version: VersionPublished;
-  /** The alias, when the deploy set one. */
+  /**
+   * The alias that the publish pointed at the version, when the options name
+   * one: its name, the version, and the time of the publish, published_at_ms,
+   * for its updated_at_ms, since the answer of a publish holds no alias.
+   */
   alias: Alias | undefined;
 }
 
 interface Services {
   functions: FunctionsService;
   versions: VersionsService;
-  aliases: AliasesService;
 }
 
 /**
- * The steps of `cs fn create`, `cs fn draft upload`, `cs fn publish` and
- * `cs fn alias set`, as the Deploy section of sdk/README.md lists them. The
- * creation and the publish carry Idempotency-Keys of their own, so that the
- * client can repeat them.
+ * The steps of `cs fn create`, `cs fn draft upload` and `cs fn publish`, as
+ * the Deploy section of sdk/README.md lists them. The creation and the
+ * publish carry Idempotency-Keys of their own, so that the client can repeat
+ * them.
  */
 export async function deployFunction(
   services: Services,
@@ -156,13 +163,17 @@ export async function deployFunction(
     options.sign === undefined
       ? undefined
       : await options.sign({ tenant: target.tenant, namespace: target.namespace, function: name, draft, config });
+  // The publish moves the alias in the write of the version, so that no
+  // setAlias that fails leaves the version published without it. A publish
+  // repeated with the same draft answers the version it made, and the alias
+  // does not move again.
+  const aliasName = options.alias !== undefined && options.alias !== "" ? options.alias : undefined;
   const version = await services.versions.publish(
     name,
-    { draft_id: draft.draft_id, config },
+    { draft_id: draft.draft_id, config, ...(aliasName === undefined ? {} : { alias: aliasName }) },
     { signal, requestId, signature, idempotencyKey: publishKey },
   );
-  const alias =
-    options.alias === undefined ? undefined : await services.aliases.set(name, options.alias, version.version, { signal, requestId });
+  const alias = aliasName === undefined ? undefined : { alias: aliasName, version: version.version, updated_at_ms: version.published_at_ms };
   return { function: record, created, draft, version, alias };
 }
 

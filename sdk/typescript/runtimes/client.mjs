@@ -141,7 +141,9 @@ const checks = {
     assert.equal(result.created, true);
     assert.equal(result.version.version, 4);
     const requests = await receivedBy("deploy");
-    assert.deepEqual(requests.map((r) => r.method), ["GET", "POST", "PUT", "POST", "PUT"]);
+    // The publish names the alias: no request follows it.
+    assert.deepEqual(requests.map((r) => r.method), ["GET", "POST", "PUT", "POST"]);
+    assert.equal(JSON.parse(requests[3].body).alias, "prod");
     assert.match(requests[3].headers["x-cs-signature"], /^kid_1:[A-Za-z0-9+/]{86}==$/);
   },
 

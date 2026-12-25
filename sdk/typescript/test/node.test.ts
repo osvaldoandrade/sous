@@ -39,12 +39,13 @@ test("deploy reads the function's directory and does what cs fn publish does", a
   assert.equal(result.version.version, 4);
   assert.deepEqual(
     server.requests.map((r) => `${r.method} ${r.path}`),
-    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`, `PUT ${fns}/hello/aliases/prod`],
+    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`],
   );
   assert.deepEqual(Object.keys(draftFiles(server.requests[2])).sort(), ["function.js", "manifest.json"]);
   assert.deepEqual(server.requests[3]?.json(), {
     draft_id: "drf_1",
     config: storedConfig({ timeout_ms: 3000, memory_mb: 64, max_concurrency: 1 }),
+    alias: "prod",
   });
 });
 

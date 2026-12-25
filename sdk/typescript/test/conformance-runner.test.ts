@@ -255,7 +255,7 @@ test("functions.deploy deploys a fixture and returns what the publish answered",
     } else if (route.endsWith("/versions")) {
       sendJson(res, 201, { version: 1, sha256: "s", published_at_ms: 2 });
     } else {
-      sendJson(res, 200, { alias: "live", version: 1, updated_at_ms: 3 });
+      sendError(res, 404, "CS_NOT_FOUND", `no route ${route}`);
     }
   });
   const report = await runScenario(
@@ -271,8 +271,11 @@ test("functions.deploy deploys a fixture and returns what the publish answered",
     contextOf(server),
   );
   assert.ok(report.passed, report.problems.join("; "));
-  assert.equal(server.requests.length, 5);
-  assert.deepEqual((server.requests[3]?.json() as { config: { authz: { invoke_http_roles: unknown } } }).config.authz.invoke_http_roles, ["r"]);
+  // The publish names the alias: no request follows it.
+  assert.equal(server.requests.length, 4);
+  const published = server.requests[3]?.json() as { alias: unknown; config: { authz: { invoke_http_roles: unknown } } };
+  assert.equal(published.alias, "live");
+  assert.deepEqual(published.config.authz.invoke_http_roles, ["r"]);
 });
 
 test("functions.deploy without a function leaves the name to the SDK: the manifest's, before the directory's", async (t) => {

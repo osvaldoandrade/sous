@@ -78,7 +78,7 @@ test("get asks for a deleted function only when told to", async (t) => {
   );
 });
 
-test("deploy creates a missing function, uploads the draft, publishes with the manifest's limits and sets the alias", async (t) => {
+test("deploy creates a missing function, uploads the draft, and publishes with the manifest's limits and the alias", async (t) => {
   const server = await serve(t, controlPlane(false));
   const manifest = JSON.stringify({ name: "hello", runtime: "cs-js", limits: { timeoutMs: 3000, memoryMb: 64, maxConcurrency: 0 } });
   const result = await clientOf(server).functions.deploy(
@@ -87,19 +87,30 @@ test("deploy creates a missing function, uploads the draft, publishes with the m
   );
   assert.deepEqual(
     server.requests.map((r) => `${r.method} ${r.path}`),
-    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`, `PUT ${fns}/hello/aliases/prod`],
+    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`],
   );
   assert.deepEqual(server.requests[1]?.json(), { name: "hello", runtime: "cs-js", entry: "function.js", handler: "default" });
   assert.deepEqual(draftFiles(server.requests[2]), { "manifest.json": manifest, "function.js": "export default () => 'hi'" });
   assert.deepEqual(server.requests[3]?.json(), {
     draft_id: "drf_1",
     config: storedConfig({ authz: { invoke_http_roles: ["role:app"] }, timeout_ms: 3000, memory_mb: 64 }),
+    alias: "prod",
   });
-  assert.deepEqual(server.requests[4]?.json(), { version: 4 });
   assert.equal(result.created, true);
   assert.equal(result.function.name, "hello");
   assert.deepEqual(result.version, { version: 4, sha256: "9f", published_at_ms: 2 });
   assert.equal(result.alias?.alias, "prod");
+});
+
+test("deploy names the alias in the publish, which moves it with the version, as Go does: no request follows the publish", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const result = await clientOf(server).functions.deploy({ files: { "manifest.json": '{"name":"hello"}', "function.js": "x" } }, { alias: "prod" });
+  assert.deepEqual(
+    server.requests.map((r) => `${r.method} ${r.path}`),
+    [`GET ${fns}/hello`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`],
+  );
+  assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1", config: storedConfig(), alias: "prod" });
+  assert.deepEqual(result.alias, { alias: "prod", version: 4, updated_at_ms: 2 });
 });
 
 test("deploy of a function that exists creates nothing, and moves no alias without one", async (t) => {

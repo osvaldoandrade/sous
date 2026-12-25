@@ -4,7 +4,6 @@ import type { CreateFunctionRequest, DraftUploaded, FunctionDetail, FunctionReco
 import type { PageOptions, RequestOptions, WriteOptions } from "../options.js";
 import { eachItem, pageQuery } from "../pages.js";
 import { path } from "../paths.js";
-import { AliasesService } from "./aliases.js";
 import { Service, type ServiceContext } from "./service.js";
 import { VersionsService } from "./versions.js";
 
@@ -34,12 +33,10 @@ export type DraftContent = DraftFiles | DraftArchive;
 /** The functions of the namespace. */
 export class FunctionsService extends Service {
   readonly #versions: VersionsService;
-  readonly #aliases: AliasesService;
 
   constructor(context: ServiceContext) {
     super(context);
     this.#versions = new VersionsService(context);
-    this.#aliases = new AliasesService(context);
   }
 
   /**
@@ -129,8 +126,9 @@ export class FunctionsService extends Service {
   /**
    * Publishes a function from its files, as `cs fn publish` does after
    * `cs fn create` and `cs fn draft upload`: creates the function when it is
-   * missing, uploads the draft, publishes it with the limits the manifest
-   * sets, then points the alias at the new version. The files must hold
+   * missing, uploads the draft, and publishes it with the limits the
+   * manifest sets and the alias of options, which the publish points at the
+   * new version. The files must hold
    * manifest.json. The function is the one options names, or else the one
    * the manifest names in its `name`: without both, it throws a TypeError
    * before it sends anything. `deploy` of `@osvaldoandrade/sous/node` reads
@@ -138,7 +136,7 @@ export class FunctionsService extends Service {
    */
   async deploy(source: FunctionSource, options: DeployOptions = {}): Promise<DeployResult> {
     return deployFunction(
-      { functions: this, versions: this.#versions, aliases: this.#aliases },
+      { functions: this, versions: this.#versions },
       { tenant: this.tenant, namespace: this.namespace },
       source,
       options,
