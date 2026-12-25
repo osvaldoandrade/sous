@@ -197,6 +197,49 @@ test("deploy needs a manifest, a name and a runtime it knows", async (t) => {
   assert.equal(server.requests.length, 0);
 });
 
+test("deploy refuses a member of the manifest of another type than its own, before it sends anything, as Go and Rust do", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const sous = clientOf(server);
+  const cases: Array<[Record<string, unknown>, string]> = [
+    [{ runtime: 5 }, "the runtime of manifest.json is not a string"],
+    [{ durability: true }, "the durability of manifest.json is not a string"],
+    [{ logs: ["live"] }, "the logs of manifest.json is not a string"],
+    [{ limits: "big" }, "the limits of manifest.json is not an object"],
+    [{ limits: { timeoutMs: "3000" } }, "the limits.timeoutMs of manifest.json is not a whole number"],
+    [{ limits: { memoryMb: 1.5 } }, "the limits.memoryMb of manifest.json is not a whole number"],
+    [{ limits: { maxConcurrency: true } }, "the limits.maxConcurrency of manifest.json is not a whole number"],
+    [{ capabilities: [] }, "the capabilities of manifest.json is not an object"],
+    [{ capabilities: { kv: "ctr:" } }, "the capabilities.kv of manifest.json is not an object"],
+    [{ capabilities: { kv: { prefixes: "ctr:" } } }, "the capabilities.kv.prefixes of manifest.json is not a list of strings"],
+    [{ capabilities: { kv: { ops: ["get", 1] } } }, "the capabilities.kv.ops of manifest.json is not a list of strings"],
+    [{ capabilities: { codeq: { publishTopics: {} } } }, "the capabilities.codeq.publishTopics of manifest.json is not a list of strings"],
+    [{ capabilities: { http: { allowHosts: ["api.example.com"], timeoutMs: "1500" } } }, "the capabilities.http.timeoutMs of manifest.json is not a whole number"],
+    [{ capabilities: { invoke: { functions: "notify" } } }, "the capabilities.invoke.functions of manifest.json is not a list of strings"],
+    [{ imports: ["zod"] }, "the imports of manifest.json is not an object"],
+    [{ imports: { zod: "lib/zod.js" } }, 'the imports["zod"] of manifest.json is not an object'],
+    [{ imports: { zod: { path: 5 } } }, 'the imports["zod"].path of manifest.json is not a string'],
+    [{ sampling: "tail" }, "the sampling of manifest.json is not an object"],
+    [{ sampling: { mode: 1 } }, "the sampling.mode of manifest.json is not a string"],
+    [{ sampling: { headPerMinute: "10" } }, "the sampling.headPerMinute of manifest.json is not a whole number"],
+    [{ sampling: { tailOnError: "yes" } }, "the sampling.tailOnError of manifest.json is not true or false"],
+    [{ sampling: { tailOnSlowMs: 2.5 } }, "the sampling.tailOnSlowMs of manifest.json is not a whole number"],
+    [{ sampling: { probability: "0.5" } }, "the sampling.probability of manifest.json is not a number"],
+  ];
+  for (const [members, message] of cases) {
+    const manifest = JSON.stringify({ name: "hello", ...members });
+    await assert.rejects(
+      sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x", "lib/zod.js": "z" } }),
+      (e: unknown) => e instanceof SousError && e.message === message,
+      manifest,
+    );
+  }
+  assert.equal(server.requests.length, 0);
+  // A member that is null is as absent, as in Go.
+  const nulls = { runtime: null, durability: null, logs: null, limits: { timeoutMs: null }, capabilities: { kv: null, http: { allowHosts: null } }, imports: { zod: null }, sampling: null };
+  await sous.functions.deploy({ files: { "manifest.json": JSON.stringify({ name: "hello", ...nulls }), "function.js": "x" } });
+  assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1", config: storedConfig() });
+});
+
 test("functions.deploy, which has no directory, names the function as its options do or else its manifest, and fails without a name", async (t) => {
   const server = await serve(t, everyFunction());
   const sous = clientOf(server);

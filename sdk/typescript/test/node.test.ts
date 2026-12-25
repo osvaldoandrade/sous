@@ -95,6 +95,18 @@ test("a directory without manifest.json or without the entry file is an error th
   await assert.rejects(readFunctionDirectory(broken), (e: unknown) => e instanceof SousError && e.message.includes("manifest.json"));
 });
 
+test("a member of manifest.json of another type than its own is an error that names it", async (t) => {
+  const dir = await directory(t, { "manifest.json": JSON.stringify({ name: "hello", runtime: 5 }), "function.js": "x" });
+  await assert.rejects(
+    readFunctionDirectory(dir),
+    (e: unknown) => e instanceof SousError && e.message === `${join(dir, "manifest.json")}: the runtime of manifest.json is not a string`,
+  );
+  const server = await serve(t, controlPlane(false));
+  const limits = await directory(t, { "manifest.json": JSON.stringify({ name: "hello", limits: { timeoutMs: "3000" } }), "function.js": "x" });
+  await assert.rejects(deploy(clientOf(server), limits), (e: unknown) => e instanceof SousError && e.message.endsWith("the limits.timeoutMs of manifest.json is not a whole number"));
+  assert.equal(server.requests.length, 0);
+});
+
 test("readApiKeyFile reads the key without the white space around it", async (t) => {
   const dir = await directory(t, { key: "  tikti-key-1\n", blank: "\n" });
   assert.equal(await readApiKeyFile(join(dir, "key")), "tikti-key-1");
