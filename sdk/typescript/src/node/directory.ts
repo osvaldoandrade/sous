@@ -1,9 +1,9 @@
 import { readFile, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import type { SousClient } from "../client.js";
 import type { DeployOptions, DeployResult, FunctionSource } from "../deploy.js";
 import { SousError } from "../errors.js";
-import { entryFile, importPaths, manifestFile, parseManifest, runtimeOf, type FunctionManifest } from "../manifest.js";
+import { entryFile, importPaths, manifestFile, manifestName, parseManifest, runtimeOf, type FunctionManifest } from "../manifest.js";
 
 /**
  * Reads the files of the function in dir: manifest.json, the entry file of
@@ -47,9 +47,24 @@ export async function readFunctionDirectory(dir: string): Promise<FunctionSource
  * Deploys the function in dir: creates it when it is missing, uploads its
  * draft, publishes it with the limits its manifest sets, signed when
  * options has a signer, and points the alias of options at the new version.
+ * The function is the one options names, or else the one the manifest names
+ * in its `name`, or else the one of the base name of dir.
  */
 export async function deploy(client: SousClient, dir: string, options: DeployOptions = {}): Promise<DeployResult> {
-  return client.functions.deploy(await readFunctionDirectory(dir), options);
+  const source = await readFunctionDirectory(dir);
+  const name = options.name !== undefined && options.name !== "" ? options.name : nameIn(dir, source);
+  return client.functions.deploy(source, { ...options, name });
+}
+
+/**
+ * The name of the function in dir, for a deploy that is given none: the one
+ * its manifest names, or else the base name of the directory. A directory
+ * without one, the root, gives none.
+ */
+function nameIn(dir: string, source: FunctionSource): string | undefined {
+  const manifest = source.files[manifestFile];
+  const named = manifest === undefined ? undefined : manifestName(parseManifest(manifest));
+  return named ?? (basename(resolve(dir)) || undefined);
 }
 
 async function readLocalFile(path: string, missing: string): Promise<Uint8Array> {

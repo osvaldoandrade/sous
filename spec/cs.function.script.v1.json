@@ -9,7 +9,7 @@
     "schema": { "const": "cs.function.script.v1" },
     "name": {
       "type": "string",
-      "description": "The name of the function, for people. The scaffolds of cs fn init write it; the control plane does not read it."
+      "description": "The name of the function. The scaffolds of cs fn init write it, and a deploy that is given no name, of cs fn deploy or of an SDK, takes it before the name of the directory; the control plane does not read it."
     },
     "runtime": {
       "enum": ["", "cs-js", "cs-python", "cs-wasm"],

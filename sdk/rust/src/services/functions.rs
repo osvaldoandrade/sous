@@ -164,6 +164,10 @@ impl Functions {
     ///    [signer](DeployOptions::with_signer) when they have one, and points
     ///    the alias of the options at the new version.
     ///
+    /// The function is the one the options name, or else the one the
+    /// manifest names in its `name`, or else the one named as the directory,
+    /// by the base name of its absolute path.
+    ///
     /// The configuration of the version is the one of the options, with the
     /// limits of the manifest (`timeoutMs`, `memoryMb`, `maxConcurrency`) that
     /// are set filling those the options leave at `None` or 0. The alias is
@@ -374,8 +378,8 @@ impl fmt::Debug for Signer {
 /// How [`Functions::deploy`] deploys a function.
 #[derive(Clone, Debug, Default)]
 pub struct DeployOptions {
-    /// The name of the function. By default, the `name` of the manifest, or
-    /// else the name of the directory.
+    /// The name of the function. When `None` or empty, the `name` of the
+    /// manifest, or else the base name of the directory.
     pub name: Option<String>,
     /// The alias to point at the new version. None when `None`.
     pub alias: Option<String>,
@@ -572,7 +576,10 @@ impl Bundle {
             reason: format!("not valid JSON: {e}"),
         })?;
 
+        // The options', or else the manifest's, or else the directory's. An
+        // empty name of the options and a blank one of the manifest are none.
         let name = name
+            .filter(|n| !n.is_empty())
             .map(str::to_owned)
             .or_else(|| manifest.name.clone().filter(|n| !n.trim().is_empty()))
             .or_else(|| directory_name(dir))

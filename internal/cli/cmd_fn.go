@@ -230,7 +230,9 @@ func (c *cli) fnDeployCommand() *cobra.Command {
 		Long: "Deploy the function in a directory, the current one by default: read its\n" +
 			"manifest.json, create the function when it does not exist, upload a draft of its\n" +
 			"files (the manifest, the entry file of its runtime and the files its imports name\n" +
-			"by path), and publish it as a new version, which --alias then points at.",
+			"by path), and publish it as a new version, which --alias then points at. The\n" +
+			"name of the function is the one of --name, or else the name in the manifest, or\n" +
+			"else the name of the directory.",
 		Example: "  cs fn deploy examples/hello --alias prod --invoke-http-roles cs:function:invoke:api,cs:function:invoke:http",
 		Args:    positional("[<dir>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -241,7 +243,7 @@ func (c *cli) fnDeployCommand() *cobra.Command {
 			return c.deploy(cmd.Context(), dir, name, p)
 		},
 	}
-	cmd.Flags().StringVar(&name, "name", "", "Name of the function (default: the name of the directory)")
+	cmd.Flags().StringVar(&name, "name", "", "Name of the function (default: the name in the manifest, or else the name of the directory)")
 	p.add(cmd.Flags())
 	return calls(cmd, "getFunction", "createFunction", "uploadDraft", "publishVersion")
 }

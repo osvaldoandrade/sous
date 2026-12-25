@@ -215,7 +215,7 @@ The templates are in [`internal/cli/templates/files`](https://github.com/osvaldo
 
 ## Publishing and signing
 
-`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. `cs publish <function> [<dir>]` uploads and publishes a function that exists, and refuses a name that no function has, so that a typo makes no new function. Both are `Functions.Deploy` of the SDK. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
+`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. Its function is the one `--name` names, or else the `name` of the manifest, which `cs fn init` writes, or else the one named as the directory. `cs publish <function> [<dir>]` uploads and publishes a function that exists, and refuses a name that no function has, so that a typo makes no new function. Both are `Functions.Deploy` of the SDK. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
 
 - `--alias` to point an alias at the new version;
 - `--invoke-http-roles`, `--invoke-schedule-roles` and `--invoke-cadence-roles`: who may run the version, by trigger. Without roles nobody may;

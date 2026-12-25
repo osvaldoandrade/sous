@@ -125,8 +125,10 @@ export class FunctionsService extends Service {
    * `cs fn create` and `cs fn draft upload`: creates the function when it is
    * missing, uploads the draft, publishes it with the limits the manifest
    * sets, then points the alias at the new version. The files must hold
-   * manifest.json. `deploy` of `@osvaldoandrade/sous/node` reads them from a
-   * directory.
+   * manifest.json. The function is the one options names, or else the one
+   * the manifest names in its `name`: without both, it throws a TypeError
+   * before it sends anything. `deploy` of `@osvaldoandrade/sous/node` reads
+   * the files from a directory, whose name it takes then.
    */
   async deploy(source: FunctionSource, options: DeployOptions = {}): Promise<DeployResult> {
     return deployFunction(

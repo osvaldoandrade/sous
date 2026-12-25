@@ -267,11 +267,11 @@ const result = await deploy(sous, "./hello", {
 console.log(result.created, result.version.version);
 ```
 
-The name of the function is the `name` of the manifest, or the `name` option. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
+The function is the one the `name` option names, or else the `name` of the manifest, or else the one named as the directory, by the base name of its absolute path. An empty `name` option and a blank `name` of the manifest count as none. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
 
 The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, a `durability` or a `sampling` policy left out takes the manifest's (its `sampling` in camelCase becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`), and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
-`sous.functions.deploy({ files })` does the same with files already read, on any runtime.
+`sous.functions.deploy({ files })` does the same with files already read, on any runtime. It has no directory to take a name from: it needs the `name` option or the `name` of the manifest, and throws a `TypeError` before it sends anything without both.
 
 ## Signing
 

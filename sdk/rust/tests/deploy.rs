@@ -15,7 +15,7 @@ use sous_client::services::{DeployOptions, DraftUpload};
 use sous_client::signing::SignRequest;
 use sous_client::types::{VersionAuthz, VersionConfig};
 use sous_client::{Bytes, Error};
-use wiremock::matchers::{body_json, header, method, path};
+use wiremock::matchers::{body_json, header, method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const FUNCTIONS: &str = "/v1/tenants/acme/namespaces/default/functions";
@@ -242,6 +242,94 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
         .await
         .expect("deployed");
     assert!(!deployed.created);
+}
+
+/// A control plane that has every function, of the runtime given, and
+/// answers each step of a deploy of it.
+async fn every_function(server: &MockServer, runtime: &'static str) {
+    Mock::given(method("GET"))
+        .and(path_regex(format!("^{FUNCTIONS}/[^/]+$")))
+        .respond_with(move |request: &Request| {
+            let name = request.url.path().rsplit('/').next().unwrap_or_default();
+            let mut function = function(name);
+            function["runtime"] = json!(runtime);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "function": function, "aliases": [], "latest_version": null
+            }))
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(format!("^{FUNCTIONS}/[^/]+/draft$")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "draft_id": "drf_1", "sha256": "ab", "size_bytes": 9, "expires_at_ms": 5
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(format!("^{FUNCTIONS}/[^/]+/versions$")))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "version": 7, "sha256": "cd", "published_at_ms": 6
+        })))
+        .mount(server)
+        .await;
+}
+
+/// A deploy names the function as its options do, or else as the manifest
+/// does, or else by the base name of the directory.
+#[tokio::test]
+async fn deploy_names_the_function_as_its_options_its_manifest_or_its_directory() {
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    // The function a deploy of a directory named from-directory, with this
+    // manifest, publishes.
+    let deployed = async |manifest: &str, name: Option<&str>, inside: &str| {
+        let parent = TempDir::new(&[
+            ("from-directory/manifest.json", manifest.as_bytes()),
+            ("from-directory/function.js", b"x"),
+            ("from-directory/lib/notes.txt", b"x"),
+        ]);
+        let options = DeployOptions {
+            name: name.map(str::to_owned),
+            ..Default::default()
+        };
+        client
+            .functions()
+            .deploy(parent.path().join("from-directory").join(inside), options)
+            .await
+            .map(|deployed| deployed.function.name)
+    };
+    for (manifest, name, inside, want) in [
+        (
+            r#"{"name":"from-manifest"}"#,
+            Some("from-options"),
+            "",
+            "from-options",
+        ),
+        (r#"{"name":"from-manifest"}"#, None, "", "from-manifest"),
+        ("{}", None, "", "from-directory"),
+        // An empty name in the options is none.
+        (r#"{"name":"from-manifest"}"#, Some(""), "", "from-manifest"),
+        // A blank name in the manifest is none, and so is null.
+        (r#"{"name":"  "}"#, None, "", "from-directory"),
+        (r#"{"name":null}"#, None, "", "from-directory"),
+        // The base name is that of the absolute path.
+        ("{}", None, "lib/..", "from-directory"),
+    ] {
+        let got = deployed(manifest, name, inside).await;
+        assert_eq!(
+            got.as_deref().map_err(ToString::to_string),
+            Ok(want),
+            "{manifest} with the name {name:?} of the options"
+        );
+    }
+    let before = count(&server).await;
+    let err = deployed(r#"{"name":5}"#, None, "")
+        .await
+        .expect_err("a name that is not a string");
+    assert!(matches!(err, Error::Manifest { .. }), "{err:?}");
+    assert_eq!(count(&server).await, before);
 }
 
 /// A control plane where `hello` does not exist, which answers every step of

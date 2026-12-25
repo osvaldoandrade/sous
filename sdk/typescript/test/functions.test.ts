@@ -3,7 +3,20 @@ import { createHash, generateKeyPairSync, sign, verify, type KeyObject } from "n
 import { test } from "node:test";
 import { SousError, signatureHeader, signingPayload, type SignRequest, type VersionConfig } from "../src/index.js";
 import { ed25519Signer } from "../src/node/index.js";
-import { clientOf, controlPlane, drafted, draftFiles, fns, functionRecord, sendError, sendJson, serve, storedConfig, type Handler } from "./helpers.js";
+import {
+  clientOf,
+  controlPlane,
+  drafted,
+  draftFiles,
+  everyFunction,
+  fns,
+  functionRecord,
+  sendError,
+  sendJson,
+  serve,
+  storedConfig,
+  type Handler,
+} from "./helpers.js";
 
 test("uploadDraft sends the files as JSON, each in base64", async (t) => {
   const server = await serve(t, (_req, res) => sendJson(res, 200, drafted));
@@ -155,6 +168,24 @@ test("deploy needs a manifest, a name and a runtime it knows", async (t) => {
   await assert.rejects(sous.functions.deploy({ files: { "manifest.json": "[1]" } }, { name: "hello" }), SousError);
   await assert.rejects(sous.functions.deploy({ files: { "manifest.json": '{"runtime":"cs-cobol"}' } }, { name: "hello" }), /unknown runtime/);
   assert.equal(server.requests.length, 0);
+});
+
+test("functions.deploy, which has no directory, names the function as its options do or else its manifest, and fails without a name", async (t) => {
+  const server = await serve(t, everyFunction());
+  const sous = clientOf(server);
+  const deployed = async (manifest: unknown, name?: string): Promise<string> => {
+    const result = await sous.functions.deploy({ files: { "manifest.json": JSON.stringify(manifest), "function.js": "x" } }, { name });
+    return result.function.name;
+  };
+  assert.equal(await deployed({ name: "from-manifest" }, "from-options"), "from-options");
+  assert.equal(await deployed({ name: "from-manifest" }), "from-manifest");
+  assert.equal(await deployed({ name: "from-manifest" }, ""), "from-manifest", "an empty name in the options is none");
+  const before = server.requests.length;
+  for (const manifest of [{}, { name: "" }, { name: "  " }, { name: null }]) {
+    await assert.rejects(deployed(manifest), (e: unknown) => e instanceof TypeError && /needs the name of the function/.test(e.message));
+  }
+  await assert.rejects(deployed({ name: 5 }), (e: unknown) => e instanceof SousError && /name of manifest\.json is not a string/.test(e.message));
+  assert.equal(server.requests.length, before);
 });
 
 test("deploy signs the version with what the signature covers, and the configuration it publishes", async (t) => {

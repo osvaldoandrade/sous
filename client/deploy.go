@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/osvaldoandrade/sous/api"
 )
@@ -32,8 +33,9 @@ func entryFile(runtime string) (string, bool) {
 
 // DeployOptions configure Functions.Deploy.
 type DeployOptions struct {
-	// Name is the name of the function; the base name of the directory when
-	// empty.
+	// Name is the name of the function. When it is empty, the function is
+	// the one the manifest names in its name, and the base name of the
+	// directory when the manifest names none.
 	Name string
 	// Alias, when set, is pointed at the new version by the publish.
 	Alias string
@@ -89,9 +91,11 @@ type DeployResult struct {
 	Alias string
 }
 
-// manifest is what Deploy reads of manifest.json: the fields that the server
-// fills a configuration in with, and those that name files.
+// manifest is what Deploy reads of manifest.json: the name of the function,
+// which the server does not read, the fields that the server fills a
+// configuration in with, and those that name files.
 type manifest struct {
+	Name       string `json:"name"`
 	Runtime    string `json:"runtime"`
 	Durability string `json:"durability"`
 	Logs       string `json:"logs"`
@@ -172,9 +176,33 @@ func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 	return cfg
 }
 
+// functionName is the name of the function a deploy of dir publishes: the one
+// of the options, or else the one the manifest names, or else the base name
+// of the directory.
+func functionName(opts DeployOptions, m manifest, dir string) (string, error) {
+	if opts.Name != "" {
+		return opts.Name, nil
+	}
+	if strings.TrimSpace(m.Name) != "" {
+		return m.Name, nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	name := filepath.Base(abs)
+	if name == string(filepath.Separator) {
+		return "", fmt.Errorf("%w: the directory %s has no name to give the function: name it in the options or in manifest.json", ErrInvalidArgument, dir)
+	}
+	return name, nil
+}
+
 // Deploy publishes the function in dir: it reads manifest.json, creates the
 // function when it does not exist, uploads a draft of its files, and
 // publishes it as a new version, which the publish points Alias at.
+//
+// The function is the one opts names, or else the one the manifest names in
+// its name, or else the one of the base name of dir.
 //
 // The files are manifest.json, the entry file of the runtime the manifest
 // names (function.js for cs-js, function.py for cs-python, module.wasm for
@@ -186,15 +214,11 @@ func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 // them.
 func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOptions) (DeployResult, error) {
 	var result DeployResult
-	name := opts.Name
-	if name == "" {
-		abs, err := filepath.Abs(dir)
-		if err != nil {
-			return result, fmt.Errorf("sous: deploy %s: %w", dir, err)
-		}
-		name = filepath.Base(abs)
-	}
 	m, files, err := readFunctionDir(dir)
+	if err != nil {
+		return result, fmt.Errorf("sous: deploy %s: %w", dir, err)
+	}
+	name, err := functionName(opts, m, dir)
 	if err != nil {
 		return result, fmt.Errorf("sous: deploy %s: %w", dir, err)
 	}

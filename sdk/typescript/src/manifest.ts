@@ -44,7 +44,10 @@ export interface ManifestImport {
 
 /** What a deploy reads of manifest.json; the control plane reads the rest at publish. */
 export interface FunctionManifest {
-  /** The name of the function, which `cs fn init` writes. */
+  /**
+   * The name of the function, which `cs fn init` writes. The control plane
+   * does not read it; a deploy that is given no name takes it.
+   */
   name?: string;
   schema?: string;
   /** cs-js (the default), cs-python or cs-wasm. */
@@ -81,6 +84,21 @@ const entryFiles: Readonly<Record<string, string>> = {
   "cs-python": "function.py",
   "cs-wasm": "module.wasm",
 };
+
+/**
+ * The name a manifest gives its function: its `name`, unless it has none or
+ * one that is blank.
+ */
+export function manifestName(manifest: FunctionManifest): string | undefined {
+  const name: unknown = manifest.name;
+  if (name === undefined || name === null) {
+    return undefined;
+  }
+  if (typeof name !== "string") {
+    throw new SousError(`the name of ${manifestFile} is not a string`);
+  }
+  return name.trim() === "" ? undefined : name;
+}
 
 /** The runtime of a manifest: the one it names, or cs-js. */
 export function runtimeOf(manifest: FunctionManifest): string {

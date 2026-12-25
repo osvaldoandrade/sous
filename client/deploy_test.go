@@ -243,6 +243,74 @@ func TestDeployUsesAFunctionThatExists(t *testing.T) {
 	}
 }
 
+// A deploy names the function as its options do, or else as the manifest
+// does, or else by the base name of the directory.
+func TestDeployNamesTheFunction(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		option   string
+		manifest string
+		// inside is added to the path of the directory as it is.
+		inside string
+		want   string
+	}{
+		{name: "the options' before the manifest's", option: "from-options", manifest: `{"name":"from-manifest"}`, want: "from-options"},
+		{name: "the manifest's before the directory's", manifest: `{"name":"from-manifest"}`, want: "from-manifest"},
+		{name: "the directory's without one in the manifest", manifest: `{}`, want: "from-directory"},
+		{name: "the directory's when the manifest's is blank", manifest: `{"name":"  "}`, want: "from-directory"},
+		{name: "the directory's when the manifest's is null", manifest: `{"name":null}`, want: "from-directory"},
+		{name: "the directory's by its absolute path", manifest: `{}`, inside: "/lib/..", want: "from-directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}}
+			h := newHarness(t, p.answer)
+			dir := functionDir(t, "from-directory", map[string]string{"manifest.json": tc.manifest, "function.js": "x", "lib/notes.txt": "x"})
+			result, err := h.c.Functions.Deploy(context.Background(), dir+tc.inside, DeployOptions{Name: tc.option})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Function.Name != tc.want || !result.Created {
+				t.Errorf("deployed %+v, want the new function %s", result.Function, tc.want)
+			}
+			const fns = "/v1/tenants/acme/namespaces/payments/functions"
+			var paths []string
+			for _, r := range h.requests() {
+				paths = append(paths, r.Method+" "+strings.TrimPrefix(r.Path, fns))
+			}
+			want := []string{"GET /" + tc.want, "POST ", "PUT /" + tc.want + "/draft", "POST /" + tc.want + "/versions"}
+			if !reflect.DeepEqual(paths, want) {
+				t.Errorf("requests %q, want %q", paths, want)
+			}
+		})
+	}
+}
+
+// The base name of a directory is that of its absolute path: the function
+// of "." is named after the working directory.
+func TestDeployOfTheWorkingDirectoryTakesItsName(t *testing.T) {
+	p := &controlPlane{functions: map[string]api.Function{}}
+	h := newHarness(t, p.answer)
+	t.Chdir(functionDir(t, "here", map[string]string{"manifest.json": `{}`, "function.js": "x"}))
+	result, err := h.c.Functions.Deploy(context.Background(), ".", DeployOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Function.Name != "here" {
+		t.Errorf("deployed %+v, want the function here", result.Function)
+	}
+}
+
+// A directory without a base name, the root, names no function.
+func TestTheRootDirectoryNamesNoFunction(t *testing.T) {
+	root := string(filepath.Separator)
+	if name, err := functionName(DeployOptions{}, manifest{}, root); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("named %q (%v)", name, err)
+	}
+	if name, err := functionName(DeployOptions{}, manifest{Name: "hello"}, root); err != nil || name != "hello" {
+		t.Fatalf("with a name in the manifest: %q (%v)", name, err)
+	}
+}
+
 func TestDeployRefusesWhatItCannotPublish(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -257,6 +325,10 @@ func TestDeployRefusesWhatItCannotPublish(t *testing.T) {
 		{
 			name: "a manifest that is not JSON", files: map[string]string{"manifest.json": "{", "function.js": "x"},
 			check: func(err error) bool { var syntax *json.SyntaxError; return errors.As(err, &syntax) },
+		},
+		{
+			name: "a name that is not a string", files: map[string]string{"manifest.json": `{"name":5}`, "function.js": "x"},
+			check: func(err error) bool { var kind *json.UnmarshalTypeError; return errors.As(err, &kind) },
 		},
 		{
 			name: "an unknown runtime", files: map[string]string{"manifest.json": `{"runtime":"cs-cobol"}`},

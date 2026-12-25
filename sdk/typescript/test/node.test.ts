@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { SousError } from "../src/index.js";
 import { deploy, readApiKeyFile, readFunctionDirectory } from "../src/node/index.js";
-import { clientOf, controlPlane, draftFiles, fns, serve, storedConfig } from "./helpers.js";
+import { clientOf, controlPlane, draftFiles, everyFunction, fns, serve, storedConfig } from "./helpers.js";
 
 // A directory of the test t with the files, removed when it ends.
 async function directory(t: TestContext, files: Record<string, string>): Promise<string> {
@@ -46,6 +46,32 @@ test("deploy reads the function's directory and does what cs fn publish does", a
     draft_id: "drf_1",
     config: storedConfig({ timeout_ms: 3000, memory_mb: 64, max_concurrency: 1 }),
   });
+});
+
+test("deploy names the function as its options do, or else its manifest, or else its directory", async (t) => {
+  const server = await serve(t, everyFunction());
+  const sous = clientOf(server);
+  // The function a deploy of a directory named from-directory, with this manifest, publishes.
+  const deployed = async (manifest: unknown, name?: string, inside = ""): Promise<string> => {
+    const parent = await directory(t, {
+      "from-directory/manifest.json": JSON.stringify(manifest),
+      "from-directory/function.js": "x",
+      "from-directory/lib/notes.txt": "x",
+    });
+    // Not joined, which would take the ".." of inside away.
+    const result = await deploy(sous, `${join(parent, "from-directory")}${inside}`, { name });
+    return result.function.name;
+  };
+  assert.equal(await deployed({ name: "from-manifest" }, "from-options"), "from-options");
+  assert.equal(await deployed({ name: "from-manifest" }), "from-manifest");
+  assert.equal(await deployed({}), "from-directory");
+  assert.equal(await deployed({ name: "from-manifest" }, ""), "from-manifest", "an empty name in the options is none");
+  assert.equal(await deployed({ name: "  " }), "from-directory", "a blank name in the manifest is none");
+  assert.equal(await deployed({ name: null }), "from-directory");
+  assert.equal(await deployed({}, undefined, "/lib/.."), "from-directory", "the base name is that of the absolute path");
+  const before = server.requests.length;
+  await assert.rejects(deployed({ name: 5 }), (e: unknown) => e instanceof SousError && /name of manifest\.json is not a string/.test(e.message));
+  assert.equal(server.requests.length, before);
 });
 
 test("a Python function is read from function.py and created with it", async (t) => {

@@ -231,6 +231,8 @@ while let Some(entry) = lines.try_next().await? {
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory.
 4. It publishes the draft and points the alias of the options at the new version with `setAlias`.
 
+The function is the one `DeployOptions::name` names, or else the `name` of the manifest, or else the one named as the directory, by the base name of its absolute path. A name of the options that is empty and one of the manifest that is blank count as none.
+
 The create and the publish each carry a random `Idempotency-Key`, so they are repeated as the other steps are. The keys last for one `deploy`: calling it again makes new ones.
 
 The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with what the server would fill in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency`, a `durability` or a `sampling` policy left at `None` takes the manifest's, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out. `Deployment::config` is what was sent.
