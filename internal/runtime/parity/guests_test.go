@@ -124,6 +124,12 @@ var guests = map[string]func() []byte{
 		g.call("cs_last_error", wasmmod.I32Const(buf)).expect(0, `{"step":2}`)
 		return g.answerBuffer(buf)
 	},
+	"heartbeat-refused": func() []byte {
+		g := newGuest()
+		g.call("cs_cadence_heartbeat", g.text(`{"step":1}`)).expect(-2, `{"step":1}`)
+		g.call("cs_last_error", wasmmod.I32Const(buf)).expect(0, `{"step":2}`)
+		return g.answerBuffer(buf)
+	},
 	"capability-denied": func() []byte {
 		g := newGuest()
 		g.call("cs_kv_get2", g.text("forbidden:key"), wasmmod.I32Const(buf)).drop()
@@ -151,15 +157,16 @@ var abi = func() map[string]wasmmod.Import {
 	i32, i64 := wasmmod.I32, wasmmod.I64
 	status := []wasmmod.ValueType{i32}
 	out := map[string]wasmmod.Import{
-		"cs_log_write":  {Params: []wasmmod.ValueType{i32, i32, i32}, Results: status},
-		"cs_kv_get2":    {Params: []wasmmod.ValueType{i32, i32, i32}, Results: status},
-		"cs_kv_incr":    {Params: []wasmmod.ValueType{i32, i32, i64, i32, i32}, Results: status},
-		"cs_kv_set_if":  {Params: []wasmmod.ValueType{i32, i32, i32, i32, i32, i32, i32, i32}, Results: status},
-		"cs_env_get":    {Params: []wasmmod.ValueType{i32, i32, i32}, Results: status},
-		"cs_env_list":   {Params: []wasmmod.ValueType{i32}, Results: status},
-		"cs_last_error": {Params: []wasmmod.ValueType{i32}, Results: status},
-		"cs_fail":       {Params: []wasmmod.ValueType{i32, i32}},
-		"cs_fail_last":  {},
+		"cs_log_write":         {Params: []wasmmod.ValueType{i32, i32, i32}, Results: status},
+		"cs_kv_get2":           {Params: []wasmmod.ValueType{i32, i32, i32}, Results: status},
+		"cs_kv_incr":           {Params: []wasmmod.ValueType{i32, i32, i64, i32, i32}, Results: status},
+		"cs_kv_set_if":         {Params: []wasmmod.ValueType{i32, i32, i32, i32, i32, i32, i32, i32}, Results: status},
+		"cs_env_get":           {Params: []wasmmod.ValueType{i32, i32, i32}, Results: status},
+		"cs_env_list":          {Params: []wasmmod.ValueType{i32}, Results: status},
+		"cs_last_error":        {Params: []wasmmod.ValueType{i32}, Results: status},
+		"cs_fail":              {Params: []wasmmod.ValueType{i32, i32}},
+		"cs_fail_last":         {},
+		"cs_cadence_heartbeat": {Params: []wasmmod.ValueType{i32, i32}, Results: status},
 	}
 	for name, imp := range out {
 		imp.Name = name
