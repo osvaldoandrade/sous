@@ -36,7 +36,7 @@ func (p *poller) pollLoop(ctx context.Context, binding domain.WorkerBinding, sem
 // goroutine of its own, which holds the slot the poll took until Cadence is
 // answered. An activity whose function cannot be resolved is failed at once.
 func (p *poller) startActivity(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}, task *cadence.ActivityTask) {
-	resolved, failure := p.resolveActivity(ctx, binding, task.ActivityType, false)
+	resolved, failure := p.resolveActivity(ctx, binding, task.ActivityType)
 	if failure != nil {
 		_ = p.client.RespondActivityFailed(ctx, task.TaskToken, failure.reason, []byte(failure.detail))
 		releaseSlot(sem)

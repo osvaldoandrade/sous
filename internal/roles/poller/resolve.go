@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
@@ -28,21 +29,50 @@ const (
 	reasonRoleMissing    = "role_missing"
 )
 
-// resolveActivity resolves the function a binding maps a task type to (an
-// activity type, or the workflow type of a workflow-kind binding): the
-// version its alias or version names, and that version's record, which must
-// allow the poller's principal among its cadence roles. With live set, the
-// function must also not be deleted; the invoker checks that itself for the
-// activities it runs.
+// resolveActivity resolves the function a binding maps an activity type to,
+// as resolveRef does; the invoker checks itself that the function is not
+// deleted.
+func (p *poller) resolveActivity(ctx context.Context, binding domain.WorkerBinding, activityType string) (invocation.Target, *resolveFailure) {
+	ref, ok := binding.ActivityMap[activityType]
+	if !ok {
+		return invocation.Target{}, &resolveFailure{reason: reasonNotMapped, detail: "activity not mapped"}
+	}
+	return p.resolveRef(ctx, binding, ref, false)
+}
+
+// resolveWorkflow resolves the workflow function of a decision or query task:
+// the version its run is pinned to (cadence.VersionMarker) or, for a run not
+// pinned, the version the binding names, which pinned reports. Either way the
+// binding must still map the workflow type, the function must not be deleted,
+// and the version must allow the poller (resolveRef).
+func (p *poller) resolveWorkflow(ctx context.Context, binding domain.WorkerBinding, task *cadence.DecisionTask) (target invocation.Target, pinned bool, err error) {
+	ref, ok := binding.ActivityMap[task.WorkflowType]
+	if !ok {
+		return invocation.Target{}, false, &resolveFailure{reason: reasonNotMapped, detail: "activity not mapped"}
+	}
+	pin, pinned, err := cadence.PinnedVersionOf(task.History)
+	if err != nil {
+		return invocation.Target{}, false, err
+	}
+	if pinned {
+		ref = domain.Ref{Function: pin.Function, Version: pin.Version}
+	}
+	target, failure := p.resolveRef(ctx, binding, ref, true)
+	if failure != nil {
+		return invocation.Target{}, false, failure
+	}
+	return target, pinned, nil
+}
+
+// resolveRef resolves ref, a function of the binding's namespace: the version
+// its alias or version names, and that version's record, which must allow
+// the poller's principal among its cadence roles. With live set, the function
+// must also not be deleted.
 //
 // It resolves with the resolver of the invocations (internal/app/invocation),
 // as the gateway and the control plane do, and reads what it read before:
 // the function when live is set, then the alias and the version.
-func (p *poller) resolveActivity(ctx context.Context, binding domain.WorkerBinding, taskType string, live bool) (invocation.Target, *resolveFailure) {
-	ref, ok := binding.ActivityMap[taskType]
-	if !ok {
-		return invocation.Target{}, &resolveFailure{reason: reasonNotMapped, detail: "activity not mapped"}
-	}
+func (p *poller) resolveRef(ctx context.Context, binding domain.WorkerBinding, ref domain.Ref, live bool) (invocation.Target, *resolveFailure) {
 	resolver := invocation.NewResolver(p.store, nil)
 	if live {
 		if err := resolver.Live(ctx, binding.Tenant, binding.Namespace, ref.Function); err != nil {

@@ -129,7 +129,7 @@ A workflow can end a decision task, or a run, in three ways, and they mean diffe
 
 **Failing the run.** The function calls `cs.workflow.fail(reason, details)` and does not catch it: the run closes as failed. This is the way to end a run whose outcome is a failure, such as an order that was not approved.
 
-**Failing the decision task.** The function throws or rejects with anything else, the history contradicts it, or it passes the executor's limits (10,000 API calls, 5 seconds a run). The poller answers `RespondDecisionTaskFailed`, Cadence records `DecisionTaskFailed`, and schedules the decision task again. The run does not close: it stays where it was until a decision succeeds, someone terminates it, or its execution timeout ends it. This is the answer to a bug, which a new version of the workflow can fix while the run waits.
+**Failing the decision task.** The function throws or rejects with anything else, the history contradicts it, or it passes the executor's limits (10,000 API calls, 5 seconds a run). The poller answers `RespondDecisionTaskFailed`, Cadence records `DecisionTaskFailed`, and schedules the decision task again. The run does not close: it stays where it was until a decision succeeds, someone terminates it, or its execution timeout ends it. This is the answer to a bug. A new version of the workflow fixes the runs that start after it, and a run whose first decision fails; a run that completed its first decision keeps its version (see [Versions and replay](#versions-and-replay)), and is terminated and started again.
 
 An activity that fails rejects its promise. A workflow that does not catch the rejection fails its decision task, again and again, since the replay rejects the same way each time. So a workflow catches the activity failures it expects and decides what follows:
 
@@ -189,9 +189,9 @@ Workflows run in cs-js only.
 
 ## Versions and replay
 
-Versions are immutable, but the poller resolves the workflow type through the binding's `activity_map` on every decision task. When the reference names an alias, moving the alias moves running runs too: their next decision task replays their history against the new version. A new version that schedules different activities, in a different order, breaks those runs at their next decision task.
+Versions are immutable, and a run keeps the version it started with. The first decision of a run records the version of the workflow function that ran, in a `SousVersion` marker of its history; every later decision task and query of the run replays the history against that version, whatever the binding's `activity_map` names then. Moving an alias, or publishing a new version under it, changes nothing for the runs already started: a new version that schedules different activities, in a different order, does not break them.
 
-To change a workflow's decisions without breaking running runs, keep the running runs on the version they started with: map their workflow type to that version number in the binding, and map a new workflow type to the new version for the runs started from then on. The other way is to let the running runs end before the alias moves.
+A new run takes the version the binding names when it starts: a new start, or a run that continues as new. To move running runs to a new version, let them end, or terminate them and start them again. A run that started before Sous recorded the marker has none, and runs the version the binding names at each decision task. [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#versions-of-a-run) describes the checks of the version of a run.
 
 ## Where to read next
 

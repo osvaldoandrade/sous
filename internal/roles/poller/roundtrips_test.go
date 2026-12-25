@@ -60,15 +60,15 @@ func TestResolvingATaskReadsTheStorageAsBefore(t *testing.T) {
 		return got
 	}
 
-	target, failure := p.resolveActivity(t.Context(), binding, "A", false)
+	target, failure := p.resolveActivity(t.Context(), binding, "A")
 	if failure != nil || target.Ref() != (domain.Ref{Function: "fn", Alias: "prod", Version: 3}) {
 		t.Fatalf("activity resolved to %+v, %v", target.Ref(), failure)
 	}
 	if got := taken(); got != "alias,version" {
 		t.Fatalf("an activity read %s", got)
 	}
-	if _, failure := p.resolveActivity(t.Context(), binding, "A", true); failure != nil {
-		t.Fatal(failure)
+	if _, _, err := p.resolveWorkflow(t.Context(), binding, &cadence.DecisionTask{WorkflowType: "A"}); err != nil {
+		t.Fatal(err)
 	}
 	if got := taken(); got != "function,alias,version" {
 		t.Fatalf("a workflow read %s", got)

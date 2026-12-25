@@ -4,7 +4,9 @@ package stack
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -227,4 +229,109 @@ func (c *cadenceTest) failUntilQueried(tasklist string) map[string]*apiv1.Workfl
 		}
 	}
 	return queries
+}
+
+// The two versions of the workflow of the pinning test. Both wait for a timer
+// of an hour, which the signal wake cuts short so that the test need not wait
+// for it, and complete with the name of their version; the second records a
+// value first, a decision the first does not make.
+const (
+	pinnedFlowV1 = `export default async function(input, ctx) {
+  await Promise.race([cs.workflow.sleep(3600 * 1000), cs.workflow.waitForSignal("wake")]);
+  return { version: "v1" };
+}`
+	pinnedFlowV2 = `export default async function(input, ctx) {
+  const version = cs.workflow.sideEffect(() => "v2");
+  await Promise.race([cs.workflow.sleep(3600 * 1000), cs.workflow.waitForSignal("wake")]);
+  return { version };
+}`
+)
+
+// publishCadenceVersion publishes a new version of a workflow function that
+// publishCadence created, with the manifest and the configuration
+// publishCadence gives it, under the alias prod, and returns its number.
+func (in *installation) publishCadenceVersion(name, source string, timeoutMS int) int64 {
+	in.t.Helper()
+	manifest := fmt.Sprintf(`{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default",
+ "limits":{"timeoutMs":%d,"memoryMb":64,"maxConcurrency":4},
+ "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000}},"cadence":{"kind":"workflow"}}`, timeoutMS)
+	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	var draft struct {
+		ID string `json:"draft_id"`
+	}
+	in.api(http.StatusOK, http.MethodPut, in.functionPath(name)+"/draft", map[string]any{
+		"files": map[string]string{"function.js": encode(source), "manifest.json": encode(manifest)},
+	}, &draft)
+	var version struct {
+		Version int64 `json:"version"`
+	}
+	in.api(http.StatusCreated, http.MethodPost, in.functionPath(name)+"/versions", map[string]any{
+		"draft_id": draft.ID, "alias": "prod",
+		"config": map[string]any{"timeout_ms": timeoutMS, "max_concurrency": 4, "authz": map[string]any{
+			"invoke_cadence_roles": []string{"role:cadence"},
+		}},
+	}, &version)
+	return version.Version
+}
+
+// pinOf is the version the SousVersion marker of a history names, or fails
+// the test when the history has none.
+func pinOf(t *testing.T, events []*apiv1.HistoryEvent) map[string]any {
+	t.Helper()
+	for _, ev := range events {
+		if marker := ev.GetMarkerRecordedEventAttributes(); marker != nil && marker.GetMarkerName() == "SousVersion" {
+			var pin map[string]any
+			if err := json.Unmarshal(marker.GetDetails().GetData(), &pin); err != nil {
+				t.Fatal(err)
+			}
+			return pin
+		}
+	}
+	t.Fatalf("the history has no SousVersion marker")
+	return nil
+}
+
+// A run keeps the version it started with: a run that waits on a timer while
+// a version that decides differently is published under the alias completes
+// as its first version does, and a run started after takes the new version.
+func TestCadenceRunsARunWithTheVersionItStartedWith(t *testing.T) {
+	in := install(t, withCadence)
+	c := newCadenceTest(t)
+	flow, tasklist := unique("cad-pinned"), unique("pinned")
+	in.publishCadence(flow, pinnedFlowV1, "workflow", 5_000)
+	in.bind(unique("w-pinned"), tasklist, "workflow", map[string]string{"PinnedFlow": flow})
+
+	first := c.start("PinnedFlow", tasklist, nil)
+	t.Cleanup(func() { c.terminate(first) })
+	c.awaitHistory(first, "the timer of the first run", func(ev *apiv1.HistoryEvent) bool { return ev.GetTimerStartedEventAttributes() != nil })
+	if v := in.publishCadenceVersion(flow, pinnedFlowV2, 5_000); v != 2 {
+		t.Fatalf("the new version is %d, want 2", v)
+	}
+	second := c.start("PinnedFlow", tasklist, nil)
+	t.Cleanup(func() { c.terminate(second) })
+	c.awaitHistory(second, "the timer of the second run", func(ev *apiv1.HistoryEvent) bool { return ev.GetTimerStartedEventAttributes() != nil })
+
+	for _, tc := range []struct {
+		run     *apiv1.WorkflowExecution
+		version float64
+		result  string
+	}{
+		{first, 1, `{"version":"v1"}`},
+		{second, 2, `{"version":"v2"}`},
+	} {
+		c.signal(tc.run, "wake", nil)
+		events := c.awaitClosed(tc.run)
+		last := events[len(events)-1]
+		if done := last.GetWorkflowExecutionCompletedEventAttributes(); done == nil || string(done.GetResult().GetData()) != tc.result {
+			t.Fatalf("the run started with version %v ended with %s %v, want completed with %s", tc.version, eventName(last), last, tc.result)
+		}
+		if pin := pinOf(t, events); pin["function"] != flow || pin["version"] != tc.version {
+			t.Fatalf("the run is pinned to %v, want version %v of %s", pin, tc.version, flow)
+		}
+		for _, ev := range events {
+			if ev.GetDecisionTaskFailedEventAttributes() != nil {
+				t.Fatalf("a decision of the run started with version %v failed: %v", tc.version, ev)
+			}
+		}
+	}
 }

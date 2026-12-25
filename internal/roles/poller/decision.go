@@ -80,21 +80,35 @@ func (p *poller) answerQuery(ctx context.Context, binding domain.WorkerBinding, 
 	}
 }
 
-// runWorkflow resolves the workflow function of a decision or query task,
+// runWorkflow resolves the workflow function of a decision or query task (the
+// version its run is pinned to, or the binding's for a run not pinned),
 // replays it against the task's history, and returns what it decided and
-// answered. It fails when the function cannot be resolved (no mapping, a
-// deleted function, no version, the poller's role missing), when its bundle
-// does not verify, and when the workflow fails to decide.
+// answered. The first decision of a run pins the run to the version that
+// ran: its marker comes before the other decisions. It fails when the
+// function cannot be resolved (no mapping, a deleted function, no version,
+// the poller's role missing), when its bundle does not verify, and when the
+// workflow fails to decide.
 func (p *poller) runWorkflow(ctx context.Context, binding domain.WorkerBinding, exec *workflow.Executor, task *cadence.DecisionTask) (workflow.Result, error) {
-	resolved, failure := p.resolveActivity(ctx, binding, task.WorkflowType, true)
-	if failure != nil {
-		return workflow.Result{}, failure
+	resolved, pinned, err := p.resolveWorkflow(ctx, binding, task)
+	if err != nil {
+		return workflow.Result{}, err
 	}
 	source, err := p.workflowSource(ctx, resolved)
 	if err != nil {
 		return workflow.Result{}, err
 	}
-	return exec.Execute(ctx, source, task)
+	res, err := exec.Execute(ctx, source, task)
+	if err == nil && !pinned && firstDecision(task) {
+		pin := cadence.PinnedVersion{Function: resolved.Function, Version: resolved.Version.Version}
+		res.Decisions = append([]cadence.Decision{pin.Marker()}, res.Decisions...)
+	}
+	return res, err
+}
+
+// firstDecision reports whether task is the first decision task of its run:
+// the run has completed no decision yet. A query task is no decision task.
+func firstDecision(task *cadence.DecisionTask) bool {
+	return task.Query == nil && task.PreviousStartedEventID == 0
 }
 
 // workflowSource reads the entry file of a resolved workflow function's

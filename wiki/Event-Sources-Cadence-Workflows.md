@@ -76,7 +76,7 @@ A workflow's activities go to the workflow's own task list unless `scheduleActiv
 Each poll loop of a workflow binding (`pollDecisionLoop` in `internal/roles/poller/decision.go`) does this for every decision task:
 
 1. **Poll.** `PollForDecisionTask` on the binding's domain and task list, named by its `worker_id`. The frontend client reads every page of the run's history, so the task carries the whole history. Sous does not use sticky execution.
-2. **Resolve.** The workflow type is looked up in `activity_map` and resolved as an activity is (see [Cadence Activities](Event-Sources-Cadence-Activities#resolution)), with one more check: the function must not be deleted. The alias is resolved again on every decision task.
+2. **Resolve.** The workflow type is looked up in `activity_map` and resolved as an activity is (see [Cadence Activities](Event-Sources-Cadence-Activities#resolution)), with one more check: the function must not be deleted. A run keeps the version its first decision resolved, which that decision records in a `SousVersion` marker before the decisions of the function (see [Versions of a run](#versions-of-a-run)).
 3. **Read the bundle.** The bundle comes through the same resolver as the invoker's. It is used only when it matches the version's digest and, for a signed version, while its signature verifies. The poller reads its manifest, refuses a function whose `cadence.kind` is not `workflow`, and takes the entry file named by the manifest.
 4. **Replay.** The executor (`internal/cadence/workflow`) runs the function from the start in a fresh JavaScript runtime, with the run's input and context. Then the events of the history reach the function in their order: each event that ends something (an activity, a timer) settles the promise the function awaits for it, and each signal is handed to its wait. Every API call the function makes that the history already has is matched to it; every call the history does not have yet is a new decision.
 5. **Answer.** `RespondDecisionTaskCompleted` with the new decisions, in the order the function made them; the closing of the run comes last. When the run could not decide, `RespondDecisionTaskFailed` (see [Failure answers](#failure-answers)).
@@ -150,7 +150,7 @@ A run that cannot decide fails its decision task: the poller answers `RespondDec
 - the source does not load, has no default export, or returns a value that cannot be encoded as JSON;
 - the workflow type is not in `activity_map`, the function is deleted, the version does not resolve or does not allow the poller (`role_missing`), the bundle does not verify, or its manifest does not say it is a workflow.
 
-A fix to the function's code, or to its binding, lets the next attempt of the decision task succeed.
+The next attempt of the decision task succeeds once the cause is gone: the binding maps the workflow type again, or, while the run has not completed its first decision, a new version fixes the code. A run that completed its first decision keeps its version (see [Versions of a run](#versions-of-a-run)): a fix of the code reaches the runs that start after it, and a run that keeps failing is terminated and started again.
 
 A run that ends by design calls `cs.workflow.fail(reason, details)`: the poller answers with a `FailWorkflowExecution` decision and the run closes as failed. Whether Cadence starts the workflow again is up to the retry policy the run was started with.
 
@@ -161,7 +161,13 @@ Every replay of a run must make the same calls of the workflow API, in the same 
 - **At publish**, the [Determinism Linter](Development-Tools-Determinism-Linter) refuses a workflow that calls `Date.now`, `new Date()`, `performance.now`, `Math.random`, `crypto.getRandomValues`, `setTimeout`, `setInterval`, `setImmediate` or a bare `fetch(`, with `422 CS_WORKFLOW_NON_DETERMINISTIC`. The workflow API has the deterministic replacements: `cs.workflow.now()`, `cs.workflow.random()`, `cs.workflow.sideEffect(fn)` and `cs.workflow.sleep(ms)`.
 - **At replay**, the executor checks each activity against the history. An activity whose type differs from the one the history has at its ID fails the decision task with `workflow: nondeterministic activity at act-<n>: history had "<type>", code requested "<type>"`.
 
-The replay check sees only activity types. A change that keeps the types but changes their order, or the timers, or the branches taken, replays without an error and may misbehave. A workflow binding that names an alias moves running runs to the new version at their next decision task; pin a version, or publish the change under a new workflow type, when a new version would decide differently.
+The replay check sees only activity types. A change that keeps the types but changes their order, or the timers, or the branches taken, replays without an error and may misbehave. A run keeps the version it started with, so a new version under the alias of a binding reaches only the runs that start after it, never a run whose history it would replay differently (see [Versions of a run](#versions-of-a-run)).
+
+## Versions of a run
+
+A run keeps the version of the workflow function it started with. The poller answers the first decision task it completes for a run with one more decision, before those of the function: a `RecordMarker` named `SousVersion`, whose details name the function and the version that ran, such as `{"function":"order-workflow","version":3}`. From then on every decision task and query task of the run runs that version, whatever the binding names, by its alias or its number. The poller checks it as it checks the version a binding names: the binding must still map the workflow type, the function must not be deleted, the version must allow the poller, and its bundle must match its digest and, for a signed version, its signature. A run whose version fails a check fails its decision tasks, and its queries, until the cause is gone or someone terminates it.
+
+The replay of the workflow ignores the marker. A decision task that fails records nothing, so the next attempt of the first decision of a run resolves the binding again. A run that started before Sous recorded the marker has none, and runs the version the binding names at each decision task. A new run takes the version the binding names when its first decision runs: a new start, or a run that continues as new, whose history starts empty.
 
 ## Limits
 
