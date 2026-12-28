@@ -51,7 +51,10 @@ func TestFunctionKVCannotReachPlatformOrOtherTenantKeys(t *testing.T) {
 	store := newStorage(t)
 	ctx := context.Background()
 
-	if err := store.SetAlias(ctx, "t_aaaaaa", "default", "victim", "prod", 1); err != nil {
+	if err := store.CreateFunction(ctx, domain.Function{Tenant: "t_aaaaaa", Namespace: "default", Name: "victim"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetAlias(ctx, "t_aaaaaa", "default", "victim", domain.Incarnation{}, "prod", 1); err != nil {
 		t.Fatal(err)
 	}
 	// The name of the alias record's row, as the storage driver builds it.

@@ -43,6 +43,9 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"a publish across a delete and a create":      testPublishCrossedByARecreate,
 		"an alias moved across a delete and a create": testAliasMoveCrossedByARecreate,
 		"a draft marked across a delete and a create": testDraftMarkCrossedByARecreate,
+		"an alias set across a delete and a create":   testAliasSetCrossedByARecreate,
+		"an alias set as the function is recreated":   testAliasSetConfirmedAfterARecreate,
+		"a draft stored across a delete and a create": testDraftStoredAcrossARecreate,
 		"activations complete once":                   testActivations,
 		"a queued activation starts once":             testQueuedActivations,
 		"an activation recorded in one write":         testRecordActivation,
@@ -121,8 +124,11 @@ func later(s *Store, d time.Duration) *Store {
 type crossing struct {
 	key   rowKey
 	frees bool
-	do    func()
-	done  bool
+	// confirms makes it the first put over the row as the request read or
+	// staged it, whether or not that put frees the row.
+	confirms bool
+	do       func()
+	done     bool
 }
 
 // crossedRPC makes the calls of a store to CefasDB, and before a put runs
@@ -135,7 +141,7 @@ type crossedRPC struct {
 func (c *crossedRPC) PutItem(ctx context.Context, in *cefaspb.PutItemRequest, opts ...grpc.CallOption) (*cefaspb.PutItemResponse, error) {
 	_, frees := in.GetItem()[attrExpires]
 	for _, x := range c.crossings {
-		if !x.done && x.frees == frees && in.GetItem()[attrSort].GetS() == x.key.sort {
+		if !x.done && (x.confirms && in.GetCondition() == unchanged(row{}).expression || !x.confirms && x.frees == frees) && in.GetItem()[attrSort].GetS() == x.key.sort {
 			x.done = true
 			x.do()
 		}
@@ -148,6 +154,12 @@ func crossed(s *Store, crossings ...*crossing) *Store {
 	c := later(s, 0)
 	c.db.rpc = &crossedRPC{CefasClient: s.db.rpc, crossings: crossings}
 	return c
+}
+
+// confirmedAfter returns the store as a request that do crosses right before
+// the request writes over the row under key as it read or staged it.
+func confirmedAfter(s *Store, key rowKey, do func()) *Store {
+	return crossed(s, &crossing{key: key, confirms: true, do: do})
 }
 
 // must returns the value of a call that has to succeed. A panic fails the test
@@ -261,7 +273,7 @@ func testPurge(t *testing.T, a, b *Store) {
 		n := must(a.ReserveVersion(ctx, tenant, "default", "pay", draft))
 		check(t, a.PublishVersion(ctx, publication(tenant, draft, n, []byte(draft), "prod")))
 	}
-	check(t, a.PutDraft(ctx, tenant, "default", "pay", domain.Draft{DraftID: "d3", Files: map[string]string{"f": "x"}}, time.Hour))
+	check(t, a.PutDraft(ctx, tenant, "default", "pay", rec.Incarnation(), domain.Draft{DraftID: "d3", Files: map[string]string{"f": "x"}}, time.Hour))
 	check(t, a.SoftDeleteFunction(ctx, tenant, "default", "pay", 1))
 	check(t, b.PurgeFunction(ctx, tenant, "default", "pay"))
 	// Purging again, as a repeated delete does, finds nothing to do.
@@ -291,11 +303,12 @@ func testPurge(t *testing.T, a, b *Store) {
 
 func testDrafts(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
+	check(t, a.CreateFunction(ctx, pay(tenant)))
 	// Two files whose JSON spans several rows.
 	big := strings.Repeat("0123456789abcdef", 5<<20/16)
 	for _, files := range []map[string]string{{}, {"function.js": "YQ=="}, {"a.js": big, "b.js": big}} {
 		draft := domain.Draft{DraftID: uuid.NewString(), SHA256: "x", Files: files, ExpiresAtMS: 7}
-		check(t, a.PutDraft(ctx, tenant, "default", "pay", draft, time.Hour))
+		check(t, a.PutDraft(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), draft, time.Hour))
 		got := must(b.GetDraft(ctx, tenant, "default", "pay", draft.DraftID))
 		if len(got.Files) != len(files) || got.SHA256 != "x" || got.Consumed || got.ExpiresAtMS != 7 {
 			t.Fatalf("draft = %d files, %+v", len(got.Files), got.ExpiresAtMS)
@@ -400,8 +413,8 @@ func testPublish(t *testing.T, a, b *Store) {
 	}
 
 	// Rolling back is moving the alias.
-	check(t, a.SetAlias(ctx, tenant, "default", "pay", "prod", three))
-	check(t, b.SetAlias(ctx, tenant, "default", "pay", "prod", n))
+	check(t, a.SetAlias(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), "prod", three))
+	check(t, b.SetAlias(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), "prod", n))
 	aliases := must(a.ListAliases(ctx, tenant, "default", "pay"))
 	if len(aliases) != 2 || aliases[0].Alias != "beta" || aliases[0].Version != two || aliases[1].Alias != "prod" || aliases[1].Version != n {
 		t.Fatalf("aliases = %+v", aliases)
@@ -1099,9 +1112,15 @@ func testPartitionCollision(t *testing.T, a, b *Store) {
 	if p.name == q.name || xxhash.Sum64String(p.name) != xxhash.Sum64String(q.name) {
 		t.Fatalf("%q and %q do not collide", p.name, q.name)
 	}
-	check(t, a.SetAlias(ctx, victim[0], victim[1], victim[2], "prod", 1))
-	check(t, b.SetAlias(ctx, attacker[0], attacker[1], attacker[2], "prod", 999))
-	check(t, b.SetAlias(ctx, attacker[0], attacker[1], attacker[2], "evil", 999))
+	for _, f := range [][3]string{victim, attacker} {
+		// The victim's names are fixed, so an earlier run may have created it.
+		if err := a.CreateFunction(ctx, domain.Function{Tenant: f[0], Namespace: f[1], Name: f[2]}); err != nil && !errors.Is(err, persistence.ErrExists) {
+			t.Fatal(err)
+		}
+	}
+	check(t, a.SetAlias(ctx, victim[0], victim[1], victim[2], domain.Incarnation{}, "prod", 1))
+	check(t, b.SetAlias(ctx, attacker[0], attacker[1], attacker[2], domain.Incarnation{}, "prod", 999))
+	check(t, b.SetAlias(ctx, attacker[0], attacker[1], attacker[2], domain.Incarnation{}, "evil", 999))
 	aliases := must(a.ListAliases(ctx, victim[0], victim[1], victim[2]))
 	if len(aliases) != 1 || aliases[0].Alias != "prod" || aliases[0].Version != 1 {
 		t.Fatalf("the aliases of the other function changed to %+v", aliases)

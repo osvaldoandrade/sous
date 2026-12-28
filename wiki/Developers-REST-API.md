@@ -339,7 +339,8 @@ Stops the function on every path and frees its name. Required action:
 
 A function created again under the name starts without aliases or versions,
 and a publish of the deleted function that was still under way stores no
-version and moves no alias for it (section 1.4). Its version numbers go on
+version and moves no alias for it (section 1.4); neither does a draft upload
+or an alias change under way reach it. Its version numbers go on
 from the last number the deleted function gave out and are never reused: the
 counter survives the delete, so a version number always names the same code.
 Bundles and SBOMs are stored under their digests and are not removed.
@@ -403,7 +404,9 @@ the files, builds the canonical bundle (sorted entries, tar layout), and
 computes the SHA-256 digest. The bundle must include `manifest.json` (parsed
 at publish time, not here) and the runtime-specific entry file. Required
 action: `cs:function:draft:upload`. The function must exist and not be
-deleted, or the answer is `404 CS_NOT_FOUND`.
+deleted, or the answer is `404 CS_NOT_FOUND`; so it is when a delete comes
+before the draft is stored, and a function created again under the name does
+not get the draft.
 
 The body comes in one of three formats, chosen by its `Content-Type`:
 
@@ -718,7 +721,10 @@ PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}
 
 Points `{alias}` at a published version. The control plane verifies that
 the function exists and the target version too; a missing one returns `404
-CS_NOT_FOUND`. Required action: `cs:function:alias:set`.
+CS_NOT_FOUND`. Required action: `cs:function:alias:set`. The alias is set only
+on the function that was found: when a delete of it comes first, the answer is
+`404 CS_NOT_FOUND`, and a function created again under the name keeps its
+aliases as they are.
 
 Request body:
 

@@ -138,12 +138,19 @@ func TestDraftsAndPublishesNeedALiveFunction(t *testing.T) {
 	}
 	// A draft stored before the function went away does not publish.
 	draft := domain.Draft{DraftID: "drf_ghost", SHA256: "x", Files: makeBundleFiles(), ExpiresAtMS: time.Now().Add(time.Hour).UnixMilli()}
-	if err := a.store.PutDraft(context.Background(), "t_abc123", "ns1", "ghost", draft, time.Hour); err != nil {
+	ctx := context.Background()
+	if err := a.store.CreateFunction(ctx, domain.Function{Tenant: "t_abc123", Namespace: "ns1", Name: "ghost"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.PutDraft(ctx, "t_abc123", "ns1", "ghost", domain.Incarnation{}, draft, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.SoftDeleteFunction(ctx, "t_abc123", "ns1", "ghost", 1); err != nil {
 		t.Fatal(err)
 	}
 	rec = a.do(http.MethodPost, fnPath+"ghost/versions", `{"draft_id":"drf_ghost"}`)
 	if rec.Code != http.StatusNotFound || parseErrorCode(t, rec.Body.Bytes()) != cserrors.CSNotFound {
-		t.Fatalf("publishing for a function that was never created: %d %s, want 404", rec.Code, rec.Body)
+		t.Fatalf("publishing for a function whose delete has started: %d %s, want 404", rec.Code, rec.Body)
 	}
 
 	a.createFunction("gone")

@@ -21,7 +21,10 @@ import (
 // Store keeps the aliases of functions and reads the versions they point at.
 type Store interface {
 	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error)
-	SetAlias(ctx context.Context, tenant, namespace, function, alias string, version int64) error
+	// SetAlias takes effect only on the function of names, live: when it is
+	// deleted, or deleted and created again, by then, SetAlias fails with
+	// domain.ErrNotFound.
+	SetAlias(ctx context.Context, tenant, namespace, function string, of domain.Incarnation, alias string, version int64) error
 	GetAlias(ctx context.Context, tenant, namespace, function, alias string) (domain.Alias, error)
 	ListAliases(ctx context.Context, tenant, namespace, function string) ([]domain.Alias, error)
 	// DeleteAlias fails with domain.ErrNotFound when there is no such alias.
@@ -72,7 +75,7 @@ func (s *Service) Set(ctx context.Context, t Target, version int64) (domain.Alia
 	if _, err := s.store.GetVersion(ctx, id.Tenant, id.Namespace, id.Name, version); err != nil {
 		return domain.Alias{}, fmt.Errorf("read the version: %w", err)
 	}
-	if err := s.store.SetAlias(ctx, id.Tenant, id.Namespace, id.Name, t.name, version); err != nil {
+	if err := s.store.SetAlias(ctx, id.Tenant, id.Namespace, id.Name, t.fn.Incarnation(), t.name, version); err != nil {
 		return domain.Alias{}, fmt.Errorf("set the alias: %w", err)
 	}
 	return domain.Alias{Alias: t.name, Version: version, UpdatedAtMS: s.now().UnixMilli()}, nil

@@ -383,6 +383,9 @@ func TestUploadDraft(t *testing.T) {
 		t.Fatalf("drafts put: %+v", store.drafts)
 	}
 	put := store.drafts[0]
+	if put.of != store.functions["fn1"].Incarnation() {
+		t.Fatalf("the draft was put for the function %+v", put.of)
+	}
 	if put.function != "fn1" || put.ttl != time.Hour || put.draft.DraftID != receipt.DraftID || put.draft.SHA256 != receipt.SHA256 ||
 		put.draft.CreatedAtMS != now.UnixMilli() || put.draft.ExpiresAtMS != receipt.ExpiresAtMS || put.draft.Files["function.js"] != files["function.js"] {
 		t.Fatalf("draft put = %+v", put)

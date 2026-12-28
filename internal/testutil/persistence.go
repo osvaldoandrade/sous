@@ -19,7 +19,7 @@ type FakePersistence struct {
 	GetFunctionFn                     func(context.Context, string, string, string) (domain.Function, error)
 	SoftDeleteFunctionFn              func(context.Context, string, string, string, int64) error
 	PurgeFunctionFn                   func(context.Context, string, string, string) error
-	PutDraftFn                        func(context.Context, string, string, string, domain.Draft, time.Duration) error
+	PutDraftFn                        func(context.Context, string, string, string, domain.Incarnation, domain.Draft, time.Duration) error
 	GetDraftFn                        func(context.Context, string, string, string, string) (domain.Draft, error)
 	MarkDraftConsumedFn               func(context.Context, string, string, string, string, time.Duration) error
 	ReserveVersionFn                  func(context.Context, string, string, string, string) (int64, error)
@@ -28,7 +28,7 @@ type FakePersistence struct {
 	GetBundleFn                       func(context.Context, string, string, string, string) ([]byte, error)
 	GetLatestVersionFn                func(context.Context, string, string, string) (domain.Version, error)
 	GetSBOMFn                         func(context.Context, string, string, string, int64) ([]byte, error)
-	SetAliasFn                        func(context.Context, string, string, string, string, int64) error
+	SetAliasFn                        func(context.Context, string, string, string, domain.Incarnation, string, int64) error
 	GetAliasFn                        func(context.Context, string, string, string, string) (domain.Alias, error)
 	ListAliasesFn                     func(context.Context, string, string, string) ([]domain.Alias, error)
 	ResolveVersionFn                  func(context.Context, string, string, string, string, int64) (int64, error)
