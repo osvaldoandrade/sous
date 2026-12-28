@@ -294,7 +294,7 @@ func (in *installation) publishWith(name, source, alias string, timeoutMS int) i
 	in.t.Helper()
 	manifest := fmt.Sprintf(`{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default",
  "limits":{"timeoutMs":%d,"memoryMb":64,"maxConcurrency":4},
- "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["e2e.*"]},"http":{"allowHosts":[],"timeoutMs":1000}}}`, timeoutMS)
+ "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del","incr"]},"codeq":{"publishTopics":["e2e.*"]},"http":{"allowHosts":[],"timeoutMs":1000}}}`, timeoutMS)
 	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	var draft struct {
 		ID string `json:"draft_id"`

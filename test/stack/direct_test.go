@@ -23,14 +23,14 @@ import (
 const spinning = `export default async function(event, ctx){ for(;;){} }`
 
 // busyFor is a function that keeps the runtime occupied for ms milliseconds
-// and counts its runs.
+// and counts its runs, also those that run at once.
 func busyFor(ms int, counter string) string {
 	return fmt.Sprintf(`export default async function(event, ctx){
   if (event && event.read) return { statusCode: 200, body: String(cs.kv.get(%q) || 0) };
-  cs.kv.set(%q, (cs.kv.get(%q) || 0) + 1);
+  cs.kv.incr(%q);
   const end = Date.now() + %d; while (Date.now() < end) {}
   return { statusCode: 200, body: "done" };
-}`, counter, counter, counter, ms)
+}`, counter, counter, ms)
 }
 
 // count asks a counting function how often it ran.
@@ -319,13 +319,14 @@ func TestAFunctionAnswersTheTaskOfAnotherProducer(t *testing.T) {
 	}
 }
 
-// ticking is a function that counts the ticks of a schedule.
+// ticking is a function that counts the ticks of a schedule, also those that
+// run at once, as the ones that waited for a restart do.
 func ticking(counter string) string {
 	return fmt.Sprintf(`export default async function(event, ctx){
   if (event && event.read) return { statusCode: 200, body: String(cs.kv.get(%q) || 0) };
-  cs.kv.set(%q, (cs.kv.get(%q) || 0) + 1);
+  cs.kv.incr(%q);
   return { statusCode: 200, body: "tick" };
-}`, counter, counter, counter)
+}`, counter, counter)
 }
 
 // The queue produces the ticks of a schedule, so they do not depend on Sous
