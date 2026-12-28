@@ -48,7 +48,10 @@ type FunctionStore interface {
 
 // DraftStore keeps the drafts of functions.
 type DraftStore interface {
-	PutDraft(ctx context.Context, tenant, namespace, function string, draft domain.Draft, ttl time.Duration) error
+	// PutDraft takes effect only on the function of names, live: when it is
+	// deleted, or deleted and created again, by then, PutDraft fails with
+	// domain.ErrNotFound.
+	PutDraft(ctx context.Context, tenant, namespace, function string, of domain.Incarnation, draft domain.Draft, ttl time.Duration) error
 }
 
 // PublishedReader reads what a function has published.

@@ -44,9 +44,9 @@ func (f *FakePersistence) PurgeFunction(ctx context.Context, tenant string, name
 }
 
 // PutDraft calls PutDraftFn; without it, it succeeds.
-func (f *FakePersistence) PutDraft(ctx context.Context, tenant string, namespace string, function string, draft domain.Draft, ttl time.Duration) error {
+func (f *FakePersistence) PutDraft(ctx context.Context, tenant string, namespace string, function string, of domain.Incarnation, draft domain.Draft, ttl time.Duration) error {
 	if f.PutDraftFn != nil {
-		return f.PutDraftFn(ctx, tenant, namespace, function, draft, ttl)
+		return f.PutDraftFn(ctx, tenant, namespace, function, of, draft, ttl)
 	}
 	return nil
 }
@@ -119,9 +119,9 @@ func (f *FakePersistence) GetSBOM(ctx context.Context, tenant string, namespace 
 }
 
 // SetAlias calls SetAliasFn; without it, it succeeds.
-func (f *FakePersistence) SetAlias(ctx context.Context, tenant string, namespace string, function string, alias string, version int64) error {
+func (f *FakePersistence) SetAlias(ctx context.Context, tenant string, namespace string, function string, of domain.Incarnation, alias string, version int64) error {
 	if f.SetAliasFn != nil {
-		return f.SetAliasFn(ctx, tenant, namespace, function, alias, version)
+		return f.SetAliasFn(ctx, tenant, namespace, function, of, alias, version)
 	}
 	return nil
 }

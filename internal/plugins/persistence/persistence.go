@@ -116,7 +116,9 @@ type Provider interface {
 	ListFunctions(ctx context.Context, tenant, namespace, after string, limit int) (functions []domain.Function, next string, err error)
 	ListNamespaces(ctx context.Context, tenant, after string, limit int) (namespaces []string, next string, err error)
 
-	PutDraft(ctx context.Context, tenant, namespace, function string, draft domain.Draft, ttl time.Duration) error
+	// PutDraft stores a draft of the function, as SetAlias sets an alias:
+	// only while the function is the one of names, and is not deleted.
+	PutDraft(ctx context.Context, tenant, namespace, function string, of domain.Incarnation, draft domain.Draft, ttl time.Duration) error
 	GetDraft(ctx context.Context, tenant, namespace, function, draftID string) (domain.Draft, error)
 	MarkDraftConsumed(ctx context.Context, tenant, namespace, function, draftID string, ttl time.Duration) error
 
@@ -141,7 +143,11 @@ type Provider interface {
 	GetBundle(ctx context.Context, tenant, namespace, function, sha256 string) ([]byte, error)
 	GetLatestVersion(ctx context.Context, tenant, namespace, function string) (domain.Version, error)
 	GetSBOM(ctx context.Context, tenant, namespace, function string, version int64) ([]byte, error)
-	SetAlias(ctx context.Context, tenant, namespace, function, alias string, version int64) error
+	// SetAlias points an alias at a version, only while the function is the
+	// one of names, and is not deleted: when the function is deleted, or
+	// deleted and created again, by then, it fails with ErrNotFound and no
+	// read sees the alias it set.
+	SetAlias(ctx context.Context, tenant, namespace, function string, of domain.Incarnation, alias string, version int64) error
 	GetAlias(ctx context.Context, tenant, namespace, function, alias string) (domain.Alias, error)
 	ListAliases(ctx context.Context, tenant, namespace, function string) ([]domain.Alias, error)
 	// DeleteAlias fails with ErrNotFound when there is no such alias.

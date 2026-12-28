@@ -195,7 +195,7 @@ func testAliasMoveCrossedByARecreate(t *testing.T, a, b *Store) {
 func testDraftMarkCrossedByARecreate(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	check(t, a.CreateFunction(ctx, pay(tenant)))
-	check(t, a.PutDraft(ctx, tenant, "default", "pay", domain.Draft{DraftID: "d1", SHA256: "x", Files: map[string]string{"function.js": "YQ=="}}, time.Hour))
+	check(t, a.PutDraft(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), domain.Draft{DraftID: "d1", SHA256: "x", Files: map[string]string{"function.js": "YQ=="}}, time.Hour))
 	again := pay(tenant)
 	again.CreatedAtMS = 2
 	// The mark is written with an expiry, as a put that frees a row is.
@@ -206,7 +206,7 @@ func testDraftMarkCrossedByARecreate(t *testing.T, a, b *Store) {
 	wantNotFound(t, err)
 	wantNotFound(t, marked)
 
-	check(t, a.PutDraft(ctx, tenant, "default", "pay", domain.Draft{DraftID: "d2", SHA256: "x", Files: map[string]string{"function.js": "YQ=="}}, time.Hour))
+	check(t, a.PutDraft(ctx, tenant, "default", "pay", again.Incarnation(), domain.Draft{DraftID: "d2", SHA256: "x", Files: map[string]string{"function.js": "YQ=="}}, time.Hour))
 	draft = functionPartition(tenant, "default", "pay").row(draftRow, "d2")
 	twice := crossed(a, &crossing{key: draft, frees: true, do: func() {
 		check(t, b.MarkDraftConsumed(ctx, tenant, "default", "pay", "d2", time.Hour))
@@ -214,5 +214,150 @@ func testDraftMarkCrossedByARecreate(t *testing.T, a, b *Store) {
 	check(t, twice.MarkDraftConsumed(ctx, tenant, "default", "pay", "d2", time.Hour))
 	if got := must(b.GetDraft(ctx, tenant, "default", "pay", "d2")); !got.Consumed {
 		t.Fatalf("the draft marked by two attempts is %+v, not consumed", got)
+	}
+}
+
+// An alias pointed at a version by a request that found the function before
+// it was deleted, and created again or not, is not set: the function created
+// again keeps the alias as it has it, absent or pointing at a version of its
+// own, and the request fails as not found.
+func testAliasSetCrossedByARecreate(t *testing.T, a, b *Store) {
+	ctx := context.Background()
+	for name, tt := range map[string]struct {
+		// had says that the deleted function had the alias, moved has the
+		// function created again point it at a version of its own.
+		had, moved bool
+		// late has the delete and the create come before the request reads
+		// anything, and not right before its first write of the alias.
+		late bool
+		// marked has the delete stop at its first step.
+		marked bool
+	}{
+		"an alias the deleted function had":    {had: true, late: true},
+		"an alias both functions had":          {had: true, moved: true, late: true},
+		"an alias neither function had":        {},
+		"an alias neither had, found late":     {late: true},
+		"an alias the new function alone has":  {moved: true},
+		"a function whose delete has started":  {marked: true},
+		"a function whose delete has finished": {marked: true, late: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := newTenant()
+			check(t, a.CreateFunction(ctx, pay(tenant)))
+			var alias string
+			if tt.had {
+				alias = "prod"
+			}
+			n := must(a.ReserveVersion(ctx, tenant, "default", "pay", "d1"))
+			check(t, a.PublishVersion(ctx, publication(tenant, "d1", n, []byte("old"), alias)))
+			again := pay(tenant)
+			again.Generation = "g2"
+			var own int64
+			cross := func() {
+				if tt.marked {
+					check(t, b.SoftDeleteFunction(ctx, tenant, "default", "pay", 1))
+					if tt.late {
+						check(t, b.PurgeFunction(ctx, tenant, "default", "pay"))
+					}
+					return
+				}
+				recreate(ctx, t, b, again)
+				if tt.moved {
+					own = must(b.ReserveVersion(ctx, tenant, "default", "pay", "d2"))
+					check(t, b.PublishVersion(ctx, publicationOf(again, "d2", own, []byte("own"), "prod")))
+				}
+			}
+			setting := a
+			if tt.late {
+				cross()
+			} else {
+				setting = crossed(a, &crossing{key: functionPartition(tenant, "default", "pay").row(aliasRow, "prod"), do: cross})
+			}
+			err := setting.SetAlias(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), "prod", n)
+			switch {
+			case tt.moved:
+				if prod := must(b.ResolveVersion(ctx, tenant, "default", "pay", "prod", 0)); prod != own {
+					t.Fatalf("prod = %d, want %d, the version of the function created again", prod, own)
+				}
+			case tt.marked && !tt.late:
+				_, err := b.GetAlias(ctx, tenant, "default", "pay", "prod")
+				wantNotFound(t, err)
+			default:
+				nothingOf(ctx, t, b, tenant, n)
+			}
+			wantNotFound(t, err)
+			if tt.marked || tt.moved {
+				return
+			}
+			// What the refused request left does not keep the function
+			// created again from setting the alias.
+			own = must(b.ReserveVersion(ctx, tenant, "default", "pay", "d2"))
+			check(t, b.PublishVersion(ctx, publicationOf(again, "d2", own, []byte("own"), "")))
+			check(t, b.SetAlias(ctx, tenant, "default", "pay", again.Incarnation(), "prod", own))
+			if prod := must(b.ResolveVersion(ctx, tenant, "default", "pay", "prod", 0)); prod != own {
+				t.Fatalf("prod = %d, want %d", prod, own)
+			}
+		})
+	}
+}
+
+// An alias that is moved when the delete and the create come after the
+// request checked the function stays as they left it: absent.
+func testAliasSetConfirmedAfterARecreate(t *testing.T, a, b *Store) {
+	ctx := context.Background()
+	for name, had := range map[string]bool{"an alias that was there": true, "an alias that was not": false} {
+		t.Run(name, func(t *testing.T) {
+			tenant := newTenant()
+			check(t, a.CreateFunction(ctx, pay(tenant)))
+			var alias string
+			if had {
+				alias = "prod"
+			}
+			n := must(a.ReserveVersion(ctx, tenant, "default", "pay", "d1"))
+			check(t, a.PublishVersion(ctx, publication(tenant, "d1", n, []byte("old"), alias)))
+			again := pay(tenant)
+			again.Generation = "g2"
+			setting := confirmedAfter(a, functionPartition(tenant, "default", "pay").row(aliasRow, "prod"), func() { recreate(ctx, t, b, again) })
+			// The alias may have been set before the delete, which removed
+			// it then, or not at all: either is an answer.
+			if err := setting.SetAlias(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), "prod", n); err != nil {
+				wantNotFound(t, err)
+			}
+			nothingOf(ctx, t, b, tenant, n)
+		})
+	}
+}
+
+// A draft uploaded for a function that was deleted and created again, before
+// the draft is stored or while it is, is no draft of the function created
+// again, and the upload fails as not found.
+func testDraftStoredAcrossARecreate(t *testing.T, a, b *Store) {
+	ctx := context.Background()
+	for name, crossing := range map[string]func(s *Store, key rowKey, do func()) *Store{
+		"before the upload": func(s *Store, _ rowKey, do func()) *Store { do(); return s },
+		"before the draft": func(s *Store, key rowKey, do func()) *Store {
+			return crossed(s, &crossing{key: key, frees: true, do: do})
+		},
+		"before it is there to see": confirmedAfter,
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := newTenant()
+			check(t, a.CreateFunction(ctx, pay(tenant)))
+			again := pay(tenant)
+			again.Generation = "g2"
+			draft := domain.Draft{DraftID: "d1", SHA256: "x", Files: map[string]string{"function.js": "YQ=="}}
+			storing := crossing(a, functionPartition(tenant, "default", "pay").row(draftRow, "d1"), func() { recreate(ctx, t, b, again) })
+			stored := storing.PutDraft(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), draft, time.Hour)
+			_, err := b.GetDraft(ctx, tenant, "default", "pay", "d1")
+			wantNotFound(t, err)
+			wantNotFound(t, b.MarkDraftConsumed(ctx, tenant, "default", "pay", "d1", time.Hour))
+			wantNotFound(t, stored)
+
+			draft.DraftID = "d2"
+			check(t, b.PutDraft(ctx, tenant, "default", "pay", again.Incarnation(), draft, time.Hour))
+			if got := must(a.GetDraft(ctx, tenant, "default", "pay", "d2")); len(got.Files) != 1 {
+				t.Fatalf("the draft of the function created again is %+v", got)
+			}
+		})
 	}
 }

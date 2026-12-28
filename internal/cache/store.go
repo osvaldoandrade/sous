@@ -54,9 +54,9 @@ func (s *Store) PublishVersion(ctx context.Context, pub persistence.Publication)
 }
 
 // SetAlias points an alias at a version, and forgets where it pointed.
-func (s *Store) SetAlias(ctx context.Context, tenant, namespace, name, alias string, version int64) error {
+func (s *Store) SetAlias(ctx context.Context, tenant, namespace, name string, of domain.Incarnation, alias string, version int64) error {
 	defer s.caches.aliasChanged(function(tenant, namespace, name), alias)
-	return s.Provider.SetAlias(ctx, tenant, namespace, name, alias, version)
+	return s.Provider.SetAlias(ctx, tenant, namespace, name, of, alias, version)
 }
 
 // DeleteAlias removes an alias, and forgets where it pointed.

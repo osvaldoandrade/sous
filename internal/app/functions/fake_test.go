@@ -38,6 +38,7 @@ type fakeStore struct {
 }
 
 type putDraft struct {
+	of       domain.Incarnation
 	function string
 	draft    domain.Draft
 	ttl      time.Duration
@@ -83,8 +84,8 @@ func (f *fakeStore) PurgeFunction(_ context.Context, _, _, function string) erro
 	return nil
 }
 
-func (f *fakeStore) PutDraft(_ context.Context, _, _, function string, draft domain.Draft, ttl time.Duration) error {
-	f.drafts = append(f.drafts, putDraft{function: function, draft: draft, ttl: ttl})
+func (f *fakeStore) PutDraft(_ context.Context, _, _, function string, of domain.Incarnation, draft domain.Draft, ttl time.Duration) error {
+	f.drafts = append(f.drafts, putDraft{function: function, of: of, draft: draft, ttl: ttl})
 	return nil
 }
 

@@ -132,13 +132,13 @@ func TestAnAliasMovedIsFollowed(t *testing.T) {
 	if body, err := b.answer("pay"); err != nil || body != "v1" {
 		t.Fatalf("before the alias moved: %q, %v", body, err)
 	}
-	if err := store.SetAlias(ctx, testTenant, "default", "pay", "prod", 2); err != nil {
+	if err := store.SetAlias(ctx, testTenant, "default", "pay", domain.Incarnation{}, "prod", 2); err != nil {
 		t.Fatal(err)
 	}
 	if body, err := b.answer("pay"); err != nil || body != "v2" {
 		t.Fatalf("once this process moved the alias: %q, %v", body, err)
 	}
-	if err := b.store.SetAlias(ctx, testTenant, "default", "pay", "prod", 3); err != nil {
+	if err := b.store.SetAlias(ctx, testTenant, "default", "pay", domain.Incarnation{}, "prod", 3); err != nil {
 		t.Fatal(err)
 	}
 	if body, err := b.answer("pay"); err != nil || body != "v2" {

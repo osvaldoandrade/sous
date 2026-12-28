@@ -16,6 +16,7 @@ import (
 // fakeStore is a Store with the versions 1 and 2 published.
 type fakeStore struct {
 	set     []domain.Alias
+	of      []domain.Incarnation
 	aliases []domain.Alias
 	deleted []string
 }
@@ -27,7 +28,8 @@ func (f *fakeStore) GetVersion(_ context.Context, _, _, _ string, version int64)
 	return domain.Version{Version: version}, nil
 }
 
-func (f *fakeStore) SetAlias(_ context.Context, _, _, _, alias string, version int64) error {
+func (f *fakeStore) SetAlias(_ context.Context, _, _, _ string, of domain.Incarnation, alias string, version int64) error {
+	f.of = append(f.of, of)
 	f.set = append(f.set, domain.Alias{Alias: alias, Version: version})
 	return nil
 }
@@ -54,11 +56,13 @@ func (f *fakeStore) DeleteAlias(ctx context.Context, tenant, namespace, function
 }
 
 // liveFunctions is the storage behind functions.Service.Live: every function
-// exists. The use cases of aliases call nothing else of it.
+// exists, as fn1Incarnation. The use cases of aliases call nothing else of it.
 type liveFunctions struct{ functions.Store }
 
+var fn1Incarnation = domain.Incarnation{Generation: "g1", CreatedAtMS: 5}
+
 func (liveFunctions) GetFunction(_ context.Context, tenant, namespace, function string) (domain.Function, error) {
-	return domain.Function{Tenant: tenant, Namespace: namespace, Name: function}, nil
+	return domain.Function{Tenant: tenant, Namespace: namespace, Name: function, Generation: fn1Incarnation.Generation, CreatedAtMS: fn1Incarnation.CreatedAtMS}, nil
 }
 
 var fn1 = functions.ID{Tenant: "t_abc123", Namespace: "ns1", Name: "fn1"}
@@ -105,6 +109,10 @@ func TestSetPointsTheAliasAtAPublishedVersion(t *testing.T) {
 	}
 	if len(store.set) != 1 || store.set[0] != (domain.Alias{Alias: "prod", Version: 2}) {
 		t.Fatalf("aliases set: %+v", store.set)
+	}
+	// The storage is told which function was found live.
+	if store.of[0] != fn1Incarnation {
+		t.Fatalf("the alias was set for the function %+v, want %+v", store.of[0], fn1Incarnation)
 	}
 }
 

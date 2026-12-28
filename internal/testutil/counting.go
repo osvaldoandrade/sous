@@ -88,9 +88,9 @@ func (c *CountingPersistence) PurgeFunction(ctx context.Context, tenant, namespa
 }
 
 // PutDraft counts the call and passes it on.
-func (c *CountingPersistence) PutDraft(ctx context.Context, tenant, namespace, function string, draft domain.Draft, ttl time.Duration) error {
+func (c *CountingPersistence) PutDraft(ctx context.Context, tenant, namespace, function string, of domain.Incarnation, draft domain.Draft, ttl time.Duration) error {
 	c.count("PutDraft")
-	return c.Provider.PutDraft(ctx, tenant, namespace, function, draft, ttl)
+	return c.Provider.PutDraft(ctx, tenant, namespace, function, of, draft, ttl)
 }
 
 // GetDraft counts the call and passes it on.
@@ -142,9 +142,9 @@ func (c *CountingPersistence) GetSBOM(ctx context.Context, tenant, namespace, fu
 }
 
 // SetAlias counts the call and passes it on.
-func (c *CountingPersistence) SetAlias(ctx context.Context, tenant, namespace, function, alias string, version int64) error {
+func (c *CountingPersistence) SetAlias(ctx context.Context, tenant, namespace, function string, of domain.Incarnation, alias string, version int64) error {
 	c.count("SetAlias")
-	return c.Provider.SetAlias(ctx, tenant, namespace, function, alias, version)
+	return c.Provider.SetAlias(ctx, tenant, namespace, function, of, alias, version)
 }
 
 // GetAlias counts the call and passes it on.

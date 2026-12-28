@@ -176,8 +176,9 @@ func testListVersions(t *testing.T, a, b *Store) {
 
 func testDeleteAlias(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
-	check(t, a.SetAlias(ctx, tenant, "default", "pay", "prod", 1))
-	check(t, a.SetAlias(ctx, tenant, "default", "pay", "canary", 2))
+	check(t, a.CreateFunction(ctx, pay(tenant)))
+	check(t, a.SetAlias(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), "prod", 1))
+	check(t, a.SetAlias(ctx, tenant, "default", "pay", pay(tenant).Incarnation(), "canary", 2))
 	check(t, b.DeleteAlias(ctx, tenant, "default", "pay", "prod"))
 	_, err := a.GetAlias(ctx, tenant, "default", "pay", "prod")
 	wantNotFound(t, err)

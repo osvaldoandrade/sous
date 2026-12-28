@@ -189,7 +189,7 @@ func TestSetAliasEmitsAudit(t *testing.T) {
 		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
 			return domain.Version{}, nil
 		},
-		SetAliasFn: func(context.Context, string, string, string, string, int64) error { return nil },
+		SetAliasFn: func(context.Context, string, string, string, domain.Incarnation, string, int64) error { return nil },
 	}
 	s, sink, _ := newAuditTestServer(t, store, &testutil.FakeMessaging{})
 

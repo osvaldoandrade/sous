@@ -49,11 +49,14 @@ func (m *memoryStore) cross(step string) {
 	}
 }
 
-// names reports whether the function of p is the one p names, and live.
-func (m *memoryStore) names(p Publication) bool {
-	rec, ok := m.records[p.Function]
-	return ok && rec.DeletedAtMS == nil && rec.Incarnation() == p.Incarnation
+// is reports whether function is the one of names, and live.
+func (m *memoryStore) is(function string, of domain.Incarnation) bool {
+	rec, ok := m.records[function]
+	return ok && rec.DeletedAtMS == nil && rec.Incarnation() == of
 }
+
+// names reports whether the function of p is the one p names, and live.
+func (m *memoryStore) names(p Publication) bool { return m.is(p.Function, p.Incarnation) }
 
 func (m *memoryStore) CreateFunction(_ context.Context, rec domain.Function) error {
 	if _, ok := m.records[rec.Name]; ok {
@@ -102,7 +105,10 @@ func (m *memoryStore) ListAllWorkerBindings(context.Context) ([]domain.WorkerBin
 	return nil, nil
 }
 
-func (m *memoryStore) PutDraft(_ context.Context, _, _, function string, draft domain.Draft, _ time.Duration) error {
+func (m *memoryStore) PutDraft(_ context.Context, _, _, function string, of domain.Incarnation, draft domain.Draft, _ time.Duration) error {
+	if !m.is(function, of) {
+		return domain.NotFound("function")
+	}
 	if m.drafts[function] == nil {
 		m.drafts[function] = map[string]domain.Draft{}
 	}

@@ -146,7 +146,7 @@ func TestSBOMEmittedOnPublishE2E(t *testing.T) {
 		CreatedAtMS: time.Now().UnixMilli(),
 		ExpiresAtMS: time.Now().Add(time.Minute).UnixMilli(),
 	}
-	if err := store.PutDraft(context.Background(), "t_abc123", "ns1", "fn1", draft, time.Minute); err != nil {
+	if err := store.PutDraft(context.Background(), "t_abc123", "ns1", "fn1", domain.Incarnation{}, draft, time.Minute); err != nil {
 		t.Fatalf("PutDraft: %v", err)
 	}
 

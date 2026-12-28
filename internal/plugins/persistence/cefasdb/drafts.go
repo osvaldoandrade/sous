@@ -14,8 +14,13 @@ import (
 // errDraftNotFound is the answer for a draft that never existed or expired.
 var errDraftNotFound = cserrors.Wrap(cserrors.CSNotFound, "draft not found or expired", persistence.ErrNotFound)
 
-// PutDraft stores the files before the draft that refers to them.
-func (s *Store) PutDraft(ctx context.Context, tenant, namespace, function string, draft domain.Draft, ttl time.Duration) error {
+// PutDraft stores the files before the draft that refers to them. The draft
+// is written staged, which no read sees, and confirmed once the function is
+// found to be still the one of names, as a version is (PublishVersion): a
+// delete that comes after that check removes the staged draft before a
+// function can be created again under the name, and there is then nothing to
+// confirm. Files left without their draft expire as they would with it.
+func (s *Store) PutDraft(ctx context.Context, tenant, namespace, function string, of domain.Incarnation, draft domain.Draft, ttl time.Duration) error {
 	p := functionPartition(tenant, namespace, function)
 	files, err := json.Marshal(draft.Files)
 	if err != nil {
@@ -30,8 +35,24 @@ func (s *Store) PutDraft(ctx context.Context, tenant, namespace, function string
 	if err != nil {
 		return err
 	}
-	_, err = s.db.put(ctx, row{key: p.row(draftRow, draft.DraftID), doc: doc, expires: expires}, condition{})
-	return writeFailure("draft", err)
+	next := row{key: p.row(draftRow, draft.DraftID), doc: doc, expires: expires}
+	stage := next
+	stage.attrs = map[string]string{attrStaged: stagedMark}
+	staged, _, err := s.db.putAs(ctx, stage, condition{})
+	if err != nil {
+		return writeFailure("draft", err)
+	}
+	if err := s.checkIncarnation(ctx, tenant, namespace, function, of); err != nil {
+		return err
+	}
+	confirmed, err := s.db.put(ctx, next, unchanged(staged))
+	if err != nil {
+		return writeFailure("draft", err)
+	}
+	if !confirmed {
+		return persistence.NotFound("function")
+	}
+	return nil
 }
 
 // GetDraft reads a draft with its files. A consumed draft comes without them.

@@ -392,7 +392,11 @@ func TestLifecyclePublishRejectsExpiredDraft(t *testing.T) {
 		t.Fatalf("get draft: %v", err)
 	}
 	rec.ExpiresAtMS = time.Now().Add(-time.Hour).UnixMilli()
-	if err := h.store.PutDraft(context.Background(), h.tenant, h.ns, "expiry", rec, time.Hour); err != nil {
+	fn, err := h.store.GetFunction(context.Background(), h.tenant, h.ns, "expiry")
+	if err != nil {
+		t.Fatalf("get function: %v", err)
+	}
+	if err := h.store.PutDraft(context.Background(), h.tenant, h.ns, "expiry", fn.Incarnation(), rec, time.Hour); err != nil {
 		t.Fatalf("re-put draft: %v", err)
 	}
 

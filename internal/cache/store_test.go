@@ -103,7 +103,7 @@ func TestAChangeMakesTheCachesForgetWhatItTouches(t *testing.T) {
 			[]string{"function pay", "alias pay@prod", "alias pay@beta", "version pay@1"},
 		},
 		"an alias set": {
-			func(s *Store) error { return s.SetAlias(ctx, "acme", "shop", "pay", "prod", 2) },
+			func(s *Store) error { return s.SetAlias(ctx, "acme", "shop", "pay", domain.Incarnation{}, "prod", 2) },
 			[]string{"alias pay@prod"},
 		},
 		"an alias deleted": {
@@ -129,7 +129,7 @@ func TestAChangeMakesTheCachesForgetWhatItTouches(t *testing.T) {
 			[]string{"signature of acme"},
 		},
 		"an alias set that failed": {func(s *Store) error {
-			if err := s.SetAlias(ctx, "acme", "shop", "pay", "prod", 2); !errors.Is(err, down) {
+			if err := s.SetAlias(ctx, "acme", "shop", "pay", domain.Incarnation{}, "prod", 2); !errors.Is(err, down) {
 				return errors.New("the failure of the storage was lost")
 			}
 			return nil
@@ -142,7 +142,7 @@ func TestAChangeMakesTheCachesForgetWhatItTouches(t *testing.T) {
 			caches := NewInvocations(64, time.Minute, nil)
 			fake := &testutil.FakePersistence{}
 			if name == "an alias set that failed" {
-				fake.SetAliasFn = func(context.Context, string, string, string, string, int64) error { return down }
+				fake.SetAliasFn = func(context.Context, string, string, string, domain.Incarnation, string, int64) error { return down }
 			}
 			store := caches.Store(revoking{fake})
 			loads := entries(caches)

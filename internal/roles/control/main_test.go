@@ -308,7 +308,9 @@ func TestDraftAndPublishHandlers(t *testing.T) {
 		"function.js":   base64.StdEncoding.EncodeToString([]byte(`export default function(){ return {statusCode:200, body:"ok"} }`)),
 		"manifest.json": base64.StdEncoding.EncodeToString([]byte(`{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default","limits":{"timeoutMs":1000,"memoryMb":64,"maxConcurrency":1},"capabilities":{"kv":{"prefixes":["ctr:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["example.com"],"timeoutMs":1000}}}`)),
 	}
-	store.PutDraftFn = func(context.Context, string, string, string, domain.Draft, time.Duration) error { return nil }
+	store.PutDraftFn = func(context.Context, string, string, string, domain.Incarnation, domain.Draft, time.Duration) error {
+		return nil
+	}
 	w = httptest.NewRecorder()
 	body, _ := json.Marshal(api.UploadDraftRequest{Files: files})
 	req = controlRequest(http.MethodPut, "/draft", string(body), map[string]string{
@@ -383,7 +385,7 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 				},
 			}, nil
 		},
-		SetAliasFn: func(context.Context, string, string, string, string, int64) error { return nil },
+		SetAliasFn: func(context.Context, string, string, string, domain.Incarnation, string, int64) error { return nil },
 		ListAliasesFn: func(context.Context, string, string, string) ([]domain.Alias, error) {
 			return []domain.Alias{{Alias: "prod", Version: 3}}, nil
 		},
@@ -1131,7 +1133,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
 				return domain.Version{}, nil
 			},
-			SetAliasFn: func(context.Context, string, string, string, string, int64) error {
+			SetAliasFn: func(context.Context, string, string, string, domain.Incarnation, string, int64) error {
 				return cserrors.New(cserrors.CSStorageWriteFailed, "set alias failed")
 			},
 		}

@@ -60,7 +60,7 @@ func (s *Service) UploadDraft(ctx context.Context, fn Live, files map[string]str
 		ExpiresAtMS: now.Add(s.opts.DraftTTL).UnixMilli(),
 	}
 	id := fn.ID()
-	if err := s.store.PutDraft(ctx, id.Tenant, id.Namespace, id.Name, draft, s.opts.DraftTTL); err != nil {
+	if err := s.store.PutDraft(ctx, id.Tenant, id.Namespace, id.Name, fn.Incarnation(), draft, s.opts.DraftTTL); err != nil {
 		return DraftReceipt{}, fmt.Errorf("store the draft: %w", err)
 	}
 	return DraftReceipt{DraftID: draft.DraftID, SHA256: sha, SizeBytes: size, ExpiresAtMS: draft.ExpiresAtMS}, nil

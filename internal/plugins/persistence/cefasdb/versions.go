@@ -118,7 +118,7 @@ func (s *Store) PublishVersion(ctx context.Context, pub persistence.Publication)
 			return err
 		}
 	}
-	if err := s.checkIncarnation(ctx, pub); err != nil {
+	if err := s.checkIncarnation(ctx, pub.Tenant, pub.Namespace, pub.Function, pub.Incarnation); err != nil {
 		return err
 	}
 	if err := s.confirmVersion(ctx, staged, pub); err != nil {
@@ -174,14 +174,14 @@ func (s *Store) stageVersion(ctx context.Context, key rowKey, pub persistence.Pu
 }
 
 // checkIncarnation fails with persistence.NotFound("function") unless the
-// function of pub is there, is not deleted, and is the one pub names: the
-// function the publish found live, and not one created again under its name.
-func (s *Store) checkIncarnation(ctx context.Context, pub persistence.Publication) error {
-	rec, err := s.GetFunction(ctx, pub.Tenant, pub.Namespace, pub.Function)
+// function is there, is not deleted, and is the one of names: the function
+// the request found live, and not one created again under its name.
+func (s *Store) checkIncarnation(ctx context.Context, tenant, namespace, function string, of domain.Incarnation) error {
+	rec, err := s.GetFunction(ctx, tenant, namespace, function)
 	if err != nil {
 		return err
 	}
-	if rec.DeletedAtMS != nil || rec.Incarnation() != pub.Incarnation {
+	if rec.DeletedAtMS != nil || rec.Incarnation() != of {
 		return persistence.NotFound("function")
 	}
 	return nil
