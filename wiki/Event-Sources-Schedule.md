@@ -168,7 +168,7 @@ cs_invoker_pool:
     max_attempts: 1             # 1 means a failed tick is not repeated
 ```
 
-The installation's codeQ API key (`plugins.messaging.codeq.credential`) needs the scope `codeq:admin` besides the worker scopes, because codeQ lets only administrators of a tenant manage its schedules. Without the scope, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope. Tenants' own codeQ keys do not need it.
+The installation's codeQ API key (`plugins.messaging.codeq.credential`) needs the scope `codeq:schedules:manage` besides the worker scopes: it opens the schedules of the key's tenant and no other administrative route of codeQ. A key with `codeq:admin`, which includes it, works too. Without either, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope. Tenants' own codeQ keys do not need it.
 
 The settings under `cs_scheduler` (`tick_ms`, `max_catchup_ticks`, `leader_election`) belonged to the scheduler process that no longer exists. They are ignored; a configuration file that still has them loads.
 
@@ -250,7 +250,7 @@ No process is dedicated to schedules, so there is no port of its own to scrape: 
 
 Metrics:
 
-- `cs_schedule_ticks_total{outcome}` counts the ticks an invoker took from the queue, by what became of them. `ran` is a tick whose function ran, `skipped` a tick that was answered without a run, `failed` a tick that failed for good, and `retry` a tick that was returned to the queue to come back later, either for a retry of a failed attempt or for the wait of `jitter_ms`. A tick that went back because storage or codeQ did not answer is not counted.
+- `cs_schedule_ticks_total{outcome}` counts the ticks an invoker took from the queue, by what became of them. `ran` is a tick whose function ran, `skipped` a tick that was answered without a run, `failed` a tick that failed for good, and `retry` a tick that was returned to the queue to come back later: for a retry of a failed attempt, for the wait of `jitter_ms`, or for want of room in the invoker. A tick that went back because storage or codeQ did not answer is not counted.
 - `cs_invocations_total{trigger="schedule"}` and `cs_invocation_duration_seconds{trigger="schedule"}` count and time the function runs themselves.
 
 The metrics of the former scheduler process are gone; [Migrations](Operators-Migrations#one-server-binary-direct-invocation-and-schedules-on-codeq) names them. The bundled Grafana dashboard `deploy/observability/control-plane.json` reads `cs_schedule_ticks_total`.
@@ -268,7 +268,7 @@ Cross-link: see [Operators: Observability](Operators-Observability) for the full
 
 Symptoms an operator may see, and where to look:
 
-- **Creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE`.** If the message names the scope `codeq:admin`, the installation's codeQ API key lacks it. Give the key the scope; a local stack created before this change needs `make stack-reset`.
+- **Creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE`.** If the message names the scope `codeq:schedules:manage`, the installation's codeQ API key has neither that scope nor `codeq:admin`. Issue a key that has it; a local stack whose key was created without either needs `make stack-reset`.
 - **Creating a schedule fails with `400 CS_VALIDATION_FAILED` and the text "the schedule is not valid".** codeQ refused the rule. A common cause is `7` for Sunday; write `0`.
 - **Updating a schedule fails with `403 CS_AUTHZ_DENIED`.** The token lacks the action `cs:schedule:update`, which is newer than the other actions on schedules. Grant it as [Migrations](Operators-Migrations#changing-a-schedule-takes-a-new-action) says; a local stack created before it needs `make stack-reset` and `make stack-up`.
 - **A schedule never runs.** Look at `cs_schedule_ticks_total`. If `skipped` grows, the version's `authz.invoke_schedule_roles` rejects the scheduler principal, or (for `skip`) a previous tick is still running. If `failed` grows, the function, alias or version of the schedule does not exist, or the function fails. If no outcome grows at all, either no invoker is running (the ticks wait on the queue) or the rule is not on codeQ: check the control plane's log for the reconciliation warning.

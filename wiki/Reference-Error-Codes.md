@@ -69,7 +69,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 ## Rate and Concurrency Limits (HTTP 429)
 
-The two concurrency codes are answered to a caller that waits (HTTP, a synchronous API call) at once and with `Retry-After: 1`. The function did not run, so the request may be repeated. Queued work is never refused this way. Work from the installation's queues that finds no room goes back to the queue for a while, without using an attempt of its retry policy, so that one tenant at its limit does not hold up the work of the others; work from a subscription waits for room in its own consumer.
+The two concurrency codes are answered to a caller that waits (HTTP, a synchronous API call) at once and with `Retry-After: 1`. The function did not run, so the request may be repeated. Queued work is never refused this way. Work from the installation's queues that finds no room goes back to the queue for a while, without using an attempt of its retry policy or a delivery of its message, so that one tenant at its limit does not hold up the work of the others; work from a subscription waits for room in its own consumer.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
@@ -106,7 +106,7 @@ These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB
 |------|------|-------------|----------|
 | `CS_CODEQ_UNAVAILABLE` | 503 | codeQ could not be reached or is not ready. | Check the codeQ service; Sous reconnects without a restart. |
 | `CS_CODEQ_NOT_CONNECTED` | 409 | The codeQ credential of a tenant, or of the installation, is missing or was refused by Tikti. | Store a valid Tikti API key in the tenant's secret `codeq/credential`, or in the installation's configuration. |
-| `CS_CODEQ_PUBLISH_FAILED` | 500 | codeQ refused a message, or its topic is reserved for the platform. | Read the message; check the topic name and the credential's scopes. |
+| `CS_CODEQ_PUBLISH_FAILED` | 500 | codeQ refused a message, or its topic is reserved for the platform. | Read the message, which carries codeQ's own reason after `codeQ refused it:`, such as a body over its limit or a topic name it does not take; check the topic name and the size of the message. |
 | `CS_CODEQ_SUBSCRIBE_FAILED` | 500 | A topic cannot be consumed, or codeQ refused to return a result. | Check the topic name and the credential's scopes. |
 | `CS_CODEQ_CORRELATION_TIMEOUT` | 504 | Not returned any more. Before synchronous invocations went straight to an invoker, the gateway and the control plane answered it when the result of a queued invocation did not arrive in time. The code is still defined. | None. A function that reaches its timeout ends with status `timeout`. |
 

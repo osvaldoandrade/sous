@@ -96,7 +96,7 @@ helm upgrade --install code-sous deploy/helm/code-sous --set appArmorProfile.inv
 
 There is no `cs-scheduler` Deployment, and nothing listens on port 8083. codeQ's own cron produces the ticks of schedules on the topic `cs.schedule`; `cs-control` registers one rule per schedule and reconciles the rules once a minute, and `cs-invoker-pool` takes the ticks from the queue and runs the functions. The settings under `cs_scheduler` are ignored; a config that still has them loads.
 
-Two things follow for the operator. The installation's codeQ API key needs the scope `codeq:admin` (see [Secrets](#secrets)). And an installation that had the scheduler removes its Deployment when it upgrades; the steps are in [Migrations](Operators-Migrations).
+Two things follow for the operator. The installation's codeQ API key needs the scope `codeq:schedules:manage` (see [Secrets](#secrets)). And an installation that had the scheduler removes its Deployment when it upgrades; the steps are in [Migrations](Operators-Migrations).
 
 ### cs-cadence-poller
 
@@ -131,7 +131,7 @@ The chart does not render Kubernetes Secrets, but it requires two. Both hold a T
 | `cs-cefasdb`, key `credential` | `.Values.cefasdbCredentialSecret` | `CS_CEFASDB_CREDENTIAL` | The installation's tables in CefasDB |
 | `cs-codeq`, key `credential` | `.Values.codeqCredentialSecret` | `CS_CODEQ_CREDENTIAL` | The installation's codeQ queues |
 
-Every Deployment reads both. The codeQ key needs the scope `codeq:admin` besides the worker scopes `codeq:claim`, `codeq:heartbeat`, `codeq:nack`, `codeq:abandon` and `codeq:result`, because codeQ lets only administrators of a tenant manage its schedules; without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE`. A token of the same key is how the Deployments recognize each other on the invoker's internal endpoint, so no further secret is needed for that. Create the Secrets in the chart's namespace; the pods do not start until they exist:
+Every Deployment reads both. The codeQ key needs the scope `codeq:schedules:manage` besides the worker scopes `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`, because Sous keeps the schedules of all tenants on the installation's queues; without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE`. A key that has `codeq:admin` instead, as earlier versions of Sous asked for, keeps working. A token of the same key is how the Deployments recognize each other on the invoker's internal endpoint, so no further secret is needed for that. Create the Secrets in the chart's namespace; the pods do not start until they exist:
 
 ```bash
 kubectl create secret generic cs-cefasdb -n code-sous-system --from-file=credential=./cefasdb.credential
@@ -197,7 +197,7 @@ When a pod is told to stop, the server stops accepting requests and lets the req
 The chart does not ship CefasDB or codeQ. These are platform dependencies that the operator provisions separately. Recommended approaches:
 
 - **CefasDB**: deploy the release pinned in `hack/stack/versions.env` as a StatefulSet with one replica and a PersistentVolume. It must run with `-fsync`, trust the same Tikti as Sous, and have the TTL reaper on. More replicas are not supported, so its pod's restart time is the time Sous is down; protect the pod from eviction, and back up its data. See [CefasDB](Enabled-Services-CefasDB) for the options, the credential and capacity.
-- **codeQ**: deploy the release pinned in `hack/stack/versions.env`, which is the one Sous is tested with, from the [codeQ repository](https://github.com/osvaldoandrade/codeq). It needs persistent storage, must trust the same Tikti as Sous, and must set `allowProducerAsWorker`. Topics need no provisioning. See [codeQ](Enabled-Services-codeQ) for the settings and credentials.
+- **codeQ**: deploy the release pinned in `hack/stack/versions.env`, v0.6.0, which is the one Sous is tested with, from the [codeQ repository](https://github.com/osvaldoandrade/codeq). Sous needs v0.6, and does not run on v0.7.0 or later yet (see [codeQ](Enabled-Services-codeQ#setting-up-codeq)). It needs persistent storage, must trust the same Tikti as Sous, and must set `allowProducerAsWorker`. Topics need no provisioning. See [codeQ](Enabled-Services-codeQ) for the settings and credentials.
 
 Both dependencies should live in their own namespace (e.g., `cefasdb-system`, `codeq-system`) and expose Services that the Sous pods reach by DNS. The `.Values.config` block references them by hostname (`cefasdb.default.svc.cluster.local:9090` with TLS, and `codeq.default.svc.cluster.local:80`, in the default values); operators adjust these to match their actual cluster topology.
 
@@ -218,7 +218,7 @@ After `helm install` (or `helm upgrade`) succeeds, the operator should verify:
 3. `/readyz` returns 200 for every pod (`kubectl exec` or a probe-driven Ready status).
 4. `cs-control` responds to a tenant-scoped read (`curl http://cs-control:8080/v1/tenants/{tenant}/...` from inside the cluster, with a valid bearer token).
 5. `cs-http-gateway` responds to an invoke request for a published function. A `503 CS_INVOKER_UNAVAILABLE` here means that the gateway cannot reach the invoker at `cs_invoker_pool.url`, or that the invoker refuses its token.
-6. A schedule can be created. A `503 CS_CODEQ_UNAVAILABLE` whose message names `codeq:admin` means that the codeQ key lacks that scope.
+6. A schedule can be created. A `503 CS_CODEQ_UNAVAILABLE` whose message names `codeq:schedules:manage` means that the codeQ key lacks that scope.
 7. `cs_schedule_ticks_total` on an invoker pod grows once the schedule's first slot has passed.
 8. On an invoker image with `python3`, `/readyz` of an invoker pod ends with `cs-python: isolated in Linux namespaces`, and `cs_python_isolation_available` is 1 (see [cs-python and its namespaces](#cs-python-and-its-namespaces)).
 

@@ -22,7 +22,7 @@ Sous does not start without an identity provider, a database and a queue, and it
 
 CefasDB runs as it should in production, as one node with `-fsync`, and accepts only tokens of the local Tikti. See [CefasDB](Enabled-Services-CefasDB).
 
-The script also creates three tenants in Tikti: `sous-platform`, which holds the installation's credentials for CefasDB and codeQ (the codeQ key with the scope `codeq:admin`, which schedules need), and the development tenants `acme-dev` and `globex-dev`, each with a credential for its own codeQ queues. A development user belongs to `acme-dev` and holds the scopes Sous checks, except the one for rotating signing keys. An API key of `acme-dev` with the same scopes is written to `.stack/run/sous-acme-dev.credential`; it is what logs the CLI in:
+The script also creates three tenants in Tikti: `sous-platform`, which holds the installation's credentials for CefasDB and codeQ (the codeQ key with the scope `codeq:schedules:manage`, which schedules need), and the development tenants `acme-dev` and `globex-dev`, each with a credential for its own codeQ queues. A development user belongs to `acme-dev` and holds the scopes Sous checks, except the one for rotating signing keys. An API key of `acme-dev` with the same scopes is written to `.stack/run/sous-acme-dev.credential`; it is what logs the CLI in:
 
 ```sh
 ./bin/cs auth login --credential-file .stack/run/sous-acme-dev.credential
@@ -116,7 +116,7 @@ This removes the functions, activations, queues, schedules, accounts and generat
 
 A stack created before the CLI logged in with an API key has a `sous` client in Tikti that cannot have keys, and Tikti has no way to change a client. `make stack-up` says so and asks for this reset.
 
-A stack created before schedules moved to codeQ has a codeQ key for `sous-platform` without the scope `codeq:admin`. With that key, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope. Such a stack needs the same reset.
+A stack created before Sous moved to codeQ v0.6 has a codeQ client for `sous-platform` in Tikti that does not allow the scope `codeq:schedules:manage`, which the script now gives the installation's key in place of `codeq:admin`. Tikti cannot change a client, so the setup step stops and says that Tikti gave no API key. Such a stack needs the same reset.
 
 ## Troubleshooting
 

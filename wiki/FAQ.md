@@ -278,13 +278,14 @@ mechanism in full.
 A second mechanism covers failures of the platform itself. codeQ leases
 each message to one invoker, and the invoker renews the lease while the
 function runs. If the invoker dies, the lease runs out and codeQ
-delivers the message again. If the work could not be carried out because
+delivers the message again, a few seconds later. If the work could not be carried out because
 storage or codeQ did not answer, the message goes back to the queue with
 a growing pause (1 s, 4 s, 16 s and so on, up to five minutes); this
 does not count as an attempt of the retry policy. codeQ dead-letters a
-message of the installation's own topics after fifty deliveries; a
+message of the installation's own topics after twenty deliveries; a
 message on a tenant's topic follows the limit codeQ itself is configured
-with. A message that is delivered again
+with, five deliveries by default. Work that only waits for room in the
+invoker uses none of them. A message that is delivered again
 after its work finished is answered with the stored outcome, without
 running the function a second time.
 
