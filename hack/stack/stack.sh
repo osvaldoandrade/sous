@@ -97,10 +97,26 @@ ADMIN_SCOPES="[\"${SCOPES//,/\",\"}\",\"cs:tenant:signing-key:rotate\",\"cs:tena
 # :invoke too): crossed in a few calls by the rate-limit scenario, and far
 # above what the other scenarios send. The stack tests keep the default.
 CONFORMANCE_TENANT_RPS=20
-CODEQ_SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result"]'
-# Sous also keeps the schedules of its tenants on its own queues, which codeQ
-# leaves to administrators of the tenant that owns them.
-CODEQ_PLATFORM_SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result","codeq:admin"]'
+# What Sous does on codeQ as a worker: it claims tasks, renews their leases,
+# answers them and gives them back, which codeq:nack opens with a delivery
+# that counts (nack) and with one that does not (defer).
+CODEQ_WORKER_SCOPES='"codeq:claim","codeq:heartbeat","codeq:nack","codeq:result"'
+CODEQ_SCOPES="[$CODEQ_WORKER_SCOPES]"
+# Sous also keeps the schedules of its tenants on its own queues.
+# codeq:schedules:manage opens the schedules of the key's tenant and no other
+# administrative route.
+CODEQ_PLATFORM_SCOPES="[$CODEQ_WORKER_SCOPES,\"codeq:schedules:manage\"]"
+# A second key of the platform's tenant has codeq:admin: it is the key of an
+# operator, who may requeue a dead letter, and the kind of key Sous asked for
+# before codeQ had a scope for schedules alone. The stack tests use it as
+# both. The client allows what either key has.
+CODEQ_ADMIN_SCOPES="[$CODEQ_WORKER_SCOPES,\"codeq:admin\"]"
+CODEQ_PLATFORM_CLIENT_SCOPES="[$CODEQ_WORKER_SCOPES,\"codeq:schedules:manage\",\"codeq:admin\"]"
+# The largest body codeQ takes for a task, which it bounds at 1 MiB unless it
+# is told otherwise: the 32 MiB the control plane reads of a request, whose
+# event becomes the task of an asynchronous invocation, and one more for what
+# Sous writes around it.
+CODEQ_MAX_BODY_BYTES=34603008
 # What Sous does in CefasDB: create its tables and work on them, no others.
 CEFASDB_SCOPES='["cefas:table:create","cefas:table:describe"'
 for table in sous_registry sous_activations sous_kv; do
@@ -233,9 +249,13 @@ tikti_files() {
   { sed "s/^port: .*/port: $TIKTI_LISTEN/" "$TIKTI_CONFIG"; printf 'iam:\n  apiKeys:\n    enabled: true\n    rateLimit:\n      requests: 600\n      windowSeconds: 60\n'; } > "$RUN/tikti.yaml"
 }
 
-# codeQ trusts this Tikti for both roles. Tikti does not issue API-key tokens
-# for codeQ's worker audience, so producers act as workers on the queues of
-# their own tenant.
+# codeQ trusts this Tikti for both roles. A token of a Tikti API key is a
+# producer's: Tikti issues none for codeQ's worker audience, and none that
+# names the commands its holder may claim (the claim eventTypes), which codeQ
+# asks of every token that works on tasks. So producers act as workers on the
+# queues of their own tenant, by allowProducerAsWorker. codeQ v0.6 warns that
+# the setting is deprecated, and v0.7.0 removes it: Sous cannot consume from
+# a codeQ later than v0.6 until Tikti issues API keys with that claim.
 codeq_files() {
   (umask 077; cat > "$RUN/codeq.yaml" <<YAML
 port: $CODEQ_LISTEN
@@ -251,6 +271,8 @@ workerIssuer: $ISSUER
 workerAudience: codeq-worker
 allowProducerAsWorker: true
 webhookHmacSecret: "$(secret codeq-webhook 16)"
+limits:
+  maxBodyBytes: $CODEQ_MAX_BODY_BYTES
 YAML
   )
 }
@@ -294,7 +316,7 @@ start_cefasdb() {
 # their keys for codeQ and, for the first, the key that logs the CLI in.
 identities() {
   api_key "$PLATFORM_TENANT" platform@example.com "$CEFASDB_AUDIENCE" "$CEFASDB_SCOPES" cefasdb.credential
-  api_key "$PLATFORM_TENANT" platform@example.com "$CODEQ_AUDIENCE" "$CODEQ_PLATFORM_SCOPES" "codeq-$PLATFORM_TENANT.credential"
+  api_key "$PLATFORM_TENANT" platform@example.com "$CODEQ_AUDIENCE" "$CODEQ_PLATFORM_CLIENT_SCOPES" "codeq-$PLATFORM_TENANT.credential" "" "$CODEQ_PLATFORM_SCOPES"
   api_key "$TENANT" "$EMAIL" "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$TENANT.credential"
   api_key "$OTHER_TENANT" other@example.com "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$OTHER_TENANT.credential"
   api_key "$TENANT" "$EMAIL" "$AUDIENCE" "$SOUS_SCOPES" "sous-$TENANT.credential" "$SOUS_GRANTS"
@@ -310,6 +332,13 @@ conformance_identities() {
   api_key "$ADMIN_TENANT" admin@example.com "$AUDIENCE" "$ADMIN_SCOPES" "sous-$ADMIN_TENANT.credential" "$SOUS_GRANTS"
 }
 
+# admin_identities creates the key of the platform's tenant that has
+# codeq:admin. It runs after identities, which creates the client. The Compose
+# stack runs no test that needs it and goes without.
+admin_identities() {
+  api_key "$PLATFORM_TENANT" platform@example.com "$CODEQ_AUDIENCE" "$CODEQ_PLATFORM_CLIENT_SCOPES" "codeq-$PLATFORM_TENANT-admin.credential" "" "$CODEQ_ADMIN_SCOPES"
+}
+
 up() {
   need redis-server "Tikti stores its state in Redis"; need openssl "to create local secrets"
   need curl "to check readiness"; need python3 "to read JSON answers"
@@ -320,6 +349,7 @@ up() {
   start_redis
   start_tikti
   identities
+  admin_identities
   conformance_identities
   start_cefasdb
   start_codeq
@@ -432,6 +462,11 @@ print_env() {
   echo "SOUS_STACK_LOGIN_CREDENTIAL=$(cat "$RUN/sous-$TENANT.credential")"
   echo "SOUS_STACK_CEFASDB_CREDENTIAL=$(cat "$RUN/cefasdb.credential")"
   echo "SOUS_STACK_PLATFORM_CREDENTIAL=$(cat "$RUN/codeq-$PLATFORM_TENANT.credential")"
+  # The key with codeq:admin exists once 'up' has run with this version of
+  # the script.
+  if [ -s "$RUN/codeq-$PLATFORM_TENANT-admin.credential" ]; then
+    echo "SOUS_STACK_PLATFORM_ADMIN_CREDENTIAL=$(cat "$RUN/codeq-$PLATFORM_TENANT-admin.credential")"
+  fi
   echo "SOUS_STACK_TENANT_CREDENTIAL=$(cat "$RUN/codeq-$TENANT.credential")"
   echo "SOUS_STACK_OTHER_CREDENTIAL=$(cat "$RUN/codeq-$OTHER_TENANT.credential")"
   # What the runners of the SDK conformance suite read. Its keys exist once

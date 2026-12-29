@@ -47,9 +47,11 @@ terminationGracePeriodSeconds: 40
 
 # Secret with the Tikti API key of the tenant reserved for this installation's
 # own codeQ queues. The services read it as CS_CODEQ_CREDENTIAL. The key
-# needs the scope codeq:admin besides the worker scopes: the schedules of all
-# tenants are kept on those queues. A token of this key is also how the
-# Deployments recognize each other.
+# needs the scope codeq:schedules:manage besides the worker scopes
+# (codeq:claim, codeq:heartbeat, codeq:nack, codeq:result): the schedules of
+# all tenants are kept on those queues. A key that has codeq:admin instead
+# works too. A token of this key is also how the Deployments recognize each
+# other.
 codeqCredentialSecret:
   name: cs-codeq
   key: credential
@@ -98,7 +100,8 @@ config: |
     messaging:
       driver: codeq
       codeq:
-        # Must trust the Tikti above and set allowProducerAsWorker.
+        # codeQ v0.6. Must trust the Tikti above and set
+        # allowProducerAsWorker.
         base_url: "http://codeq.default.svc.cluster.local:80"
         # The credential comes from the Secret named in codeqCredentialSecret.
   cs_control:
