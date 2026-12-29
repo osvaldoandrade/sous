@@ -105,6 +105,7 @@ func (c *Client) startRequest(start domain.WorkflowStart) *apiv1.StartWorkflowEx
 		RetryPolicy:                  workflowRetryPolicy(start.RetryPolicy),
 		CronSchedule:                 start.CronSchedule,
 		Memo:                         memo(start.Memo),
+		SearchAttributes:             searchAttributes(start.SearchAttributes),
 	}
 }
 
@@ -223,7 +224,8 @@ func (c *Client) DescribeWorkflow(ctx context.Context, run domain.WorkflowRef) (
 	return description(resp), nil
 }
 
-// description is what a description of the frontend says of a run.
+// description is what a description of the frontend says of a run. Its memo
+// and its search attributes are JSON values, as jsonOf makes them.
 func description(resp *apiv1.DescribeWorkflowExecutionResponse) domain.WorkflowDescription {
 	info := resp.GetWorkflowExecutionInfo()
 	d := domain.WorkflowDescription{
@@ -234,6 +236,8 @@ func description(resp *apiv1.DescribeWorkflowExecutionResponse) domain.WorkflowD
 		Status:       domain.WorkflowOpen,
 		StartTimeMS:  info.GetStartTime().AsTime().UnixMilli(),
 		Memo:         map[string]json.RawMessage{},
+
+		SearchAttributes: map[string]json.RawMessage{},
 	}
 	if d.TaskList == "" {
 		d.TaskList = resp.GetExecutionConfiguration().GetTaskList().GetName()
@@ -245,6 +249,9 @@ func description(resp *apiv1.DescribeWorkflowExecutionResponse) domain.WorkflowD
 	}
 	for field, value := range info.GetMemo().GetFields() {
 		d.Memo[field] = jsonOf(value.GetData())
+	}
+	for name, value := range info.GetSearchAttributes().GetIndexedFields() {
+		d.SearchAttributes[name] = jsonOf(value.GetData())
 	}
 	return d
 }

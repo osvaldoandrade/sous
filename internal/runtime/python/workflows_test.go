@@ -38,7 +38,7 @@ func TestTheBridgeDispatchesTheWorkflowCalls(t *testing.T) {
 		Answer: []byte(`{"state": "paid"}`),
 		Description: domain.WorkflowDescription{
 			WorkflowID: "order-7", RunID: "run-1", WorkflowType: "OrderFlow", TaskList: "tl", Status: domain.WorkflowClosed,
-			CloseStatus: &closed, StartTimeMS: 5, Memo: map[string]json.RawMessage{},
+			CloseStatus: &closed, StartTimeMS: 5, Memo: map[string]json.RawMessage{}, SearchAttributes: map[string]json.RawMessage{},
 		},
 		Result: []byte("plain text"),
 	}
@@ -50,7 +50,7 @@ func TestTheBridgeDispatchesTheWorkflowCalls(t *testing.T) {
 		{"cadence.queryWorkflow", `{"domain":"orders","workflowId":"order-7","queryType":"state","args":null}`, `{"state":"paid"}`},
 		{"cadence.cancelWorkflow", `{"domain":"orders","workflowId":"order-7","cause":"late"}`, `null`},
 		{"cadence.terminateWorkflow", `{"domain":"orders","workflowId":"order-7","reason":"stuck","details":{"step":3}}`, `null`},
-		{"cadence.describeWorkflow", `{"domain":"orders","workflowId":"order-7"}`, `{"workflowId":"order-7","runId":"run-1","workflowType":"OrderFlow","taskList":"tl","status":"CLOSED","closeStatus":"CANCELED","startTimeMs":5,"closeTimeMs":null,"memo":{}}`},
+		{"cadence.describeWorkflow", `{"domain":"orders","workflowId":"order-7"}`, `{"workflowId":"order-7","runId":"run-1","workflowType":"OrderFlow","taskList":"tl","status":"CLOSED","closeStatus":"CANCELED","startTimeMs":5,"closeTimeMs":null,"memo":{},"searchAttributes":{}}`},
 		{"cadence.workflowResult", `{"domain":"orders","workflowId":"order-7","timeoutMs":1000}`, `"plain text"`},
 	}
 	for _, s := range steps {

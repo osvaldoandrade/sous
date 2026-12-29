@@ -375,7 +375,7 @@ func TestADescriptionSaysWhetherTheRunIsOpen(t *testing.T) {
 	}
 	raw, _ := json.Marshal(got)
 	const wantOpen = `{"workflowId":"order-7","runId":"run-1","workflowType":"OrderFlow","taskList":"orders-tl","status":"OPEN",` +
-		`"closeStatus":null,"startTimeMs":1798000000123,"closeTimeMs":null,"memo":{"note":"plain text","owner":"shop"}}`
+		`"closeStatus":null,"startTimeMs":1798000000123,"closeTimeMs":null,"memo":{"note":"plain text","owner":"shop"},"searchAttributes":{}}`
 	if string(raw) != wantOpen {
 		t.Fatalf("open run\n got %s\nwant %s", raw, wantOpen)
 	}

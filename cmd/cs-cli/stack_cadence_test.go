@@ -101,7 +101,7 @@ func TestFnTestOnAStackStartsWorkflowsOnTheDomainsOfTheTenant(t *testing.T) {
 	})
 	fn := workflowClient(t, `
   const run = cs.cadence.startWorkflow({domain: "orders", workflowId: "order-7", workflowType: "OrderFlow", taskList: "orders",
-    input: {sku: "a-1"}, executionStartToCloseTimeoutSeconds: 60});
+    input: {sku: "a-1"}, executionStartToCloseTimeoutSeconds: 60, searchAttributes: {CustomKeywordField: "paid", CustomIntField: 7}});
   let refused;
   try {
     cs.cadence.startWorkflow({domain: "billing", workflowId: "bill-7", workflowType: "BillFlow", taskList: "billing", executionStartToCloseTimeoutSeconds: 60});
@@ -138,6 +138,10 @@ func TestFnTestOnAStackStartsWorkflowsOnTheDomainsOfTheTenant(t *testing.T) {
 	if got.GetDomain() != "orders" || got.GetWorkflowId() != "order-7" || got.GetWorkflowType().GetName() != "OrderFlow" ||
 		got.GetTaskList().GetName() != "orders" || string(got.GetInput().GetData()) != `{"sku":"a-1"}` {
 		t.Fatalf("Cadence was asked to start %v", got)
+	}
+	attributes := got.GetSearchAttributes().GetIndexedFields()
+	if len(attributes) != 2 || string(attributes["CustomKeywordField"].GetData()) != `"paid"` || string(attributes["CustomIntField"].GetData()) != `7` {
+		t.Fatalf("Cadence was asked to start the run with the search attributes %v", attributes)
 	}
 }
 

@@ -73,6 +73,7 @@ func TestTheWorkflowCallsReachCadenceAsTheFunctionMadeThem(t *testing.T) {
 		Description: domain.WorkflowDescription{
 			WorkflowID: "order-7", RunID: "run-1", WorkflowType: "OrderFlow", TaskList: "orders-tl", Status: domain.WorkflowClosed,
 			CloseStatus: &closed, StartTimeMS: 1_798_000_000_000, CloseTimeMS: &closedAt, Memo: map[string]json.RawMessage{"owner": json.RawMessage(`"shop"`)},
+			SearchAttributes: map[string]json.RawMessage{},
 		},
 		Result: []byte(`{"total":9}`),
 	}
@@ -80,7 +81,7 @@ func TestTheWorkflowCallsReachCadenceAsTheFunctionMadeThem(t *testing.T) {
 	const want = `{"run":{"workflowId":"order-7","runId":"run-1"},"withStart":{"workflowId":"order-7","runId":"run-1"},` +
 		`"state":{"state":"paid","at":3},"stateKeys":["state","at"],` +
 		`"described":{"workflowId":"order-7","runId":"run-1","workflowType":"OrderFlow","taskList":"orders-tl","status":"CLOSED",` +
-		`"closeStatus":"COMPLETED","startTimeMs":1798000000000,"closeTimeMs":1798000060000,"memo":{"owner":"shop"}},` +
+		`"closeStatus":"COMPLETED","startTimeMs":1798000000000,"closeTimeMs":1798000060000,"memo":{"owner":"shop"},"searchAttributes":{}},` +
 		`"result":{"total":9},"nothing":true}`
 	if !sameJSON(t, body, want) {
 		t.Fatalf("the function answered\n %s\nwant\n %s", body, want)

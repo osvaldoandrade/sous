@@ -41,7 +41,7 @@ func TestAModuleTalksToWorkflows(t *testing.T) {
 		Answer: []byte(`{"state":"paid"}`),
 		Description: domain.WorkflowDescription{
 			WorkflowID: "order-7", RunID: "run-1", WorkflowType: "OrderFlow", TaskList: "tl", Status: domain.WorkflowClosed,
-			CloseStatus: &closed, StartTimeMS: 7, Memo: map[string]json.RawMessage{},
+			CloseStatus: &closed, StartTimeMS: 7, Memo: map[string]json.RawMessage{}, SearchAttributes: map[string]json.RawMessage{},
 		},
 	}
 	g := newGuest()
@@ -70,7 +70,7 @@ func TestAModuleTalksToWorkflows(t *testing.T) {
 		"the start":             {run, `{"workflowId":"order-7","runId":"run-1"}`},
 		"the signal with start": {withStart, `{"workflowId":"order-7","runId":"run-1"}`},
 		"the query":             {state, `{"state":"paid"}`},
-		"the description":       {described, `{"workflowId":"order-7","runId":"run-1","workflowType":"OrderFlow","taskList":"tl","status":"CLOSED","closeStatus":"TERMINATED","startTimeMs":7,"closeTimeMs":null,"memo":{}}`},
+		"the description":       {described, `{"workflowId":"order-7","runId":"run-1","workflowType":"OrderFlow","taskList":"tl","status":"CLOSED","closeStatus":"TERMINATED","startTimeMs":7,"closeTimeMs":null,"memo":{},"searchAttributes":{}}`},
 	} {
 		if got, _ := mem.buf(t, tc.at); got != tc.want {
 			t.Errorf("%s answered %s, want %s", name, got, tc.want)
