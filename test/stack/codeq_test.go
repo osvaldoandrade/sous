@@ -3,8 +3,11 @@
 package stack
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -195,4 +198,151 @@ func TestASubscriptionFollowsItsChangesOnTheRealQueue(t *testing.T) {
 
 	in.api(http.StatusNoContent, http.MethodDelete, path, nil, nil)
 	in.api(http.StatusNotFound, http.MethodGet, path, nil, nil)
+}
+
+// codeqTokenOf exchanges the API key that the variable name holds for a
+// codeQ token at the real Tikti.
+func codeqTokenOf(t *testing.T, name string) string {
+	t.Helper()
+	form := url.Values{"grant_type": {"client_credentials"}, "client_secret": {stackEnv(t, name)}}
+	resp, err := http.PostForm(stackEnv(t, "SOUS_STACK_TIKTI_URL")+"/v1/oauth2/token", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.AccessToken == "" {
+		t.Fatalf("Tikti gave no token for the codeQ key in %s (%d, %v)", name, resp.StatusCode, err)
+	}
+	return out.AccessToken
+}
+
+// queuedTask is a task of the installation's queues as codeQ answers it.
+type queuedTask struct {
+	Status    string `json:"status"`
+	Location  string `json:"lastKnownLocation"`
+	Attempts  int    `json:"attempts"`
+	Deferrals int    `json:"deferrals"`
+	Error     string `json:"error"`
+}
+
+// invokeAsync queues an invocation of a function and returns its activation.
+func (in *installation) invokeAsync(name string, event any) string {
+	in.t.Helper()
+	var queued struct {
+		ID string `json:"activation_id"`
+	}
+	in.api(http.StatusAccepted, http.MethodPost, in.functionPath(name)+":invoke", map[string]any{
+		"mode": "async", "ref": map[string]any{"alias": "prod"}, "event": event,
+	}, &queued)
+	return queued.ID
+}
+
+// taskOf waits until the activation has the status wanted and returns the
+// task of its invocation on the installation's queue, read from codeQ with
+// the installation's own key: the ID of the task is the request ID.
+func (in *installation) taskOf(platformToken, activationID, status string) (string, queuedTask) {
+	in.t.Helper()
+	var record struct {
+		Status    string `json:"status"`
+		RequestID string `json:"request_id"`
+	}
+	in.eventually("activation "+activationID+" ended with "+status, func() error {
+		code, _, answer := in.request(http.MethodGet, in.control+"/v1/tenants/"+in.tenant+"/activations/"+activationID, nil, nil)
+		record.Status, record.RequestID = "", ""
+		_ = json.Unmarshal(answer, &record)
+		if code != http.StatusOK || record.Status != status || record.RequestID == "" {
+			return fmt.Errorf("%d %s", code, answer)
+		}
+		return nil
+	})
+	var task queuedTask
+	in.eventually("task "+record.RequestID+" settled on codeQ", func() error {
+		code, answer := codeq(in.t, platformToken, http.MethodGet, "/tasks/"+record.RequestID, nil)
+		task = queuedTask{}
+		if err := json.Unmarshal(answer, &task); err != nil || code != http.StatusOK {
+			return fmt.Errorf("%d %s", code, answer)
+		}
+		if task.Status != "COMPLETED" && task.Status != "FAILED" {
+			return fmt.Errorf("the task is %s", task.Status)
+		}
+		return nil
+	})
+	return record.RequestID, task
+}
+
+// oneAtATime publishes a function that runs once at a time in an invoker,
+// keeps it busy for ms milliseconds and counts its runs.
+func (in *installation) oneAtATime(name string, ms int) {
+	in.t.Helper()
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name}, nil)
+	manifest := `{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default",
+ "limits":{"timeoutMs":20000,"memoryMb":64,"maxConcurrency":1},
+ "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del","incr"]},"codeq":{"publishTopics":["e2e.*"]},"http":{"allowHosts":[],"timeoutMs":1000}}}`
+	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	var draft struct {
+		ID string `json:"draft_id"`
+	}
+	in.api(http.StatusOK, http.MethodPut, in.functionPath(name)+"/draft", map[string]any{
+		"files": map[string]string{"function.js": encode(busyFor(ms, "e2e:"+name)), "manifest.json": encode(manifest)},
+	}, &draft)
+	in.api(http.StatusCreated, http.MethodPost, in.functionPath(name)+"/versions", map[string]any{
+		"draft_id": draft.ID, "alias": "prod",
+		"config": map[string]any{"timeout_ms": 20000, "max_concurrency": 1, "authz": map[string]any{
+			"invoke_http_roles": []string{"cs:function:invoke:http", "cs:function:invoke:api"},
+		}},
+	}, nil)
+}
+
+// Queued work that finds its function at max_concurrency goes back to the
+// real codeQ and runs when there is room. Going back is not a delivery that
+// codeQ counts: the task of each invocation was delivered once when it ran,
+// and codeQ knows of the one that went back how often it did.
+func TestQueuedWorkWithoutRoomDoesNotUseUpADelivery(t *testing.T) {
+	in := install(t)
+	name := fmt.Sprintf("single_%d", time.Now().UnixNano())
+	in.oneAtATime(name, 2500)
+
+	first, second := in.invokeAsync(name, map[string]any{}), in.invokeAsync(name, map[string]any{})
+	platform := codeqTokenOf(t, "SOUS_STACK_PLATFORM_CREDENTIAL")
+	deferrals := 0
+	for _, id := range []string{first, second} {
+		request, task := in.taskOf(platform, id, "success")
+		if task.Status != "COMPLETED" || task.Attempts != 1 {
+			t.Errorf("task %s of activation %s ended as %+v, want it completed at its first delivery", request, id, task)
+		}
+		deferrals += task.Deferrals
+	}
+	if deferrals == 0 {
+		t.Error("neither invocation went back to the queue for lack of room, or codeQ does not know that one did")
+	}
+	if n := in.count(name); n != 2 {
+		t.Fatalf("the function ran %d times, want 2", n)
+	}
+}
+
+// codeQ takes a task only under a topic whose name it accepts. A function
+// that publishes to another one fails, and its failure says why in codeQ's
+// words: nothing else tells the tenant what is wrong with the topic.
+func TestAPublishThatCodeQRefusesSaysWhy(t *testing.T) {
+	in := install(t)
+	name := fmt.Sprintf("sender_%d", time.Now().UnixNano())
+	in.create(name, publishing("e2e.orders/new"))
+	var got struct {
+		Status string `json:"status"`
+		Error  struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	status, _, answer := in.request(http.MethodPost, in.control+"/v1/tenants/"+in.tenant+in.functionPath(name)+":invoke",
+		map[string]any{"ref": map[string]any{"alias": "prod"}, "event": map[string]any{"id": "1"}}, nil)
+	if err := json.Unmarshal(answer, &got); err != nil || status != http.StatusOK {
+		t.Fatalf("the invocation answered %d %s", status, answer)
+	}
+	if got.Status != "error" || !strings.Contains(string(answer), "CS_CODEQ_PUBLISH_FAILED") || !strings.Contains(string(answer), "codeQ refused it: invalid 'command'") {
+		t.Fatalf("the function that published to a topic codeQ does not take ended as %s", answer)
+	}
 }
