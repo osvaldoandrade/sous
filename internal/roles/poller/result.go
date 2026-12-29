@@ -15,15 +15,22 @@ import (
 func (p *poller) awaitResult(ctx context.Context, inv domain.InvocationRequest) {
 	// The activity was accepted, so removing its binding does not abandon it.
 	ctx = context.WithoutCancel(ctx)
+	if err := p.completeActivity(ctx, p.invoke(ctx, inv)); err != nil {
+		p.logger.Warn(ctx, "cadence did not accept the result of activation "+inv.ActivationID+": "+err.Error())
+	}
+}
+
+// invoke runs the function of an activity on the invoker and returns its
+// outcome. An invocation that could not run is an outcome too: the error
+// InvokeFailed.
+func (p *poller) invoke(ctx context.Context, inv domain.InvocationRequest) domain.InvocationResult {
 	res, err := p.invoker.Invoke(ctx, inv)
 	if err != nil {
 		p.logger.Warn(ctx, "activation "+inv.ActivationID+" did not run: "+err.Error())
 		res = domain.InvocationResult{Status: "error", Error: &domain.InvocationError{Type: "InvokeFailed", Message: err.Error()}}
 	}
 	res.ActivationID = inv.ActivationID
-	if err := p.completeActivity(ctx, res); err != nil {
-		p.logger.Warn(ctx, "cadence did not accept the result of activation "+inv.ActivationID+": "+err.Error())
-	}
+	return res
 }
 
 // completeActivity reports a result to Cadence and forgets the delivery of
@@ -66,7 +73,7 @@ func (p *poller) respondCompleted(ctx context.Context, info taskInfo, response *
 	payload, encErr := encodeActivityPayload(info.OutputCodec, response)
 	if encErr != nil {
 		p.logger.Warn(ctx, "codec encode failed: "+encErr.Error())
-		if err := p.client.RespondActivityFailed(ctx, info.TaskToken, "codec_encode_failed", []byte(encErr.Error())); err != nil {
+		if err := p.client.RespondActivityFailed(ctx, info.TaskToken, reasonCodecEncode, []byte(encErr.Error())); err != nil {
 			return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond failed", err)
 		}
 		return nil
@@ -87,6 +94,10 @@ func (p *poller) respondFailed(ctx context.Context, taskToken []byte, status str
 	}
 	return nil
 }
+
+// reasonCodecEncode is the reason an activity is failed with when the
+// binding's output codec cannot encode the response of its function.
+const reasonCodecEncode = "codec_encode_failed"
 
 // failureReason is the reason an activity whose function ended with status
 // is failed with.

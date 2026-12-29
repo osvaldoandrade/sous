@@ -72,6 +72,9 @@ interface CsCadenceSource {
   activityType: string;
   workflowType: string;
   attempt: number;
+  /** true in a local activity of a workflow, which the poller runs in the
+   * decision task that asks for it; left out in a task of Cadence. */
+  local?: boolean;
 }
 
 /** The source of each type of trigger, by its type, as the host contract
@@ -478,7 +481,7 @@ declare namespace cs {
     /** Records details, as JSON, as the progress of the activity. Throws
      * CS_CADENCE_CANCELED once the workflow asked to cancel the activity,
      * and CS_CADENCE_HEARTBEAT_FAILED when Cadence cannot be told. Only
-     * when the trigger is "cadence". */
+     * when the trigger is "cadence". Does nothing in a local activity. */
     function heartbeat(details?: unknown): void;
     /** Starts a run of a workflow and returns it. Throws CS_ALREADY_EXISTS
      * when an open run holds the workflow ID, or workflowIdReusePolicy

@@ -20,10 +20,10 @@ import (
 // ActivityMap), replays it against the history of the run in process
 // (internal/cadence/workflow) and answers Cadence with its decisions, or with
 // RespondDecisionTaskFailed when it could not decide. A query task, which
-// the same long poll takes, gets the answer to its query. A workflow may name
-// a domain other than its run's only when the binding's tenant owns it.
+// the same long poll takes, gets the answer to its query. The local
+// activities of a workflow run within its decision task, whose time counts
+// from when the poll returned (executor).
 func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}) {
-	exec := &workflow.Executor{OtherDomain: p.ownedBy(binding.Tenant)}
 	for takeSlot(ctx, sem) {
 		task, err := p.client.PollDecisionTask(ctx, pollRequest(binding))
 		if err != nil {
@@ -36,7 +36,7 @@ func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBind
 			releaseSlot(sem)
 			continue
 		}
-		p.answerDecision(ctx, binding, exec, task)
+		p.answerDecision(ctx, binding, p.executor(binding, task, p.now()), task)
 		releaseSlot(sem)
 	}
 }

@@ -18,7 +18,7 @@ The second argument of the handler, or the `ctx` of the request a cs-wasm functi
 | `http` | A request to `/v1/web/...` on the HTTP gateway | The request as an HTTP API payload, version 2.0: `version`, `routeKey`, `rawPath`, `rawQueryString`, `headers` (without `Authorization`), `requestContext.http` (`method`, `path`), `body` in base64, `isBase64Encoded: true` | `path`, `traceparent`, and `parent_activation_id` when another function made the request |
 | `schedule` | A tick of a schedule | The `payload` of the schedule | `schedule_name`, `tick_id` |
 | `subscription` | A message of a codeQ topic a subscription binds | The message decoded from JSON, or a string when it is not JSON | `binding`, `topic`, `envelope_id`, `delivery` |
-| `cadence` | A task of a Cadence activity a worker binding takes | `{type: "cadence.activity", cadence: {...}, input: {raw_base64, codec, content_type}}`; the input is not decoded | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt` |
+| `cadence` | A task of a Cadence activity a worker binding takes, or a local activity of a workflow | `{type: "cadence.activity", cadence: {...}, input: {raw_base64, codec, content_type}}`; the input is not decoded | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt`, and `local`, `true`, in a local activity |
 | `invoke` | A call of [`cs.invoke`](#calling-another-function) by another function of the tenant | The event of the call, as JSON; `null` when it has none | `parent_activation_id`, `root_activation_id`, `depth` |
 
 Queued work — an async API call, a tick, a message of a subscription — also carries `attempt`, the number of the attempt from 1, and from the second attempt on `retry_of`, the activation of the first. No trigger has the type `codeq`: a message of a codeQ topic reaches a function as `subscription`, and a queued API call keeps `api`. The name is reserved.
@@ -282,9 +282,9 @@ Source: `spec/cs.host.v1.json`.
       "source": ["parent_activation_id", "root_activation_id", "depth"]
     },
     "cadence": {
-      "from": "A task of a Cadence activity that a worker binding takes (internal/roles/poller/activity.go).",
-      "event": "{type: \"cadence.activity\", cadence: {domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt}, input: {raw_base64, codec, content_type}}. The input is not decoded: raw_base64 holds the bytes Cadence delivered.",
-      "source": ["domain", "tasklist", "workflowId", "runId", "activityId", "activityType", "workflowType", "attempt"]
+      "from": "A task of a Cadence activity that a worker binding takes (internal/roles/poller/activity.go), or a local activity of a workflow, which the poller runs in the decision task that asks for it (internal/roles/poller/local.go).",
+      "event": "{type: \"cadence.activity\", cadence: {domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt, local}, input: {raw_base64, codec, content_type}}. The input is not decoded: raw_base64 holds the bytes Cadence delivered, or those the workflow gave a local activity. local is there, and true, in a local activity alone.",
+      "source": ["domain", "tasklist", "workflowId", "runId", "activityId", "activityType", "workflowType", "attempt", "local"]
     },
     "codeq": {
       "produced": false,
@@ -646,7 +646,7 @@ Source: `spec/cs.host.v1.json`.
       }
     },
     "cadence.heartbeat": {
-      "description": "Records details, as JSON, as the progress of the Cadence activity the invocation runs. The invoker sends at most cs_cadence_poller.heartbeat.max_per_second heartbeats of an activity a second; a call that comes sooner returns at once.",
+      "description": "Records details, as JSON, as the progress of the Cadence activity the invocation runs. The invoker sends at most cs_cadence_poller.heartbeat.max_per_second heartbeats of an activity a second; a call that comes sooner returns at once. In a local activity of a workflow, which is no task of Cadence's, the call records nothing and returns.",
       "capability": { "trigger": "cadence" },
       "args": [{ "name": "details", "optional": true, "description": "Any JSON value." }],
       "result": "Nothing.",

@@ -97,9 +97,9 @@
       "source": ["parent_activation_id", "root_activation_id", "depth"]
     },
     "cadence": {
-      "from": "A task of a Cadence activity that a worker binding takes (internal/roles/poller/activity.go).",
-      "event": "{type: \"cadence.activity\", cadence: {domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt}, input: {raw_base64, codec, content_type}}. The input is not decoded: raw_base64 holds the bytes Cadence delivered.",
-      "source": ["domain", "tasklist", "workflowId", "runId", "activityId", "activityType", "workflowType", "attempt"]
+      "from": "A task of a Cadence activity that a worker binding takes (internal/roles/poller/activity.go), or a local activity of a workflow, which the poller runs in the decision task that asks for it (internal/roles/poller/local.go).",
+      "event": "{type: \"cadence.activity\", cadence: {domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt, local}, input: {raw_base64, codec, content_type}}. The input is not decoded: raw_base64 holds the bytes Cadence delivered, or those the workflow gave a local activity. local is there, and true, in a local activity alone.",
+      "source": ["domain", "tasklist", "workflowId", "runId", "activityId", "activityType", "workflowType", "attempt", "local"]
     },
     "codeq": {
       "produced": false,
@@ -461,7 +461,7 @@
       }
     },
     "cadence.heartbeat": {
-      "description": "Records details, as JSON, as the progress of the Cadence activity the invocation runs. The invoker sends at most cs_cadence_poller.heartbeat.max_per_second heartbeats of an activity a second; a call that comes sooner returns at once.",
+      "description": "Records details, as JSON, as the progress of the Cadence activity the invocation runs. The invoker sends at most cs_cadence_poller.heartbeat.max_per_second heartbeats of an activity a second; a call that comes sooner returns at once. In a local activity of a workflow, which is no task of Cadence's, the call records nothing and returns.",
       "capability": { "trigger": "cadence" },
       "args": [{ "name": "details", "optional": true, "description": "Any JSON value." }],
       "result": "Nothing.",
