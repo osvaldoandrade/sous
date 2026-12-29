@@ -21,9 +21,10 @@ const (
 	// requestTimeout bounds a call beyond the time it asked codeQ to wait.
 	requestTimeout = 15 * time.Second
 	// defaultClaimWait is how long codeQ holds a claim when a topic has no
-	// task. A consumer that stops waits for the claim it made (claimTask), so
-	// this is also how long that may take: a longer wait would save requests
-	// and slow every change of a subscription and every stop of an invoker.
+	// task; it answers at once when one arrives. A consumer that stops waits
+	// for the claim it made (claimTask), so this is also how long that may
+	// take: a longer wait would save requests and slow every change of a
+	// subscription and every stop of an invoker.
 	defaultClaimWait = 2 * time.Second
 	// claimMargin is how much later than its wait the answer to a claim is
 	// still waited for by a consumer that stops.
