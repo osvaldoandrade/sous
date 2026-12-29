@@ -40,6 +40,12 @@
 //	its own (Wiring.IsolatePython): it sees its scratch directory and its
 //	own processes, has no network, and runs as an unprivileged user. See
 //	sandbox_linux.go.
+//
+//	An interpreter ends with the process that started it. On Linux the
+//	system ends it (parent_linux.go). Elsewhere a thread of the interpreter
+//	watches for the end of that process and ends the interpreter
+//	(parent_other.go): like the hook, it runs in the process of the function
+//	and holds as far as the function lets it.
 package python
 
 import (

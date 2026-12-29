@@ -76,8 +76,8 @@ func startInterpreter(ctx context.Context, python3 string, where place, run *int
 	p.child.meter = meter
 	run.cmd = interpreter(cmdCtx, python3, where.workDir(), run, p.stdout, p.stderr, br.interpreterFiles())
 	// The interpreter ends with the process that started it, even if it left
-	// that process's group: run holds the thread that starts it for as long
-	// as it lives.
+	// that process's group (runTiedToParent): run holds the thread that
+	// starts it for as long as it lives.
 	go func() {
 		defer close(p.exited)
 		p.err = where.run(run.cmd, p.child)

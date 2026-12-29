@@ -29,3 +29,10 @@ func runTiedToParent(cmd *exec.Cmd, c *child) error {
 	c.runs(cmd.Process.Pid)
 	return collect(cmd, c)
 }
+
+// watchesParent says that the interpreter does not watch for the end of the
+// process that started it: the system ends it with that process.
+const watchesParent = false
+
+// parentWatchSource is empty: see watchesParent.
+func parentWatchSource(int) string { return "" }
