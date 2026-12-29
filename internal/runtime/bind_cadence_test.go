@@ -123,3 +123,28 @@ export default function() {
 		t.Fatalf("out = %+v, %+v", out, out.Error)
 	}
 }
+
+// A local activity of a workflow is no task of Cadence's: its invocation has
+// no task token, and its heartbeats do nothing, so that a function written
+// to send them runs as a local activity too. Nothing reaches Cadence, and an
+// invoker that does not reach Cadence runs it all the same.
+func TestTheHeartbeatOfALocalActivityDoesNothing(t *testing.T) {
+	for name, cadence := range map[string]CadenceProvider{"an invoker that reaches Cadence": &recordingCadence{cancel: true}, "one that does not": nil} {
+		req := invocationReq("cadence", map[string]any{}, time.Now().Add(2*time.Second))
+		req.Trigger.Source = map[string]any{"activityId": "local-0", "local": true}
+		out := New(Wiring{Cadence: cadence}, nil).Execute(t.Context(), buildBundle(t, baseManifest(), heartbeating), req)
+		if out.Status != "success" || out.Result == nil || out.Result.Body != "done" {
+			t.Fatalf("%s: out = %+v, %+v", name, out, out.Error)
+		}
+		if recorder, ok := cadence.(*recordingCadence); ok && len(recorder.recorded()) != 0 {
+			t.Fatalf("%s: the heartbeats %q reached Cadence", name, recorder.recorded())
+		}
+	}
+	// What marks the invocation is the source of a Cadence trigger alone.
+	req := invocationReq("http", map[string]any{}, time.Now().Add(2*time.Second))
+	req.Trigger.Source = map[string]any{"local": true}
+	out := New(Wiring{Cadence: &recordingCadence{}}, nil).Execute(t.Context(), buildBundle(t, baseManifest(), heartbeating), req)
+	if out.Status != "error" || !strings.Contains(out.Error.Message, "cadence heartbeat only for cadence trigger") {
+		t.Fatalf("under another trigger: %+v, %+v", out, out.Error)
+	}
+}

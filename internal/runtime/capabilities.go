@@ -99,12 +99,13 @@ func CadenceDomainCheck(caps *domain.ManifestCadenceCaps) func(call, cadenceDoma
 
 // HeartbeatCheck is the check every runtime applies to a heartbeat of the
 // invocation req: only a Cadence activity sends one, by the token of its
-// task.
+// task. A local activity of a workflow has no task and so no token: its
+// heartbeats are allowed, and record nothing (Host.Heartbeat).
 func HeartbeatCheck(req domain.InvocationRequest) error {
 	if req.Trigger.Type != "cadence" {
 		return cserrors.New(cserrors.CSRuntimeCapDenied, "cadence heartbeat only for cadence trigger")
 	}
-	if len(req.CadenceTaskToken) == 0 {
+	if len(req.CadenceTaskToken) == 0 && !req.LocalActivity() {
 		return cserrors.New(cserrors.CSCadenceHBFailed, "cadence heartbeat: the invocation has no task token")
 	}
 	return nil

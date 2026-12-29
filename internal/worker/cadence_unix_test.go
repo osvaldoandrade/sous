@@ -190,3 +190,32 @@ func TestAHeartbeatOfAModuleFailsInItsProcessAsInTheInvoker(t *testing.T) {
 		})
 	}
 }
+
+// The heartbeats of a local activity of a workflow, which has no task in
+// Cadence, do nothing in a process of its own either: the function runs to
+// its end and nothing reaches Cadence. The invoker records none for such an
+// invocation, whatever a process asks.
+func TestTheHeartbeatOfALocalActivityDoesNothing(t *testing.T) {
+	cadence := &taskCadence{cancelAfter: 1}
+	h := newHarness(t, func(cfg *Config) { cfg.Cadence = cadence })
+	job := activityJob(t, `export default function() {
+  cs.cadence.heartbeat({ step: 1 });
+  cs.cadence.heartbeat({ step: 2 });
+  return { statusCode: 200, body: "ran to its end" };
+}`)
+	job.Request.CadenceTaskToken = nil
+	job.Request.Trigger.Source = map[string]any{"activityId": "local-0", "local": true}
+	out := h.run(t.Context(), t, job)
+	if out.Status != "success" || out.Result == nil || out.Result.Body != "ran to its end" {
+		t.Fatalf("outcome = %s %+v", out.Status, out.Error)
+	}
+	if err := allowed(job, callMessage{Op: opCadenceHeartbeat}); err != nil {
+		t.Fatalf("the invoker refuses the heartbeat of a local activity: %v", err)
+	}
+	if reply, err := h.pool.heartbeat(t.Context(), job.Request, []byte(`{"step":3}`)); err != nil || reply != "" {
+		t.Fatalf("the invoker answered the heartbeat of a local activity with %q, %v", reply, err)
+	}
+	if got := cadence.heartbeats(); len(got) != 0 {
+		t.Fatalf("the heartbeats %q reached Cadence", got)
+	}
+}

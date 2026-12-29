@@ -122,6 +122,34 @@ func TestAFunctionThatCallsAnotherWaits(t *testing.T) {
 	}
 }
 
+// A local activity of a workflow is told by the source of its Cadence
+// trigger, also once its request crossed to another process as JSON; its
+// caller waits, as that of any Cadence activity does.
+func TestALocalActivityIsToldByItsTrigger(t *testing.T) {
+	local := InvocationRequest{Trigger: Trigger{Type: "cadence", Source: map[string]any{"activityId": "local-0", "local": true}}}
+	raw, err := json.Marshal(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crossed InvocationRequest
+	if err := json.Unmarshal(raw, &crossed); err != nil {
+		t.Fatal(err)
+	}
+	if !local.LocalActivity() || !crossed.LocalActivity() || !crossed.CallerWaits() {
+		t.Fatalf("a local activity: %v, across a process %v, whose caller waits %v", local.LocalActivity(), crossed.LocalActivity(), crossed.CallerWaits())
+	}
+	for name, other := range map[string]Trigger{
+		"a task of Cadence":    {Type: "cadence", Source: map[string]any{"activityId": "act-0"}},
+		"a source that is not": {Type: "cadence", Source: map[string]any{"local": "true"}},
+		"another trigger":      {Type: "http", Source: map[string]any{"local": true}},
+		"no source":            {Type: "cadence"},
+	} {
+		if (InvocationRequest{Trigger: other}).LocalActivity() {
+			t.Errorf("%s counts as a local activity", name)
+		}
+	}
+}
+
 // The configuration of a version names capabilities.invoke when the
 // manifest lists functions under it, and only then, so that the
 // configurations of manifests without it keep the form, and the signatures,
