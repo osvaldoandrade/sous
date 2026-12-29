@@ -103,6 +103,17 @@ resource.setrlimit(resource.RLIMIT_CPU, (resource.RLIM_INFINITY, resource.RLIM_I
 	}
 }
 
+// busyThreads is how many threads a function of these tests keeps busy to use
+// its processor time before its deadline. A machine shares its processors
+// among the threads that want one, so the share of the function is that of
+// its threads among them all: with one for each processor, a machine with ten
+// times as many threads of other work gave the function less than a
+// processor, and its deadline came first. The number does not follow the
+// processors of the machine, so that what the threads hold does not either:
+// on Linux their stacks count as memory of the function, and the functions
+// ask for small ones (threading.stack_size).
+const busyThreads = 64
+
 // A function that keeps several threads busy uses its processor time before
 // its deadline, and the system ends it.
 func TestAFunctionIsEndedAtItsProcessorTime(t *testing.T) {
@@ -112,27 +123,24 @@ func TestAFunctionIsEndedAtItsProcessorTime(t *testing.T) {
 		t.Skipf("with %d processors the deadline comes first", goruntime.NumCPU())
 	}
 	// hashlib releases the interpreter's lock while it works, so each thread
-	// uses a processor of its own. There are as many as the machine has
-	// processors: a machine busy with other work gives the function its
-	// share by its threads.
+	// uses a processor of its own.
 	burns := fmt.Sprintf(`
 import hashlib, threading
 block = bytes(64 << 20)
 def burn():
     while True:
         hashlib.sha256(block).digest()
+threading.stack_size(1 << 18)
 for _ in range(%d):
     threading.Thread(target=burn, daemon=True).start()
 threading.Event().wait()
-`, goruntime.NumCPU())
+`, busyThreads)
 	manifest := defaultManifest()
 	manifest.Limits.MemoryMB = 512
 	manifest.Limits.TimeoutMS = 30000
 	started := time.Now()
-	// 10 s of deadline allow 11 s of processor time, which four threads use
-	// in about three on a machine that does nothing else. A shorter deadline
-	// leaves a loaded machine no room: 4 s of processor time within 3 s are
-	// more than it gives.
+	// 10 s of deadline allow 11 s of processor time, which four processors
+	// give in about three seconds on a machine that does nothing else.
 	out := r.Execute(context.Background(), buildPyBundle(t, manifest, burns), defaultInvocation(10*time.Second))
 	elapsed := time.Since(started)
 	if out.Status != "error" || out.Error == nil || out.Error.Type != rt.ErrorTypeCPULimit {
