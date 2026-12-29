@@ -124,7 +124,8 @@ replays a workflow against the history of its run for each decision task
 of a workflow binding, and runs the activities it schedules, through an
 activity binding, on an invoker. The workflow API, `cs.workflow`, schedules activities (with
 timeouts and retry policies, one at a time or several with
-`Promise.all`) and cancels them, starts and cancels durable timers,
+`Promise.all`) and cancels them, runs local activities within a decision
+task, starts and cancels durable timers,
 waits for signals, records side effects, answers queries, learns that
 someone asked to cancel the run, and completes, fails or cancels the run.
 It also starts child workflows, signals other runs and asks Cadence to
@@ -137,7 +138,7 @@ domains of its tenant, signals, queries, cancels and terminates their
 runs, and waits for their results
 ([Workflow Clients](Programming-Model-Workflow-Clients)).
 
-Local activities are not implemented. [Programming Model: Workflows](Programming-Model-Workflows)
+[Programming Model: Workflows](Programming-Model-Workflows)
 describes what exists, and [Building a Workflow](Tutorial-Building-a-Workflow)
 runs a workflow end to end on a local Cadence.
 

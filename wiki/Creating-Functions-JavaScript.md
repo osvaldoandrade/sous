@@ -171,7 +171,7 @@ These fields are stable: the invoker will add new fields over time, but the v0.1
 | `api` | `path`, `mode` (`"sync"` or `"async"`) |
 | `schedule` | `schedule_name`, `tick_id` |
 | `subscription` | `binding`, `topic`, `envelope_id` (the id of the message on codeQ), `delivery` (how often codeQ has handed the message out, starting at 1) |
-| `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt` (`0` for the first) |
+| `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt` (`0` for the first), and `local` (`true`) when the function runs as a [local activity](Programming-Model-Workflows#executelocalactivityactivitytype-input-options) of a workflow |
 | `invoke` | `parent_activation_id` (the activation of the calling function), `root_activation_id` (the first activation of the chain of calls), `depth` (how many calls of `cs.invoke` lead to this one from there, `1` for a function an HTTP request's function called) |
 
 Queued work (an async API call, a tick of a schedule, a message of a subscription) also carries `attempt`, the number of the attempt starting at 1, and from the second attempt on `retry_of`, the activation id of the first attempt. A handler can use `ctx.trigger.source.attempt` to tell a first run from a retry. The retry policy itself is not passed to the function.

@@ -65,6 +65,60 @@ When the activity does not complete, the promise rejects with an `Error` whose m
 
 The promise has the method `cancel()`, which cancels the activity (see [Canceling an activity](#canceling-an-activity)).
 
+### `executeLocalActivity(activityType, input, options)`
+
+Runs an activity as a local activity and returns a promise of its result, shaped as the result of `scheduleActivity`: for a Sous function its response, `{ statusCode, headers, body }`. Cadence schedules nothing for a local activity: the poller that runs the decision task invokes the function itself, while the task is open, and the task records the outcome in the history, in a `MarkerRecorded` event named `LocalActivity`. A replay settles the promise from the marker, at the point of the history where the marker is, and does not run the function again.
+
+The function is the one a `scheduleActivity` with the same activity type and task list would run: the one that the activity binding of that task list, in the run's domain, maps the type to, with that binding's codecs. It runs on an invoker, as the function of any activity does, and sees `ctx.trigger.source.activityId` `local-<n>` and `ctx.trigger.source.local` `true`. `input` is sent as JSON. The local activities of a run get the IDs `local-0`, `local-1`, ... in the order the function asks for them.
+
+`options` may hold:
+
+| Option | Meaning |
+|---|---|
+| `taskList` | The task list whose activity binding maps the activity type. Default: the workflow's. |
+| `startToCloseTimeoutSeconds` | How long the function may run. |
+
+A local activity ends within its decision task. Its function must end by the earliest of three times: its own timeout, `startToCloseTimeoutSeconds`, and the time the decision task leaves. A decision task has the timeout the run was started with (`TaskStartToCloseTimeout`), counted from the moment the poller took the task; a fifth of it, two seconds at most, is kept to answer Cadence, and the local activities have the rest. A run started with a decision task timeout of ten seconds leaves the local activities of each decision task eight.
+
+When the local activity does not complete, the promise rejects with the `Error` of an activity, whose message names the local activity:
+
+| Property | Value |
+|---|---|
+| `activityId` | `local-<n>` |
+| `activityType` | The type asked for. |
+| `kind` | `"failed"` or `"timedOut"`. |
+| `reason` | For `failed`, what an activity gets: `"error"` when the function threw or could not be run, or a resolution reason such as `"role_missing"`, or `"mapping_not_found"` when no activity binding of the task list maps the type. For `timedOut`, `"START_TO_CLOSE"`: the function did not end in the time above, whichever of the three times came first. |
+| `details` | For `failed`, as for an activity: the invocation's error, `{ type, message }`. None for `timedOut`. |
+
+The marker records a failure as it records a result, so a replay rejects the same way.
+
+```js
+export default async function order(input, ctx) {
+  const rate = await cs.workflow.executeLocalActivity("LookupRate", { currency: input.currency }, { startToCloseTimeoutSeconds: 2 })
+  const charged = await cs.workflow.scheduleActivity("Charge", { amount: input.amount * JSON.parse(rate.body).rate })
+  return JSON.parse(charged.body)
+}
+```
+
+The local activities a function asks for together run at once, and each records its marker when it ends, ahead of the decisions the function makes with its result. One that the function asks for after a result runs in the same decision task.
+
+What a local activity does not have:
+
+- **No `cancel()`.** Its promise settles by how the function ends.
+- **No retry policy.** The function runs once. A workflow that wants another try asks again, after a `sleep` when it should wait; each try is a local activity of its own.
+- **No heartbeat.** `cs.cadence.heartbeat` does nothing in a function that runs as a local activity, and nothing extends the decision task.
+- **No waiting for a worker.** A scheduled activity waits until a worker takes it. A local activity fails at once when the poller polls no activity binding of its task list, or when that binding does not map the type. A binding created or changed counts from the poller's next refresh on (`cs_cadence_poller.refresh_seconds`).
+
+A function that returns, fails the run or continues it as new leaves behind the local activities it asked for and did not await: those not started are not run, and one that runs goes on to its end with nobody to take its outcome. A query runs none.
+
+When a decision task fails or times out after a local activity ended, nothing of it is in the history, and the next attempt asks for the local activity again. The invoker then answers from the record of the activation, which the run, the ID, the activity type, the task list and the input name, and does not run the function a second time. A function whose activation did not finish, because its process died, does run again: write it, like any activity, so that running it twice does no harm.
+
+#### Local activity or activity
+
+A scheduled activity costs an activity task, one more decision task and six events of the history: `ActivityTaskScheduled`, `ActivityTaskStarted` and `ActivityTaskCompleted`, and the three events of the decision task that takes the result. A local activity costs one event and no task, and the workflow goes on in the same decision task.
+
+Use a local activity for short work: a lookup, a validation, a small write, anything that ends well within the decision task timeout. Use `scheduleActivity` when the work may take longer than a few seconds, when Cadence should retry it, when it sends heartbeats or must be cancelable, or when a worker that is not Sous runs it.
+
 ### `sleep(ms)`
 
 Returns a promise that resolves when a Cadence timer fires. The duration is rounded up to whole seconds, and is at least one second. Timers get the IDs `timer-0`, `timer-1`, ...
@@ -246,7 +300,7 @@ Replayed against the same history, the function must schedule the same activitie
 - **I/O belongs to activities.** The executor binds no I/O. The linter also refuses a bare `fetch(`.
 - **Order must not depend on anything outside the history.** Iterate over sorted keys when the order decides what is scheduled.
 
-The [Determinism Linter](Development-Tools-Determinism-Linter) refuses the usual offenders at publish. At replay, the executor checks every activity against the history, and fails the decision task when the activity type at an ID differs from the history's. Other divergences, such as a different order of timers, go unseen; a workflow that changes its decisions needs a new version that running runs do not use (see [Versions and replay](#versions-and-replay)).
+The [Determinism Linter](Development-Tools-Determinism-Linter) refuses the usual offenders at publish. At replay, the executor checks every activity against the history, and fails the decision task when the activity type at an ID differs from the history's; it checks a local activity against its marker the same way. Other divergences, such as a different order of timers, go unseen; a workflow that changes its decisions needs a new version that running runs do not use (see [Versions and replay](#versions-and-replay)).
 
 ## Failures
 
@@ -258,9 +312,9 @@ A workflow can end a decision task, or a run, in four ways, and they mean differ
 
 **Canceling the run.** The function calls `cs.workflow.canceled(details)` and does not catch it: the run closes as canceled. This is the way to end a run that someone asked to cancel (see [Canceling the run](#canceling-the-run)).
 
-**Failing the decision task.** The function throws or rejects with anything else, the history contradicts it, or it passes the executor's limits (10,000 API calls, 5 seconds a run). The poller answers `RespondDecisionTaskFailed`, Cadence records `DecisionTaskFailed`, and schedules the decision task again. The run does not close: it stays where it was until a decision succeeds, someone terminates it, or its execution timeout ends it. This is the answer to a bug. A new version of the workflow fixes the runs that start after it, and a run whose first decision fails; a run that completed its first decision keeps its version, and moves to the fix when it is reset to its first decision (see [Versions and replay](#versions-and-replay)).
+**Failing the decision task.** The function throws or rejects with anything else, the history contradicts it, or it passes the executor's limits (10,000 API calls, 5 seconds of its own code a run; the time it waits for local activities does not count). The poller answers `RespondDecisionTaskFailed`, Cadence records `DecisionTaskFailed`, and schedules the decision task again. The run does not close: it stays where it was until a decision succeeds, someone terminates it, or its execution timeout ends it. This is the answer to a bug. A new version of the workflow fixes the runs that start after it, and a run whose first decision fails; a run that completed its first decision keeps its version, and moves to the fix when it is reset to its first decision (see [Versions and replay](#versions-and-replay)).
 
-An activity that fails rejects its promise. A workflow that does not catch the rejection fails its decision task, again and again, since the replay rejects the same way each time. So a workflow catches the activity failures it expects and decides what follows:
+An activity that fails rejects its promise, and so does a local activity. A workflow that does not catch the rejection fails its decision task, again and again, since the replay rejects the same way each time. So a workflow catches the activity failures it expects and decides what follows:
 
 ```js
 export default async function transfer(input, ctx) {
