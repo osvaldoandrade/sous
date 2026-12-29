@@ -39,6 +39,8 @@ func bindWorkflowAPI(rt *goja.Runtime, a *activation) error {
 
 		"upsertSearchAttributes": a.upsertSearchAttributes,
 		"searchAttributes":       a.readSearchAttributes,
+
+		"executeLocalActivity": a.executeLocalActivity,
 	} {
 		if err := wf.Set(name, a.guarded(name, fn)); err != nil {
 			return err

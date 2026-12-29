@@ -155,10 +155,10 @@ func (a *activation) queryTypes() []string {
 
 // stackTrace is the answer to stackTraceQuery: what the run waits for, one
 // line each, sorted. A line names what the history has not ended yet, by its
-// ID (an activity with its type, a timer, or whatever else the workflow
-// awaits by an ID), a signal the workflow waits for, by its name, or the
-// request to cancel the run. A run whose function has ended waits for
-// nothing.
+// ID (an activity or a local activity with its type, a timer, or whatever
+// else the workflow awaits by an ID), a signal the workflow waits for, by its
+// name, or the request to cancel the run. A run whose function has ended
+// waits for nothing.
 func (a *activation) stackTrace(ended bool) string {
 	if ended {
 		return ""
@@ -182,8 +182,14 @@ func (a *activation) stackTrace(ended bool) string {
 // waitingFor describes what id names: an activity, with its type, a timer, a
 // child workflow or its start, with the child's type, or a signal or a cancel
 // request sent to another run, with the run, as the history or a decision of
-// this task says; id alone for anything else.
+// this task says, or a local activity that has not ended, with its type; id
+// alone for anything else.
 func (a *activation) waitingFor(id string) string {
+	for _, req := range a.asked {
+		if req.ID == id {
+			return "local activity " + id + " (" + req.ActivityType + ")"
+		}
+	}
 	if ev, ok := a.log.scheduled[id]; ok {
 		return "activity " + id + " (" + ev.ActivityType + ")"
 	}
