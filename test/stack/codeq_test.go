@@ -346,3 +346,48 @@ func TestAPublishThatCodeQRefusesSaysWhy(t *testing.T) {
 		t.Fatalf("the function that published to a topic codeQ does not take ended as %s", answer)
 	}
 }
+
+// An invocation that failed for good is a dead letter on codeQ, which an
+// administrator of the installation's tenant can requeue. codeQ delivers the
+// task again as a first delivery and says nothing of the requeue, so Sous
+// takes it for a delivery of work that is already done: it answers with the
+// stored outcome, and the function does not run again.
+func TestARequeuedDeadLetterIsAnsweredFromItsRecord(t *testing.T) {
+	in := install(t)
+	name := fmt.Sprintf("broken_%d", time.Now().UnixNano())
+	counter := "e2e:" + name
+	in.create(name, fmt.Sprintf(`export default async function(event, ctx){
+  if (event && event.read) return { statusCode: 200, body: String(cs.kv.get(%q) || 0) };
+  cs.kv.incr(%q);
+  throw new Error("it always fails");
+}`, counter, counter))
+
+	id := in.invokeAsync(name, map[string]any{})
+	platform, admin := codeqTokenOf(t, "SOUS_STACK_PLATFORM_CREDENTIAL"), codeqTokenOf(t, "SOUS_STACK_PLATFORM_ADMIN_CREDENTIAL")
+	request, task := in.taskOf(platform, id, "error")
+	if task.Status != "FAILED" || task.Location != "DLQ_SET" || task.Attempts != 1 {
+		t.Fatalf("the task of the failed invocation is %+v, want a dead letter after one delivery", task)
+	}
+
+	status, answer := codeq(t, admin, http.MethodPost, "/admin/tasks/"+request+"/requeue", nil)
+	var requeued queuedTask
+	if err := json.Unmarshal(answer, &requeued); err != nil || status != http.StatusOK || requeued.Status != "PENDING" || requeued.Attempts != 0 {
+		t.Fatalf("codeQ answered the requeue with %d %s", status, answer)
+	}
+	// It is delivered again, as the first delivery of a task that has not
+	// failed, and answered as failed again.
+	in.eventually("the requeued task is answered", func() error {
+		code, raw := codeq(t, platform, http.MethodGet, "/tasks/"+request, nil)
+		task = queuedTask{}
+		if err := json.Unmarshal(raw, &task); err != nil || code != http.StatusOK || task.Status != "FAILED" {
+			return fmt.Errorf("%d %s", code, raw)
+		}
+		return nil
+	})
+	if task.Attempts != 1 || task.Deferrals != 0 || task.Location != "DLQ_SET" {
+		t.Fatalf("after the requeue the task is %+v, want it failed again at a first delivery", task)
+	}
+	if n := in.count(name); n != 1 {
+		t.Fatalf("the function ran %d times, want 1: a requeued dead letter runs nothing again", n)
+	}
+}
