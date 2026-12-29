@@ -145,7 +145,7 @@ What the interpreter writes on its descriptors 1 and 2 directly, below `sys.stdo
 | `cs.cadence.signal_workflow(domain, workflow_id, signal_name, input=None, *, run_id=None)`, `cs.cadence.signal_with_start_workflow(...)` | Sends a signal to a run; with a start, starts the run first when the workflow ID has no open run. |
 | `cs.cadence.query_workflow(domain, workflow_id, query_type, args=None, *, run_id=None)` | Asks a run a query, and returns what the workflow answered, decoded from JSON. |
 | `cs.cadence.cancel_workflow(domain, workflow_id, *, run_id=None, cause=None)`, `cs.cadence.terminate_workflow(domain, workflow_id, *, run_id=None, reason=None, details=None)` | Asks a run to cancel itself; ends a run at once. |
-| `cs.cadence.describe_workflow(domain, workflow_id, *, run_id=None)` | What Cadence knows of a run, as a dict: its status, how it closed, its times and its memo. |
+| `cs.cadence.describe_workflow(domain, workflow_id, *, run_id=None)` | What Cadence knows of a run, as a dict: its status, how it closed, its times, its memo and its search attributes. |
 | `cs.cadence.workflow_result(domain, workflow_id, *, run_id=None, timeout_ms=0)` | Waits for a run to close and returns what it completed with, decoded from JSON. |
 | `cs.invoke(ref, event=None, timeout_ms=0)` | Calls another function of the tenant that the manifest lists, and returns what it answered as a `cs.InvokeResponse`. |
 

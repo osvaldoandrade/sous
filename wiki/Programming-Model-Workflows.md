@@ -8,7 +8,7 @@ A Sous workflow is a cs-js function published with `"cadence": { "kind": "workfl
 
 An **activity** is one invocation of a function: it may perform I/O, use every capability its manifest grants, take long, fail and be retried. From the function's point of view it is an invocation like any other, with `ctx.trigger.type` `"cadence"` and the input in `event.input`. See [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities).
 
-A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule or cancel this activity, start or cancel this timer, record this value, start this child workflow, signal or cancel that run, complete, fail or cancel the run, or continue it as new. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
+A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule or cancel this activity, start or cancel this timer, record this value, start this child workflow, signal or cancel that run, set these search attributes of the run, complete, fail or cancel the run, or continue it as new. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
 
 ## Replay
 
@@ -103,7 +103,7 @@ export default async function order(input, ctx) {
 }
 ```
 
-A query is answered once the history is replayed, by the handlers the replay set, from the state it left: the run as it stands after the last event Cadence sent with the query. A handler answers at once and changes nothing in the run: in a handler, every function of `cs.workflow` but `now`, `random` and `setQueryHandler` throws a `TypeError`, because it would decide or wait. A query fails, and its client gets the reason as the error of its query, when the run has no handler for its type, or when the handler throws or returns a promise that rejects or has not settled. Every workflow answers `__stack_trace`, the query of `cadence workflow stack`, with what it waits for. [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#queries) describes how queries reach the poller.
+A query is answered once the history is replayed, by the handlers the replay set, from the state it left: the run as it stands after the last event Cadence sent with the query. A handler answers at once and changes nothing in the run: in a handler, every function of `cs.workflow` but `now`, `random`, `setQueryHandler` and `searchAttributes` throws a `TypeError`, because it would decide or wait. A query fails, and its client gets the reason as the error of its query, when the run has no handler for its type, or when the handler throws or returns a promise that rejects or has not settled. Every workflow answers `__stack_trace`, the query of `cadence workflow stack`, with what it waits for. [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#queries) describes how queries reach the poller.
 
 ### `fail(reason, details)`
 
@@ -138,6 +138,7 @@ Starts a child workflow, a run of `workflowType` whose end Cadence reports to th
 | `workflowIdReusePolicy` | Whether the child may start under the workflow ID of a closed run: `"allowDuplicateFailedOnly"`, `"allowDuplicate"`, `"rejectDuplicate"` or `"terminateIfRunning"`. Default: Cadence's, `allowDuplicateFailedOnly`. |
 | `retryPolicy` | How Cadence retries the child when it fails, written as for an activity. Without it, Cadence does not retry the child. |
 | `cronSchedule` | A cron schedule on which Cadence starts the child again. |
+| `searchAttributes` | The search attributes the child starts with, an object of attribute names, each with its value (see [Search attributes](#search-attributes)). Default: none. A child does not take its parent's. |
 
 The task list and the timeouts of the run are those it started with, as its `WorkflowExecutionStarted` event has them.
 
@@ -184,11 +185,51 @@ Asks Cadence to cancel another run, and returns a promise that resolves once Cad
 
 ### `continueAsNew(input, options)`
 
-Throws an error that, when the workflow function ends with it, closes the run and starts a new run under the same workflow ID, with `input` (as JSON) as its input. The new run has a history of its own. `options` may name another `workflowType`, `taskList`, `executionStartToCloseTimeoutSeconds` or `taskStartToCloseTimeoutSeconds` for the new run; what they leave out is the run's, as its `WorkflowExecutionStarted` event has it. A `catch` that swallows the error also swallows the continuation.
+Throws an error that, when the workflow function ends with it, closes the run and starts a new run under the same workflow ID, with `input` (as JSON) as its input. The new run has a history of its own. `options` may name another `workflowType`, `taskList`, `executionStartToCloseTimeoutSeconds` or `taskStartToCloseTimeoutSeconds` for the new run; what they leave out is the run's, as its `WorkflowExecutionStarted` event has it. The new run keeps the search attributes of the run, those it started with and those the workflow set, unless `options.searchAttributes` names others: that object takes the place of them all, and an empty one leaves the new run none (see [Search attributes](#search-attributes)). A `catch` that swallows the error also swallows the continuation.
+
+### `searchAttributes()`
+
+Returns the search attributes of the run at the point of the replay where the function calls it, as a new object: those the run started with, with those the workflow set up to there, each value decoded from JSON. It decides nothing, so a query handler may call it. See [Search attributes](#search-attributes).
+
+### `upsertSearchAttributes(attributes)`
+
+Sets the search attributes that `attributes` names, each to its value, sent as JSON, and leaves the others of the run as they are. `attributes` is an object of attribute names with one name at least; anything else, an empty object too, throws a `TypeError`. A value of `null` does not remove an attribute: Cadence keeps it as `null`.
+
+```js
+export default async function order(input, ctx) {
+  cs.workflow.upsertSearchAttributes({ CustomKeywordField: "charging", CustomIntField: input.items.length })
+  await cs.workflow.scheduleActivity("Charge", { amount: input.amount })
+  cs.workflow.upsertSearchAttributes({ CustomKeywordField: "charged" })
+  return cs.workflow.searchAttributes()
+}
+```
+
+The upserts of a run are counted in the order the function makes them. A replay finds each in the history by its place and does not decide it again, and reads from the history the values it set. A history whose upsert at that place set other attribute names fails the decision task (`workflow: nondeterministic search attributes at upsert-<n>: ...`). An upsert that Cadence refuses fails the decision task too (see [Search attributes](#search-attributes)).
 
 ### Domains
 
 Cadence knows no tenants: a domain is what it keeps apart. So a workflow may name a domain other than its run's, in `executeChild`, `signalExternal` and `cancelExternal`, only when its tenant owns that domain, as the poller's configuration says (`cs_cadence_poller.tenant_domains`, in the [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). A call that names another domain throws a `TypeError`. The run's own domain, named or left out, is always allowed.
+
+### Search attributes
+
+The search attributes of a run are what Cadence indexes it by, so that runs can be found by them: attribute names, each with a value. Sous sends each value as JSON, as Cadence keeps it, and reads it back from JSON. A run starts with the search attributes its start names: the `searchAttributes` of a function's `cs.cadence.startWorkflow` ([Workflow Clients](Programming-Model-Workflow-Clients)), those of the options of `executeChild`, or those of the run it continues.
+
+A Cadence cluster takes the names registered in it, each with a value of the type of the attribute. A cluster has these by default:
+
+| Name | Value |
+|---|---|
+| `CustomKeywordField` | A string, which a query matches whole. |
+| `CustomStringField` | A string, which a query matches by its words. |
+| `CustomIntField` | An integer. |
+| `CustomDoubleField` | A number. |
+| `CustomBoolField` | `true` or `false`. |
+| `CustomDatetimeField` | A string in RFC 3339, such as `"2026-05-01T12:00:00Z"`. |
+
+An array of values of the type is taken too. An operator of Cadence registers other names; [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#search-attributes) says how to list those of a cluster.
+
+Cadence checks the attributes of an upsert when it takes the decision. For a name the cluster has not registered, a name Cadence keeps for itself, such as `WorkflowType`, or a value of another type than the attribute's, it fails the decision task: the history of the run has a `DecisionTaskFailed` event with the cause `BAD_SEARCH_ATTRIBUTES` and what was wrong, such as `NoSuchField is not a valid search attribute key`. The function cannot catch it, since it happens after the function ran. Cadence records none of the decisions of that task and schedules it again, so the run stays where it was, as it does for a bug (see [Failures](#failures)). The same goes for the `searchAttributes` of `continueAsNew`, with the cause `BAD_CONTINUE_AS_NEW_ATTRIBUTES`.
+
+A workflow reads and sets search attributes; it does not find runs by them. Listing and counting runs is done with the tools of Cadence, on a Cadence with advanced visibility (see [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#search-attributes)). The memo of a run is not part of the workflow API: a function gives it at the start and reads it in a description.
 
 ### Returning
 
