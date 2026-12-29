@@ -29,15 +29,23 @@ func (p *Provider) process(ctx context.Context, o owner, topic string, t task, h
 }
 
 // settle tells codeQ what became of a task: it returns to the queue when its
-// handler failed or asked for a retry, and it is answered otherwise.
+// handler failed, asked for a retry or had no room for it, and it is answered
+// otherwise. Only a return for want of room is not a delivery that codeQ
+// counts.
 func (p *Provider) settle(ctx context.Context, o owner, topic string, t task, outcome messaging.Outcome, handled error) error {
-	delivery := deliveryNumber(t.Attempts)
+	delivery := deliveryNumber(t)
 	switch {
 	case handled != nil:
 		p.logger.Warn(ctx, fmt.Sprintf("task %s of topic %s returned to the queue (delivery %d): %v", t.ID, topic, delivery, handled))
 		return p.client.nack(ctx, o, t.ID, nackDelay(delivery), "handler failed")
-	case outcome.RetryAfter > 0:
+	case outcome.Defer > 0:
 		// codeQ counts in seconds: a shorter wait would be none.
+		counted, err := p.client.deferTask(ctx, o, t.ID, max(outcome.Defer, time.Second), "no room")
+		if counted {
+			p.logger.Warn(ctx, fmt.Sprintf("task %s of topic %s went back for want of room more often than codeQ lets it go uncounted: delivery %d counted", t.ID, topic, delivery))
+		}
+		return err
+	case outcome.RetryAfter > 0:
 		return p.client.nack(ctx, o, t.ID, max(outcome.RetryAfter, time.Second), "retry")
 	default:
 		status, reason := statusCompleted, ""
@@ -70,9 +78,9 @@ func answerObject(outcome messaging.Outcome) any {
 	return json.RawMessage(raw)
 }
 
-// deliveryNumber turns the attempts of a task in hand into its delivery, 1
-// being the first.
-func deliveryNumber(attempts int) int { return (attempts + 1) / attemptsPerDelivery }
+// deliveryNumber is the number of the delivery of a task in hand, 1 being the
+// first: the attempts codeQ counts for it.
+func deliveryNumber(t task) int { return max(t.Attempts, 1) }
 
 // nackDelay is how long a task waits after its nth failed delivery.
 func nackDelay(delivery int) time.Duration {

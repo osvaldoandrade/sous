@@ -60,8 +60,9 @@ func within(wait time.Duration, handle func() (messaging.Outcome, error)) (handl
 // Queued work that finds no room goes back to the queue at once. Its consumer
 // does not wait for room, holding a place in the invoker meanwhile: it takes
 // the next message, of another tenant, at once. Going back is not a failed
-// attempt: nothing ran or was recorded, and the next delivery runs the work
-// as its first attempt.
+// attempt, and not a delivery for the queue to count: nothing ran or was
+// recorded, and the message comes again with the same number and runs the
+// work as its first attempt.
 func TestQueuedWorkWithoutRoomGoesBackToTheQueue(t *testing.T) {
 	for name, take := range noRoom {
 		t.Run(name, func(t *testing.T) {
@@ -77,8 +78,8 @@ func TestQueuedWorkWithoutRoomGoesBackToTheQueue(t *testing.T) {
 			if !ok {
 				t.Fatal("queued work without room waited for it, holding a consumer of the queue and a place in the invoker")
 			}
-			if got.err != nil || got.outcome.Failed || got.outcome.Result != nil || got.outcome.RetryAfter < time.Second/2 {
-				t.Fatalf("the outcome without room = %+v, %v; want the message back in about a second", got.outcome, got.err)
+			if got.err != nil || got.outcome.Failed || got.outcome.Result != nil || got.outcome.Defer < time.Second/2 || got.outcome.RetryAfter != 0 {
+				t.Fatalf("the outcome without room = %+v, %v; want the message back in about a second, uncounted", got.outcome, got.err)
 			}
 			if _, err := b.store.GetActivation(t.Context(), testTenant, req.ActivationID); !errors.Is(err, persistence.ErrNotFound) {
 				t.Fatalf("work that did not run left a record: %v", err)
@@ -94,10 +95,10 @@ func TestQueuedWorkWithoutRoomGoesBackToTheQueue(t *testing.T) {
 			}
 
 			free()
-			outcome := b.deliver(req, 2)
+			outcome, err := b.exec.handleQueued(context.Background(), messaging.Delivery{Number: 1, Deferrals: 1}, req)
 			result, ok := outcome.Result.(domain.InvocationResult)
-			if !ok || outcome.Failed || result.Status != "success" || result.ActivationID != req.ActivationID || b.runs("ctr:job") != 1 {
-				t.Fatalf("the next delivery, with room = %+v; %d runs", outcome, b.runs("ctr:job"))
+			if err != nil || !ok || outcome.Failed || result.Status != "success" || result.ActivationID != req.ActivationID || b.runs("ctr:job") != 1 {
+				t.Fatalf("the same delivery again, with room = %+v, %v; %d runs", outcome, err, b.runs("ctr:job"))
 			}
 			rec, err := b.store.GetActivation(t.Context(), testTenant, req.ActivationID)
 			if err != nil || rec.Trigger.Source["attempt"] != float64(1) {
@@ -120,20 +121,51 @@ func TestATickWithoutRoomGoesBackToTheQueue(t *testing.T) {
 	if !ok {
 		t.Fatal("a tick without room waited for it, holding a consumer of the queue")
 	}
-	if got.err != nil || got.outcome.Failed || got.outcome.Result != nil || got.outcome.RetryAfter <= 0 {
+	if got.err != nil || got.outcome.Failed || got.outcome.Result != nil || got.outcome.Defer <= 0 || got.outcome.RetryAfter != 0 {
 		t.Fatalf("the tick without room = %+v, %v", got.outcome, got.err)
 	}
 	free()
-	outcome := b.tick(tick("tick-1", 2))
+	again := tick("tick-1", 1)
+	again.Deferrals = 1
+	outcome := b.tick(again)
 	if result, ok := outcome.Result.(domain.InvocationResult); !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
 		t.Fatalf("the tick delivered again = %+v", outcome)
 	}
 }
 
+// Work that waits for room stays on the queue for longer every time it goes
+// back: a second, two, four and so on up to five minutes, give or take a
+// fifth. The number of its delivery does not grow meanwhile, and does not
+// decide the wait.
+func TestTheWaitForRoomGrowsWithEveryReturn(t *testing.T) {
+	b := newAdmissionBench(t)
+	defer noRoom["the function runs max_concurrency times"](b)()
+	for _, tc := range []struct {
+		delivery, deferrals int
+		wait                time.Duration
+	}{
+		{1, 0, time.Second},
+		{1, 1, 2 * time.Second},
+		{1, 2, 4 * time.Second},
+		{1, 5, 32 * time.Second},
+		{1, 9, 5 * time.Minute},
+		{1, 900, 5 * time.Minute},
+		// A delivery after failed attempts, which did count, waits no longer
+		// for them.
+		{7, 0, time.Second},
+		{7, 2, 4 * time.Second},
+	} {
+		outcome, err := b.exec.handleQueued(context.Background(), messaging.Delivery{Number: tc.delivery, Deferrals: tc.deferrals}, queued("job"))
+		if err != nil || outcome.RetryAfter != 0 || outcome.Defer < tc.wait*8/10 || outcome.Defer > min(tc.wait*12/10, 5*time.Minute) {
+			t.Errorf("delivery %d after %d returns = %+v, %v; want the message back in about %v", tc.delivery, tc.deferrals, outcome, err, tc.wait)
+		}
+	}
+}
+
 // The consumers of a subscription serve it alone. Work from a subscription
 // that finds no room waits for it in its consumer, holding no place in the
-// invoker meanwhile, and runs once there is room: returning the message would
-// use up the deliveries codeQ allows on the tenant's queue.
+// invoker meanwhile, and runs once there is room: the consumer has no other
+// work to take, and the message runs as soon as its place is free.
 func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
 	for name, take := range noRoom {
 		t.Run(name, func(t *testing.T) {

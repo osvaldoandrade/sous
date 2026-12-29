@@ -92,10 +92,15 @@ func run(t *testing.T, consume func(ctx context.Context) error) {
 
 func receive[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
+	return receiveWithin(t, ch, what, 10*time.Second)
+}
+
+func receiveWithin[T any](t *testing.T, ch <-chan T, what string, wait time.Duration) T {
+	t.Helper()
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(10 * time.Second):
+	case <-time.After(wait):
 		t.Fatalf("timed out waiting for %s", what)
 		panic("unreachable")
 	}
@@ -346,6 +351,56 @@ func TestStackFailedMessageIsRedelivered(t *testing.T) {
 	}
 }
 
+// A message that its consumer gives back for want of room comes again as the
+// same delivery, with the count of how often it came back, and it does so
+// more often than codeQ would deliver the message: codeQ counts none of
+// these returns. A message of a tenant's queue has codeQ's own five
+// deliveries.
+func TestStackAMessageGivenBackForWantOfRoomUsesNoDelivery(t *testing.T) {
+	p := stackProvider(t)
+	tenant, topic := stackEnv(t, "SOUS_STACK_TENANT"), "room-"+uuid.NewString()
+	const returns = 6
+	seen := make(chan messaging.Delivery, 2*returns)
+	run(t, func(ctx context.Context) error {
+		return p.ConsumeTopic(ctx, tenant, topic, func(_ context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+			seen <- d
+			if d.Deferrals < returns {
+				return messaging.Outcome{Defer: time.Second}, nil
+			}
+			return messaging.Outcome{Result: map[string]any{"ran": true}}, nil
+		})
+	})
+	if err := p.Publish(context.Background(), topic, tenant, "x", "waits for room"); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	for came := 0; came <= returns; came++ {
+		d := receive(t, seen, fmt.Sprintf("the message after %d returns", came))
+		if d.Number != 1 || d.Deferrals != came {
+			t.Fatalf("after %d returns the message came as delivery %d with %d returns", came, d.Number, d.Deferrals)
+		}
+		id = d.ID
+	}
+	// It ran at its first delivery, as far as codeQ counts.
+	var task struct {
+		Status    string `json:"status"`
+		Attempts  int    `json:"attempts"`
+		Deferrals int    `json:"deferrals"`
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		status, raw := stackCall(t, p, tenantOwner(tenant), http.MethodGet, taskPath(id, ""), nil)
+		if err := json.Unmarshal(raw, &task); err != nil || status != http.StatusOK {
+			t.Fatalf("codeQ answered the read of the task with %d %s", status, raw)
+		}
+		if task.Status == statusCompleted || time.Now().After(deadline) {
+			break
+		}
+	}
+	if task.Status != statusCompleted || task.Attempts != 1 || task.Deferrals != returns {
+		t.Fatalf("codeQ holds the task as %+v, want it completed at delivery 1 after %d returns", task, returns)
+	}
+}
+
 // While a function runs its lease is renewed, so a run longer than the lease
 // is not handed to a second executor.
 func TestStackLeaseIsRenewedWhileRunning(t *testing.T) {
@@ -374,6 +429,9 @@ func TestStackLeaseIsRenewedWhileRunning(t *testing.T) {
 }
 
 // An executor that dies leaves its lease to run out; another one takes over.
+// codeQ makes a task whose lease ran out wait before it hands it out again,
+// for a time it draws at random: up to ten seconds after a first delivery
+// with its own settings, and twice as long after each later one.
 func TestStackAbandonedLeaseIsTakenOver(t *testing.T) {
 	p := stackProvider(t)
 	p.lease = 2 * time.Second
@@ -391,23 +449,62 @@ func TestStackAbandonedLeaseIsTakenOver(t *testing.T) {
 			return messaging.Outcome{}, nil
 		})
 	})
-	if id := receive(t, taken, "the takeover"); id != req.RequestID {
+	if id := receiveWithin(t, taken, "the takeover", p.lease+20*time.Second); id != req.RequestID {
 		t.Fatalf("took over %s, want %s", id, req.RequestID)
 	}
 }
 
-// The retry schedule relies on how codeQ counts attempts. If a new codeQ
-// release counts differently, attemptsPerDelivery has to follow.
-func TestStackAttemptsPerDelivery(t *testing.T) {
+// stackCall sends one request to codeQ with the token of the owner's key, and
+// returns the status and the body of the answer.
+func stackCall(t *testing.T, p *Provider, o owner, method, path string, body any) (int, []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	token, err := p.client.tokens.Token(ctx, o)
+	if err != nil {
+		t.Fatalf("token: %v", err)
+	}
+	var sent io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent = strings.NewReader(string(raw))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, p.client.baseURL+apiPrefix+path, sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.client.http.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return resp.StatusCode, raw
+}
+
+// codeQ counts an attempt for each delivery of a task, and no more: a task
+// that may be attempted three times is delivered three times, each with its
+// number, and then dead-lettered. The number of a delivery and the
+// deliveries of the platform's tasks rely on it.
+func TestStackAttemptsCountDeliveries(t *testing.T) {
 	p := stackProvider(t)
 	ctx := context.Background()
 	const deliveries = 3
-	if err := p.client.create(ctx, platform, "count-"+uuid.NewString(), p.invokeTopic, 1, deliveries*attemptsPerDelivery); err != nil {
+	id := "count-" + uuid.NewString()
+	if err := p.client.create(ctx, platform, id, p.invokeTopic, 1, deliveries); err != nil {
 		t.Fatal(err)
 	}
 	for want := 1; want <= deliveries; want++ {
 		got, ok, err := p.client.claim(ctx, platform, p.invokeTopic, p.lease, 5*time.Second)
-		if err != nil || !ok || deliveryNumber(got.Attempts) != want {
+		if err != nil || !ok || got.Attempts != want {
 			t.Fatalf("delivery %d: attempts=%d ok=%v err=%v", want, got.Attempts, ok, err)
 		}
 		if err := p.client.nack(ctx, platform, got.ID, 0, "test"); err != nil {
@@ -416,6 +513,64 @@ func TestStackAttemptsPerDelivery(t *testing.T) {
 	}
 	if got, ok, err := p.client.claim(ctx, platform, p.invokeTopic, p.lease, time.Second); ok || err != nil {
 		t.Fatalf("the task was delivered once more: %+v err=%v", got, err)
+	}
+	// The task is among the dead letters of its topic.
+	status, raw := stackCall(t, p, platform, http.MethodGet, taskPath(id, ""), nil)
+	var dead struct {
+		Status   string `json:"status"`
+		Attempts int    `json:"attempts"`
+	}
+	if err := json.Unmarshal(raw, &dead); err != nil || status != http.StatusOK || dead.Status != statusFailed || dead.Attempts != deliveries {
+		t.Fatalf("after its last delivery codeQ holds the task as %d %s", status, raw)
+	}
+}
+
+// The installation's key manages the schedules of its tenant and nothing
+// else of what codeQ leaves to administrators: it reads no queue, requeues
+// no dead letter and deletes no task.
+func TestStackTheInstallationsKeyIsNoAdministrator(t *testing.T) {
+	p := stackProvider(t)
+	if status, raw := stackCall(t, p, platform, http.MethodGet, "/admin/schedules", nil); status != http.StatusOK {
+		t.Fatalf("the installation's key does not list its schedules: %d %s", status, raw)
+	}
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/admin/queues"},
+		{http.MethodGet, "/admin/queues/" + p.invokeTopic + "/tasks?state=dlq"},
+		{http.MethodPost, "/admin/tasks/none-" + uuid.NewString() + "/requeue"},
+		{http.MethodDelete, "/admin/tasks/none-" + uuid.NewString()},
+		{http.MethodPost, "/admin/tasks/cleanup"},
+	} {
+		status, raw := stackCall(t, p, platform, route.method, route.path, nil)
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &refusal)
+		if status != http.StatusForbidden || refusal.Error != "forbidden" {
+			t.Errorf("%s %s with the installation's key: %d %s, want 403 forbidden", route.method, route.path, status, raw)
+		}
+	}
+}
+
+// An installation whose key was issued with codeq:admin, as Sous asked for
+// before codeQ had a scope for schedules alone, keeps managing its schedules.
+func TestStackAKeyWithTheAdminScopeStillManagesSchedules(t *testing.T) {
+	p := stackProvider(t, func(c *config.Config) {
+		c.Plugins.Messaging.CodeQ.Credential = stackEnv(t, "SOUS_STACK_PLATFORM_ADMIN_CREDENTIAL")
+	})
+	ctx := context.Background()
+	schedule := messaging.Schedule{Name: "admin-" + uuid.NewString(), Rule: "@every 1h", Tenant: stackEnv(t, "SOUS_STACK_TENANT"), Body: 1}
+	t.Cleanup(func() { _ = p.DeleteSchedule(context.Background(), schedule.Name) })
+	if err := p.PutSchedule(ctx, schedule); err != nil {
+		t.Fatalf("PutSchedule: %v", err)
+	}
+	if _, ok := scheduled(t, p, schedule.Name); !ok {
+		t.Fatal("the schedule is not listed")
+	}
+	if err := p.DeleteSchedule(ctx, schedule.Name); err != nil {
+		t.Fatalf("DeleteSchedule: %v", err)
+	}
+	if err := p.Ping(ctx); err != nil {
+		t.Fatalf("Ping: %v", err)
 	}
 }
 

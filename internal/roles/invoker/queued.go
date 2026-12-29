@@ -15,7 +15,9 @@ import (
 // handleQueued runs an invocation that came from the queue: one that nobody
 // waits for.
 func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
-	if d.Number == 1 && d.TSMS > 0 {
+	// The lag is how long the work waited for its first delivery, not for
+	// the room it then went back to wait for.
+	if d.Number == 1 && d.Deferrals == 0 && d.TSMS > 0 {
 		e.metrics.QueueLag(e.cfg.Plugins.Messaging.CodeQ.Topics.Invoke, e.clock().Sub(time.UnixMilli(d.TSMS)))
 	}
 	if req.CallerWaits() {
@@ -23,28 +25,30 @@ func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req d
 		// queued by an earlier version, and its caller gave up long ago.
 		return messaging.Outcome{Failed: true, Reason: "queued for a caller that waited; such invocations are no longer queued"}, nil
 	}
-	return e.runOrRequeue(ctx, d.Number, req)
+	return e.runOrRequeue(ctx, d, req)
 }
 
 // runOrRequeue is runWithRetries for work from the installation's queues,
 // whose consumers serve every tenant: one that waited for room would keep
 // the work of the others waiting. Work that finds no room goes back to its
-// queue instead, for a wait that grows with the number of its delivery.
-// Going back is not a failed attempt: nothing ran, and the retry policy
-// counts only the attempts that did.
-func (e *Executor) runOrRequeue(ctx context.Context, delivery int, req domain.InvocationRequest) (messaging.Outcome, error) {
+// queue instead, for a wait that grows with every time it went back. Going
+// back is neither a failed attempt nor a delivery the queue counts: nothing
+// ran, and the retry policy and the queue count only what did.
+func (e *Executor) runOrRequeue(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 	outcome, err := e.runWithRetries(ctx, req)
 	if !errors.Is(err, invocation.ErrNoRoom) {
 		return outcome, err
 	}
-	return messaging.Outcome{RetryAfter: invocation.RoomWait(delivery, defaultRand{})}, nil
+	return messaging.Outcome{Defer: invocation.RoomWait(d.Deferrals+1, defaultRand{})}, nil
 }
 
 // runWhenRoom is runWithRetries for work whose consumer serves it alone, as
 // the consumers of a subscription do: work that finds no room waits for it in
 // its consumer, holding nothing that other work needs, and runs once there
-// is room. Going back to the queue instead would use up the deliveries codeQ
-// allows a message on the tenant's queue.
+// is room. The consumer has no other work to take meanwhile, and the message
+// runs within a second of the room it waits for, before the later messages
+// of its topic that this consumer would take. Going back to the queue would
+// give that up for the waits of work that goes back.
 func (e *Executor) runWhenRoom(ctx context.Context, req domain.InvocationRequest) (messaging.Outcome, error) {
 	wait := invocation.RoomPollMin
 	for {

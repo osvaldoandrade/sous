@@ -32,17 +32,44 @@ const (
 
 	statusCompleted = "COMPLETED"
 	statusFailed    = "FAILED"
+	// statusDeferred is what codeQ answers to a task given back uncounted.
+	statusDeferred = "deferred"
+
+	// The codes of codeQ's refusals that decide what Sous does next. A code
+	// keeps its spelling and its status; the words beside it may change.
+	codeTaskNotFound  = "task_not_found"
+	codeNotLeaseOwner = "not_lease_owner"
 )
+
+// errNoDefer says that codeQ does not know how to take a task back without
+// counting its delivery, which it does from v0.6.0 on.
+var errNoDefer = errors.New("codeQ cannot take a task back uncounted, as it does from v0.6.0 on")
 
 // statusError is a codeQ answer other than the expected one.
 type statusError struct {
 	op     string
 	status int
-	code   string
+	// code names the refusal and message says it in words, as codeQ
+	// answered them. Either may be empty.
+	code    string
+	message string
 }
 
 func (e *statusError) Error() string {
-	return fmt.Sprintf("codeQ refused to %s: %d %s", e.op, e.status, e.code)
+	text := fmt.Sprintf("codeQ refused to %s: %d %s", e.op, e.status, e.code)
+	if e.message != "" {
+		text += " (" + e.message + ")"
+	}
+	return text
+}
+
+// said is what codeQ said about a refusal, for people: its words, or else
+// its code.
+func (e *statusError) said() string {
+	if e.message != "" {
+		return e.message
+	}
+	return e.code
 }
 
 // hasStatus reports whether codeQ answered err with status.
@@ -52,9 +79,15 @@ func hasStatus(err error, status int) bool {
 }
 
 // settled reports that codeQ refused a change because the task is no longer
-// this worker's to change: it already has a result, or its lease ran out and
-// it was queued again. Either way there is nothing left to do for it here.
+// this worker's to change: nobody holds it, because it already has a result
+// or its lease ran out and it was queued again (409); another worker holds it
+// (403 not_lease_owner); or it is gone (404). Either way there is nothing
+// left to do for it here. A token that lacks a scope is 403 too, with another
+// code, and is not settled.
 func settled(err error) bool {
+	if errors.Is(err, errNoDefer) {
+		return false
+	}
 	var se *statusError
 	if !errors.As(err, &se) {
 		return false
@@ -63,7 +96,7 @@ func settled(err error) bool {
 	case http.StatusConflict, http.StatusNotFound:
 		return true
 	case http.StatusForbidden:
-		return se.code == "not-owner"
+		return se.code == codeNotLeaseOwner
 	}
 	return false
 }
@@ -81,10 +114,15 @@ func retryable(err error) bool {
 
 // task is a task of codeQ as a worker claims it.
 type task struct {
-	ID       string `json:"id"`
-	Command  string `json:"command"`
-	Payload  string `json:"payload"`
-	Attempts int    `json:"attempts"`
+	ID      string `json:"id"`
+	Command string `json:"command"`
+	Payload string `json:"payload"`
+	// Attempts is the number of the delivery in hand, 1 being the first:
+	// codeQ counts an attempt for each claim, and takes the count back when
+	// the task returns uncounted.
+	Attempts int `json:"attempts"`
+	// Deferrals is how often the task returned uncounted.
+	Deferrals int `json:"deferrals"`
 }
 
 // client speaks codeQ's HTTP API. Every call names the owner whose queues it
@@ -178,10 +216,11 @@ func (c *client) send(ctx context.Context, token string, req apiRequest, body []
 	}
 	if resp.StatusCode != req.want {
 		var problem struct {
-			Error string `json:"error"`
+			Error   string `json:"error"`
+			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(raw, &problem)
-		return &statusError{op: req.op, status: resp.StatusCode, code: problem.Error}
+		return &statusError{op: req.op, status: resp.StatusCode, code: problem.Error, message: problem.Message}
 	}
 	if req.out == nil {
 		return nil

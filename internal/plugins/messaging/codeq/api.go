@@ -3,6 +3,8 @@ package codeq
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -50,9 +52,31 @@ func (c *client) submit(ctx context.Context, o owner, id, status string, result 
 }
 
 // nack returns a task in hand to the queue, to be delivered again after delay.
+// The delivery counts: after its last one codeQ dead-letters the task.
 func (c *client) nack(ctx context.Context, o owner, id string, delay time.Duration, reason string) error {
 	body := map[string]any{"delaySeconds": seconds(delay), "reason": reason}
 	return c.call(ctx, o, apiRequest{op: "return a task", method: http.MethodPost, path: taskPath(id, "/nack"), body: body, want: http.StatusOK})
+}
+
+// deferTask gives a task in hand back to the queue for delay, without using
+// up a delivery: nothing ran. counted reports that codeQ counted the delivery
+// all the same, because the task came back as often as its maxDeferrals
+// allows; the task may then be among the dead letters.
+func (c *client) deferTask(ctx context.Context, o owner, id string, delay time.Duration, reason string) (counted bool, err error) {
+	body := map[string]any{"delaySeconds": seconds(delay), "reason": reason}
+	var out struct {
+		Status string `json:"status"`
+	}
+	err = c.call(ctx, o, apiRequest{op: "give a task back", method: http.MethodPost, path: taskPath(id, "/defer"), body: body, want: http.StatusOK, out: &out})
+	var refused *statusError
+	if errors.As(err, &refused) && refused.status == http.StatusNotFound && refused.code != codeTaskNotFound {
+		// A codeQ that has the route names the task it does not find.
+		return false, fmt.Errorf("%w: %w", errNoDefer, err)
+	}
+	if err != nil {
+		return false, err
+	}
+	return out.Status != statusDeferred, nil
 }
 
 // taskPath is the path of an action on a task.

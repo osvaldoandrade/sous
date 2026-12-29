@@ -64,7 +64,7 @@ func (p *Provider) publish(ctx context.Context, o owner, topic, id, tenant, typ 
 	}
 	maxAttempts := 0 // a tenant's queue follows codeQ's own setting
 	if o.platform {
-		maxAttempts = platformDeliveries * attemptsPerDelivery
+		maxAttempts = platformDeliveries
 		envelope.Trace = p.carry(ctx)
 	} else {
 		envelope.Trace = p.carryParent(ctx)

@@ -28,17 +28,12 @@ const (
 
 	defaultLease = 60 * time.Second
 	// A task whose handling failed waits 1 s, 4 s, 16 s and so on, up to
-	// five minutes. codeQ counts every return of a task as a delivery, also
-	// one that waits for room in the invoker. Fifty deliveries, the most a
-	// codeQ schedule allows, leave room for the attempts of a retry policy,
-	// at most ten, for an outage of Sous's storage of half an hour or more,
-	// and for an hour or more of waiting for room, before codeQ dead-letters
-	// the task.
+	// five minutes. Twenty deliveries leave room for the attempts of a retry
+	// policy, at most ten, and for an outage of Sous's storage of half an
+	// hour or more, before codeQ dead-letters the task. A task that waits for
+	// room in the invoker uses none of them: it goes back uncounted.
 	maxNackDelay       = 5 * time.Minute
-	platformDeliveries = 50
-	// codeQ counts an attempt when it hands a task out and another when the
-	// task comes back, by nack or by an expired lease.
-	attemptsPerDelivery = 2
+	platformDeliveries = 20
 	// The waits between attempts after a transport failure.
 	minBackoff = 200 * time.Millisecond
 	maxBackoff = 10 * time.Second
@@ -186,9 +181,13 @@ func (p *Provider) Close() error { return nil }
 // that codeQ accepts from a worker of the installation.
 func (p *Provider) Ping(ctx context.Context) error {
 	_, _, err := p.client.claim(ctx, platform, pingCommand, p.lease, 0)
-	if hasStatus(err, http.StatusUnauthorized) {
+	// codeQ v0.6 answers 401 to a token it does not take for a worker's, and
+	// later releases 403 when the token itself is valid. What codeQ says the
+	// token lacks is part of the message, which is what /readyz answers.
+	var refused *statusError
+	if errors.As(err, &refused) && (refused.status == http.StatusUnauthorized || refused.status == http.StatusForbidden) {
 		return cserrors.Wrap(cserrors.CSCodeQUnavailable,
-			"codeQ does not accept the installation's credential as a worker; check that it trusts this Tikti and sets allowProducerAsWorker", err)
+			"codeQ does not accept the installation's credential as a worker ("+refused.said()+"); check that it trusts this Tikti and sets allowProducerAsWorker, which codeQ has up to v0.6", err)
 	}
 	if err != nil {
 		return cserrors.Wrap(cserrors.CSCodeQUnavailable, "codeQ is not ready", err)
