@@ -49,6 +49,17 @@
 // Cadence knows no tenants, so a call may name a domain other than its run's
 // only when the Executor allows it (OtherDomain).
 //
+// The search attributes of the run, by which Cadence indexes it:
+//
+//   - searchAttributes(): those the run has at this point of the replay,
+//     the ones it started with and the ones it set since;
+//   - upsertSearchAttributes(attributes): sets the attributes named, each to
+//     its value as JSON (UpsertWorkflowSearchAttributes).
+//
+// executeChild and continueAsNew take the option searchAttributes. A child
+// started without it has none, and a run that continues as new without it
+// keeps its own.
+//
 // Workflow code must give the same decisions for the same history; the
 // determinism linter (internal/cadence/determinism) refuses the usual
 // sources of nondeterminism at publish time.
@@ -56,9 +67,9 @@
 // Queries are answered once the history is replayed: the query of a query
 // task, and the queries Cadence attached to a decision task. A handler runs
 // at once and may not decide or wait: in a handler, every call of cs.workflow
-// but now, random and setQueryHandler throws. A query without a handler, or
-// whose handler throws, is answered as failed. Every workflow answers
-// __stack_trace with what it waits for.
+// but now, random, setQueryHandler and searchAttributes throws. A query
+// without a handler, or whose handler throws, is answered as failed. Every
+// workflow answers __stack_trace with what it waits for.
 package workflow
 
 import (

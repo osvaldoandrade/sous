@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math/rand/v2"
 	"time"
 
@@ -52,7 +53,13 @@ type activation struct {
 	// continuations are the Errors that cs.workflow.continueAsNew threw,
 	// each with the decision that closes the run when the function ends
 	// with it.
-	continuations map[*goja.Object]cadence.ContinueAsNewWorkflowDecision
+	continuations map[*goja.Object]continuation
+	// upserts counts the upserts of search attributes the workflow made,
+	// which finds each in the history, and attributes are the search
+	// attributes of the run where the workflow stands: those of its start,
+	// with those its upserts set.
+	upserts    int
+	attributes map[string]json.RawMessage
 
 	// waiting holds the promises that wait for an activity ("act-N") or a
 	// timer ("timer-N") the history has not ended yet; ended holds those
@@ -91,6 +98,8 @@ type activation struct {
 func newActivation(rt *goja.Runtime, log *replayLog, task *cadence.DecisionTask, maxSteps int) *activation {
 	seed := fnv.New64a()
 	_, _ = seed.Write([]byte(task.RunID))
+	attributes := make(map[string]json.RawMessage, len(log.started.SearchAttributes))
+	maps.Copy(attributes, log.started.SearchAttributes)
 	return &activation{
 		rt:   rt,
 		log:  log,
@@ -98,7 +107,8 @@ func newActivation(rt *goja.Runtime, log *replayLog, task *cadence.DecisionTask,
 		// Determinism, not secrecy: a replay must draw the same numbers.
 		random:        rand.New(rand.NewPCG(seed.Sum64(), 0x5ec0de)), //nolint:gosec // a seeded generator is what makes replays draw the same numbers
 		clock:         log.start,
-		continuations: map[*goja.Object]cadence.ContinueAsNewWorkflowDecision{},
+		continuations: map[*goja.Object]continuation{},
+		attributes:    attributes,
 		waiting:       map[string]settle{},
 		ended:         map[string]cadence.HistoryEvent{},
 		canceled:      map[string]bool{},

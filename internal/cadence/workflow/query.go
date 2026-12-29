@@ -21,7 +21,7 @@ const stackTraceQuery = "__stack_trace"
 // queryable are the calls of the workflow API that neither decide nor wait:
 // the only ones a query handler may make. Any other call, of what the API has
 // now or gains later, throws in a handler.
-var queryable = map[string]bool{"now": true, "random": true, "setQueryHandler": true, "isCancelRequested": true}
+var queryable = map[string]bool{"now": true, "random": true, "setQueryHandler": true, "isCancelRequested": true, "searchAttributes": true}
 
 // queryState is what an activation keeps for queries: the handlers the
 // workflow set, and whether one runs.

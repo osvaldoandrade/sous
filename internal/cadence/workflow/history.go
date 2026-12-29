@@ -39,8 +39,11 @@ type replayLog struct {
 	timerCancels map[string]bool
 	// markers are the recorded values of side effects, by their ID.
 	markers map[int]json.RawMessage
-	// started is the run's WorkflowExecutionStarted event: the task list
-	// and the timeouts the run started with.
+	// upserts are the UpsertWorkflowSearchAttributes events, in their order:
+	// the search attributes each upsert of the workflow set.
+	upserts []cadence.HistoryEvent
+	// started is the run's WorkflowExecutionStarted event: the task list,
+	// the timeouts and the search attributes the run started with.
 	started cadence.HistoryEvent
 	// initiated holds the Initiated event of each child workflow, signal
 	// and cancel request the workflow sent to another run, by the ID its
@@ -100,6 +103,8 @@ func (l *replayLog) index(ev cadence.HistoryEvent) {
 		if l.started.Type == "" {
 			l.started = ev
 		}
+	case cadence.EventUpsertWorkflowSearchAttributes:
+		l.upserts = append(l.upserts, ev)
 	case cadence.EventStartChildWorkflowExecutionInitiated, cadence.EventSignalExternalWorkflowExecutionInitiated,
 		cadence.EventRequestCancelExternalWorkflowExecutionInitiated:
 		if _, seen := l.initiated[ev.Control]; !seen && ev.Control != "" {
