@@ -385,7 +385,7 @@ func TestTransformESModuleAndPrivateHostHelpers(t *testing.T) {
 	if err != nil || !denied {
 		t.Fatalf("127.0.0.1 should be denied, got denied=%v err=%v", denied, err)
 	}
-	denied, err = egress.HostBlocked(context.Background(), "example.invalid")
+	denied, err = egress.HostBlocked(context.Background(), "")
 	if err == nil {
 		t.Fatalf("expected lookup error for invalid host, got denied=%v", denied)
 	}

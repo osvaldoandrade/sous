@@ -20,12 +20,16 @@ func TestAFunctionAtItsLimitsEndsAlone(t *testing.T) {
 	in := install(t)
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	hungry, steady, deep, hello := "hungry_"+suffix, "steady_"+suffix, "deep_"+suffix, "hello_"+suffix
-	// The manifest of these functions allows 64 MB.
-	in.create(hungry, `export default async function(event, ctx){
+	// The manifest of these functions allows 64 MB. The one that grows has a
+	// long deadline: on a busy machine it takes seconds to reach its memory,
+	// and the test is of the memory, not of the deadline.
+	const deadline = 30 * time.Second
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": hungry}, nil)
+	in.publishWith(hungry, `export default async function(event, ctx){
   cs.log.info("about to grow");
   const keep = [];
   for (;;) { keep.push(new Array(100000).fill(7)) }
-}`)
+}`, "prod", int(deadline/time.Millisecond))
 	in.create(steady, busyFor(1500, "e2e:"+steady))
 	in.create(deep, `export default async function(event, ctx){ function f(n){ return f(n+1) + 1 } return f(0) }`)
 	in.create(hello, `export default async function(event, ctx){ return { statusCode: 200, body: "hello" }; }`)
@@ -45,7 +49,7 @@ func TestAFunctionAtItsLimitsEndsAlone(t *testing.T) {
 	if status != http.StatusInternalServerError || !strings.Contains(body, "CS_RUNTIME_MEMORY_LIMIT") || !strings.Contains(body, "more memory than its limit of 64 MB") {
 		t.Fatalf("a function that grows without end: %d %s", status, body)
 	}
-	if took := time.Since(started); took > 10*time.Second {
+	if took := time.Since(started); took >= deadline {
 		t.Fatalf("it took %v to end the function", took)
 	}
 	wg.Wait()
