@@ -319,19 +319,21 @@ func TestAKeptInterpreterIsReplacedBeforeItsProcessorTimeRunsShort(t *testing.T)
 	skipIfNoPython3(t)
 	r := keptRunner(t, newDoubles(t), 0)
 	bundle := buildPyBundle(t, defaultManifest(), counting)
-	// A deadline of 10 s allows 11 s of processor time, and the interpreter
-	// keeps a second more than that, so that after 1.5 s of an invocation
-	// the next one does not fit. The deadline is long enough for a loaded
-	// machine to give the burn its 1.5 s before it comes.
+	// An interpreter is given the processor time its deadline allows and a
+	// second more, so that after 1.5 s of an invocation the next one, with
+	// the same deadline, does not fit. The deadline itself is far: the burn
+	// runs on one thread, and a machine busy with other work takes many
+	// times 1.5 s to give it that much.
+	const deadline = time.Minute
 	invoke := func(n int, burn float64) int {
-		req := invocationOf(n, "", 10*time.Second)
+		req := invocationOf(n, "", deadline)
 		if burn > 0 {
 			req.Event = map[string]any{"n": n, "mode": "burn", "seconds": burn}
 		}
 		return runs(t, r.Execute(t.Context(), bundle, req))
 	}
 	if got := []int{invoke(1, 0), invoke(2, 1.5), invoke(3, 0), invoke(4, 0)}; !slices.Equal(got, []int{1, 2, 1, 2}) {
-		t.Fatalf("the invocations counted %v: after 1.5 s of the 11 s an invocation may use, the next one needs an interpreter of its own", got)
+		t.Fatalf("the invocations counted %v: after an invocation that used 1.5 s of processor time, the next one needs an interpreter of its own", got)
 	}
 }
 
@@ -355,6 +357,7 @@ def handler(event, ctx):
         def burn():
             while time.process_time() - began < event.get("until", 1e9):
                 hashlib.sha256(block).digest()
+        threading.stack_size(1 << 18)
         threads = [threading.Thread(target=burn, daemon=True) for _ in range(event["threads"])]
         for th in threads:
             th.start()
@@ -366,21 +369,17 @@ def handler(event, ctx):
 	manifest.Limits.MemoryMB = 512
 	manifest.Limits.TimeoutMS = 30000
 	bundle := buildPyBundle(t, manifest, src)
-	// As many threads as the machine has processors: a machine busy with
-	// other work gives the function its share by its threads.
-	threads := goruntime.NumCPU()
 	for name, event := range map[string]map[string]any{
 		// Ended by the system.
-		"a function that does not stop": {"threads": threads},
+		"a function that does not stop": {"threads": busyThreads},
 		// 11.4 s of the 11 s a deadline of 10 s allows, then an answer.
-		"a function that stops past its share": {"threads": threads, "until": 11.4},
+		"a function that stops past its share": {"threads": busyThreads, "until": 11.4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := keptRunner(t, newDoubles(t), 0)
 			// A deadline of 10 s allows 11 s of processor time, which four
-			// threads use in about three on a machine that does nothing
-			// else. A shorter deadline leaves a loaded machine no room: 4 s
-			// of processor time within 3 s are more than it gives.
+			// processors give in about three seconds on a machine that
+			// does nothing else.
 			if got := runs(t, r.Execute(t.Context(), bundle, invocationOf(1, "", 10*time.Second))); got != 1 {
 				t.Fatalf("the first invocation counted %d", got)
 			}

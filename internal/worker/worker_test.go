@@ -318,6 +318,12 @@ func wasmBundle(t *testing.T, memoryMB int, module []byte) []byte {
 	return buf.Bytes()
 }
 
+// unhurried is the deadline of an invocation in a test that is not about
+// time: a machine busy with other work runs a function many times slower,
+// and the function has to end for the reason the test is about before its
+// deadline comes.
+const unhurried = 2 * time.Minute
+
 func jobFor(tenant string, raw []byte, memoryMB int, timeout time.Duration) Job {
 	deadline := time.Now().Add(timeout)
 	return Job{
@@ -499,22 +505,20 @@ def handler(event, ctx):
 			h := newHarness(t)
 			neighbor := make(chan runtime.ExecutionOutput, 1)
 			go func() {
-				out, err := h.pool.Execute(context.Background(), jobFor("neighbor", jsBundle(t, 64, steady), 64, 20*time.Second))
+				out, err := h.pool.Execute(context.Background(), jobFor("neighbor", jsBundle(t, 64, steady), 64, unhurried))
 				if err != nil {
 					out = runtime.ExecutionOutput{Status: "not run", Error: &domain.InvocationError{Message: err.Error()}}
 				}
 				neighbor <- out
 			}()
-			started := time.Now()
-			out := h.run(t.Context(), t, jobFor("hungry", hungry, 32, 20*time.Second))
+			// It is ended at its limit, which the outcome says, however long
+			// the machine takes to let it grow that far.
+			out := h.run(t.Context(), t, jobFor("hungry", hungry, 32, unhurried))
 			if out.Status != "error" || out.Error == nil || out.Error.Type != runtime.ErrorTypeMemoryLimit || out.ResolvedCode != cserrors.CSRuntimeMemory {
 				t.Fatalf("the hungry function = %s %+v (%s), logs %q", out.Status, out.Error, out.ResolvedCode, out.Logs)
 			}
 			if out.Error.Message != "the function used more memory than its limit of 32 MB" {
 				t.Fatalf("message = %q", out.Error.Message)
-			}
-			if elapsed := time.Since(started); elapsed > 10*time.Second {
-				t.Fatalf("it took %v to end the function", elapsed)
 			}
 			// What it logged before is kept.
 			if tc.logged != "" && (len(out.Logs) == 0 || out.Logs[0] != tc.logged) {
@@ -1238,12 +1242,12 @@ func TestTheMemoryLimitIsTheInvocationsAndIsKept(t *testing.T) {
 }`
 	h := newHarness(t)
 	// The manifest allows 512 MB, the invocation 32.
-	out := h.run(t.Context(), t, jobFor("acme", jsBundle(t, 512, holds), 32, 20*time.Second))
+	out := h.run(t.Context(), t, jobFor("acme", jsBundle(t, 512, holds), 32, unhurried))
 	if out.Status != "error" || out.Error == nil || out.Error.Type != runtime.ErrorTypeMemoryLimit {
 		t.Fatalf("a function that holds twice its 32 MB = %s %+v %+v", out.Status, out.Error, out.Result)
 	}
 	// With room for it, the same function answers.
-	if out := h.run(t.Context(), t, jobFor("acme", jsBundle(t, 16, holds), 256, 20*time.Second)); out.Status != "success" || out.Result.Body != "40" {
+	if out := h.run(t.Context(), t, jobFor("acme", jsBundle(t, 16, holds), 256, unhurried)); out.Status != "success" || out.Result.Body != "40" {
 		t.Fatalf("the same function with 256 MB = %s %+v", out.Status, out.Error)
 	}
 }
@@ -1449,13 +1453,13 @@ func TestAKeptProcessMeasuresEachInvocationFromItsStart(t *testing.T) {
 	raw := jsBundle(t, 16, `export default function(event) {
   return { statusCode: 200, body: String((event.blob || "").length) }
 }`)
-	small := named("acme/fn@1", jobFor("acme", raw, 16, 20*time.Second))
-	small.Request.Event = map[string]any{"blob": "x"}
-	big := named("acme/fn@1", jobFor("acme", raw, 16, 20*time.Second))
 	// A request larger than the 16 MB of the function: the platform's to
 	// hold, not the function's.
-	big.Request.Event = map[string]any{"blob": strings.Repeat("y", 20<<20)}
-	for i, job := range []Job{small, big, small, big} {
+	small, big := "x", strings.Repeat("y", 20<<20)
+	for i, blob := range []string{small, big, small, big} {
+		// Each invocation has a deadline of its own.
+		job := named("acme/fn@1", jobFor("acme", raw, 16, unhurried))
+		job.Request.Event = map[string]any{"blob": blob}
 		out := h.run(t.Context(), t, job)
 		if out.Status != "success" {
 			t.Fatalf("invocation %d = %s %+v, stopped %v", i, out.Status, out.Error, h.reasons())

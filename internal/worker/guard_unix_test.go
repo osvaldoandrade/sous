@@ -6,7 +6,6 @@ import (
 	"runtime/metrics"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
@@ -51,7 +50,7 @@ func TestAKeptProcessHoldsEachInvocationToItsLimit(t *testing.T) {
   return { statusCode: 200, body: String(keep.length) }
 }`)
 	job := func(arrays, holdMS int) Job {
-		j := named("acme/fn@1", jobFor("acme", raw, 32, 20*time.Second))
+		j := named("acme/fn@1", jobFor("acme", raw, 32, unhurried))
 		j.Request.Event = map[string]any{"arrays": arrays, "holdMs": holdMS}
 		return j
 	}
@@ -79,11 +78,11 @@ func TestAKeptProcessHoldsEachInvocationToItsLimit(t *testing.T) {
 }`)
 	h = newHarness(t, func(c *Config) { c.Spare, c.Keep = 1, 2 })
 	for i := range 3 {
-		if out := h.run(t.Context(), t, named("acme/grows@1", jobFor("acme", grows, 32, 20*time.Second))); out.Status != "success" {
+		if out := h.run(t.Context(), t, named("acme/grows@1", jobFor("acme", grows, 32, unhurried))); out.Status != "success" {
 			t.Fatalf("invocation %d = %s %+v", i, out.Status, out.Error)
 		}
 	}
-	hungry := named("acme/grows@1", jobFor("acme", grows, 32, 20*time.Second))
+	hungry := named("acme/grows@1", jobFor("acme", grows, 32, unhurried))
 	hungry.Request.Event = map[string]any{"grow": true}
 	if out := h.run(t.Context(), t, hungry); out.Status != "error" || out.Error == nil || out.Error.Type != runtime.ErrorTypeMemoryLimit {
 		t.Fatalf("a kept process ran an invocation that grows without end to %s %+v", out.Status, out.Error)
