@@ -1,6 +1,9 @@
 package cadence
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // DecisionType names a decision a workflow worker can make.
 type DecisionType string
@@ -47,6 +50,10 @@ const (
 	DecisionCancelWorkflowExecution DecisionType = "CancelWorkflowExecution"
 )
 
+// DecisionUpsertWorkflowSearchAttributes sets search attributes of the run (a
+// workflow's upsertSearchAttributes).
+const DecisionUpsertWorkflowSearchAttributes DecisionType = "UpsertWorkflowSearchAttributes"
+
 // Decision is one decision of a workflow. Exactly one of the attribute
 // pointers is set, the one of Type.
 type Decision struct {
@@ -63,6 +70,7 @@ type Decision struct {
 	SignalExternalWorkflowExecution        *SignalExternalWorkflowDecision
 	RequestCancelExternalWorkflowExecution *RequestCancelExternalWorkflowDecision
 	ContinueAsNewWorkflowExecution         *ContinueAsNewWorkflowDecision
+	UpsertWorkflowSearchAttributes         *UpsertWorkflowSearchAttributesDecision
 }
 
 // ScheduleActivityTaskDecision schedules an activity. ActivityID is unique in
@@ -177,6 +185,10 @@ type StartChildWorkflowDecision struct {
 	// once.
 	CronSchedule string
 	Control      string
+	// SearchAttributes are the search attributes the child starts with, by
+	// name, each value as JSON. A child has none unless its start names
+	// them: it does not take its parent's.
+	SearchAttributes map[string]json.RawMessage
 }
 
 // ParentClosePolicy is what Cadence does with a child that is still open
@@ -242,11 +254,24 @@ type RequestCancelExternalWorkflowDecision struct {
 
 // ContinueAsNewWorkflowDecision closes the run and starts a new run of
 // WorkflowType under the same workflow ID, with Input. Empty fields mean the
-// closing run's.
+// closing run's, but for SearchAttributes.
 type ContinueAsNewWorkflowDecision struct {
 	WorkflowType                 string
 	Tasklist                     string
 	Input                        []byte
 	ExecutionStartToCloseTimeout time.Duration
 	TaskStartToCloseTimeout      time.Duration
+	// SearchAttributes are the search attributes the new run starts with,
+	// by name, each value as JSON. Cadence gives the new run none of the
+	// closing run's: it has those the decision names, and no other.
+	SearchAttributes map[string]json.RawMessage
+}
+
+// UpsertWorkflowSearchAttributesDecision sets the search attributes it names,
+// each to its value as JSON, and leaves the others of the run as they are.
+// Cadence fails the decision task for a name its cluster has not registered,
+// for a value of another type than the attribute's, and for a decision that
+// names none.
+type UpsertWorkflowSearchAttributesDecision struct {
+	SearchAttributes map[string]json.RawMessage
 }

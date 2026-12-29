@@ -30,6 +30,7 @@ func historyEvent(ev *apiv1.HistoryEvent) cadence.HistoryEvent {
 		out.Payload, out.Tasklist = attrs.GetInput().GetData(), attrs.GetTaskList().GetName()
 		out.ExecutionStartToCloseTimeout = attrs.GetExecutionStartToCloseTimeout().AsDuration()
 		out.TaskStartToCloseTimeout = attrs.GetTaskStartToCloseTimeout().AsDuration()
+		out.SearchAttributes = searchAttributesOf(attrs.GetSearchAttributes())
 	case *apiv1.HistoryEvent_WorkflowExecutionSignaledEventAttributes:
 		attrs := a.WorkflowExecutionSignaledEventAttributes
 		out.SignalName, out.Payload = attrs.GetSignalName(), attrs.GetInput().GetData()
@@ -67,6 +68,8 @@ func historyEvent(ev *apiv1.HistoryEvent) cadence.HistoryEvent {
 	case *apiv1.HistoryEvent_WorkflowExecutionCancelRequestedEventAttributes:
 		attrs := a.WorkflowExecutionCancelRequestedEventAttributes
 		out.Cause, out.Identity = attrs.GetCause(), attrs.GetIdentity()
+	case *apiv1.HistoryEvent_UpsertWorkflowSearchAttributesEventAttributes:
+		out.SearchAttributes = searchAttributesOf(a.UpsertWorkflowSearchAttributesEventAttributes.GetSearchAttributes())
 	default:
 		otherRunEvent(ev, &out)
 	}
@@ -142,6 +145,12 @@ func wireDecision(d cadence.Decision) (*apiv1.Decision, error) {
 	case d.Type == cadence.DecisionCancelWorkflowExecution && d.CancelWorkflowExecution != nil:
 		return &apiv1.Decision{Attributes: &apiv1.Decision_CancelWorkflowExecutionDecisionAttributes{
 			CancelWorkflowExecutionDecisionAttributes: &apiv1.CancelWorkflowExecutionDecisionAttributes{Details: payload(d.CancelWorkflowExecution.Details)},
+		}}, nil
+	case d.Type == cadence.DecisionUpsertWorkflowSearchAttributes && d.UpsertWorkflowSearchAttributes != nil:
+		return &apiv1.Decision{Attributes: &apiv1.Decision_UpsertWorkflowSearchAttributesDecisionAttributes{
+			UpsertWorkflowSearchAttributesDecisionAttributes: &apiv1.UpsertWorkflowSearchAttributesDecisionAttributes{
+				SearchAttributes: searchAttributes(d.UpsertWorkflowSearchAttributes.SearchAttributes),
+			},
 		}}, nil
 	}
 	if wire, ok, err := wireOtherRunDecision(d); ok {

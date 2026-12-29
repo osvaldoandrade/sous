@@ -1,6 +1,9 @@
 package cadence
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // EventType names an event of a workflow history as Cadence does, without
 // the EventAttributes suffix of its attributes.
@@ -48,6 +51,10 @@ const (
 	EventRequestCancelActivityTaskFailed  EventType = "RequestCancelActivityTaskFailed"
 	EventWorkflowExecutionCancelRequested EventType = "WorkflowExecutionCancelRequested"
 )
+
+// EventUpsertWorkflowSearchAttributes is what Cadence records for a decision
+// that sets search attributes of the run.
+const EventUpsertWorkflowSearchAttributes EventType = "UpsertWorkflowSearchAttributes"
 
 // HistoryEvent is one event of a workflow run. The fields besides ID, Time and
 // Type are set by the types they belong to, as their comments say; the rest
@@ -118,4 +125,9 @@ type HistoryEvent struct {
 	// workflow, a signal or a cancel request belongs to: every event of
 	// those but the Initiated ones.
 	InitiatedEventID int64
+	// SearchAttributes are search attributes by name, each value as Cadence
+	// keeps it, the JSON its client gave: those the run started with
+	// (WorkflowExecutionStarted) and those an upsert set
+	// (UpsertWorkflowSearchAttributes).
+	SearchAttributes map[string]json.RawMessage
 }
