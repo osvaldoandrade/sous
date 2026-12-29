@@ -258,6 +258,12 @@ pub mod cadence {
         /// Values Cadence keeps with the run, which a description shows.
         #[serde(skip_serializing_if = "Option::is_none")]
         pub memo: Option<BTreeMap<String, Value>>,
+        /// The search attributes the run starts with, by name. Cadence takes
+        /// the names its cluster has registered, each with a value of the
+        /// type of the attribute, and refuses a start that names another
+        /// with `CS_VALIDATION_FAILED`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub search_attributes: Option<BTreeMap<String, Value>>,
     }
 
     impl WorkflowStart {
@@ -319,6 +325,10 @@ pub mod cadence {
         /// What the start kept with the run.
         #[serde(default)]
         pub memo: BTreeMap<String, Value>,
+        /// The search attributes of the run: those of its start, with what
+        /// its workflow set since.
+        #[serde(default)]
+        pub search_attributes: BTreeMap<String, Value>,
     }
 
     /// The request of a call: the members of base and those of more that are

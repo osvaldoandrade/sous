@@ -671,13 +671,14 @@ Source: `spec/cs.host.v1.json`.
         { "name": "workflowIdReusePolicy", "type": "string", "optional": true, "description": "AllowDuplicateFailedOnly, AllowDuplicate, RejectDuplicate or TerminateIfRunning: whether a workflow ID an earlier run used may start another. Left out, Cadence applies AllowDuplicateFailedOnly. An ID an open run holds is refused but by TerminateIfRunning." },
         { "name": "retryPolicy", "optional": true, "description": "{initialIntervalSeconds, backoffCoefficient, maximumIntervalSeconds, maximumAttempts, nonRetriableErrorReasons, expirationIntervalSeconds}, as the retry policy of cs.workflow.scheduleActivity." },
         { "name": "cronSchedule", "type": "string", "optional": true, "description": "A cron expression: Cadence starts a run at every time it names." },
-        { "name": "memo", "optional": true, "description": "An object of JSON values that Cadence keeps with the run, which cadence.describeWorkflow shows." }
+        { "name": "memo", "optional": true, "description": "An object of JSON values that Cadence keeps with the run, which cadence.describeWorkflow shows." },
+        { "name": "searchAttributes", "optional": true, "description": "An object of the search attributes the run starts with, by name, each with a JSON value, which Cadence indexes the run by and cadence.describeWorkflow shows. Cadence takes the names its cluster has registered, each with a value of the type of the attribute, and refuses a start that names another, or a value of another type, with CS_VALIDATION_FAILED." }
       ],
       "result": "{workflowId, runId}: the run it started.",
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_ALREADY_EXISTS", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.startWorkflow"], "description": "cs.cadence.startWorkflow({domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}): one object, with the members of args." },
-        "cs-python@1": { "offered": true, "names": ["cs.cadence.start_workflow"], "description": "cs.cadence.start_workflow(domain, workflow_id, workflow_type, task_list, input=None, *, execution_start_to_close_timeout_seconds, task_start_to_close_timeout_seconds=0, workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None) returns {\"workflowId\", \"runId\"}." },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.start_workflow"], "description": "cs.cadence.start_workflow(domain, workflow_id, workflow_type, task_list, input=None, *, execution_start_to_close_timeout_seconds, task_start_to_close_timeout_seconds=0, workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None, search_attributes=None) returns {\"workflowId\", \"runId\"}." },
         "cs-wasm@1": { "offered": true, "names": ["cs_cadence_start_workflow"], "description": "cs_cadence_start_workflow(req_ptr, req_len, out) takes the members of args as JSON, as cs-js takes them, and answers {workflowId, runId} as JSON in out." }
       }
     },
@@ -776,7 +777,7 @@ Source: `spec/cs.host.v1.json`.
         { "name": "workflowId", "type": "string" },
         { "name": "runId", "type": "string", "optional": true }
       ],
-      "result": "{workflowId, runId, workflowType, taskList, status, closeStatus, startTimeMs, closeTimeMs, memo}: status is OPEN or CLOSED; closeStatus is COMPLETED, FAILED, CANCELED, TERMINATED, CONTINUED_AS_NEW or TIMED_OUT, and null while the run is open; the times are Unix milliseconds, closeTimeMs null while the run is open; memo is what the start kept, each field a JSON value, or the text of one that is not JSON.",
+      "result": "{workflowId, runId, workflowType, taskList, status, closeStatus, startTimeMs, closeTimeMs, memo, searchAttributes}: status is OPEN or CLOSED; closeStatus is COMPLETED, FAILED, CANCELED, TERMINATED, CONTINUED_AS_NEW or TIMED_OUT, and null while the run is open; the times are Unix milliseconds, closeTimeMs null while the run is open; memo is what the start kept, each field a JSON value, or the text of one that is not JSON; searchAttributes are the search attributes of the run, those of its start with what its workflow set since, read the same way, and an empty object for a run that has none.",
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.describeWorkflow"], "description": "cs.cadence.describeWorkflow({domain, workflowId, runId})" },

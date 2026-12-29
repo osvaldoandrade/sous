@@ -157,7 +157,9 @@ class WorkflowRun(TypedDict):
 # What Cadence knows of a run. status is "OPEN" or "CLOSED"; closeStatus is
 # how a closed run ended, "COMPLETED", "FAILED", "CANCELED", "TERMINATED",
 # "CONTINUED_AS_NEW" or "TIMED_OUT", and None while it is open. Times are Unix
-# milliseconds, closeTimeMs None while the run is open.
+# milliseconds, closeTimeMs None while the run is open. searchAttributes are
+# the search attributes of the run: those of its start, with what its workflow
+# set since.
 class WorkflowDescription(TypedDict):
     workflowId: str
     runId: str
@@ -168,6 +170,7 @@ class WorkflowDescription(TypedDict):
     startTimeMs: int
     closeTimeMs: int | None
     memo: dict[str, Any]
+    searchAttributes: dict[str, Any]
 
 # The Cadence activity the invocation runs, and the workflows of the domains
 # of capabilities.cadence.domains, which must be domains of the tenant. A call
@@ -180,6 +183,10 @@ class WorkflowDescription(TypedDict):
 # none. retry_policy is a dict of the members of the host contract:
 # initialIntervalSeconds, backoffCoefficient, maximumIntervalSeconds,
 # maximumAttempts, nonRetriableErrorReasons, expirationIntervalSeconds.
+# search_attributes are the search attributes a run starts with, by name, each
+# any JSON value: Cadence takes the names its cluster has registered, each with
+# a value of the type of the attribute, and another raises
+# CS_VALIDATION_FAILED.
 class cadence:
     @staticmethod
     def heartbeat(details: Any = None) -> None: ...
@@ -188,13 +195,13 @@ class cadence:
     # ("AllowDuplicateFailedOnly", "AllowDuplicate", "RejectDuplicate" or
     # "TerminateIfRunning") refuses it.
     @staticmethod
-    def start_workflow(domain: str, workflow_id: str, workflow_type: str, task_list: str, input: Any = None, *, execution_start_to_close_timeout_seconds: float, task_start_to_close_timeout_seconds: float = 0, workflow_id_reuse_policy: str | None = None, retry_policy: dict[str, Any] | None = None, cron_schedule: str | None = None, memo: dict[str, Any] | None = None) -> WorkflowRun: ...
+    def start_workflow(domain: str, workflow_id: str, workflow_type: str, task_list: str, input: Any = None, *, execution_start_to_close_timeout_seconds: float, task_start_to_close_timeout_seconds: float = 0, workflow_id_reuse_policy: str | None = None, retry_policy: dict[str, Any] | None = None, cron_schedule: str | None = None, memo: dict[str, Any] | None = None, search_attributes: dict[str, Any] | None = None) -> WorkflowRun: ...
     @staticmethod
     def signal_workflow(domain: str, workflow_id: str, signal_name: str, input: Any = None, *, run_id: str | None = None) -> None: ...
     # Sends a signal to the open run of workflow_id, which it starts first
     # when the ID has none, and returns the run the signal went to.
     @staticmethod
-    def signal_with_start_workflow(domain: str, workflow_id: str, workflow_type: str, task_list: str, signal_name: str, signal_input: Any = None, *, input: Any = None, execution_start_to_close_timeout_seconds: float, task_start_to_close_timeout_seconds: float = 0, workflow_id_reuse_policy: str | None = None, retry_policy: dict[str, Any] | None = None, cron_schedule: str | None = None, memo: dict[str, Any] | None = None) -> WorkflowRun: ...
+    def signal_with_start_workflow(domain: str, workflow_id: str, workflow_type: str, task_list: str, signal_name: str, signal_input: Any = None, *, input: Any = None, execution_start_to_close_timeout_seconds: float, task_start_to_close_timeout_seconds: float = 0, workflow_id_reuse_policy: str | None = None, retry_policy: dict[str, Any] | None = None, cron_schedule: str | None = None, memo: dict[str, Any] | None = None, search_attributes: dict[str, Any] | None = None) -> WorkflowRun: ...
     # What the workflow answered, decoded from JSON, or None. Raises
     # CS_CADENCE_QUERY_FAILED when it answered with a failure.
     @staticmethod

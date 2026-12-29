@@ -275,7 +275,8 @@ impl Host for Fake {
             "cs_cadence_query_workflow" => Some(json!({"state": "paid", "args": request["args"]})),
             "cs_cadence_describe_workflow" => Some(json!({
                 "workflowId": request["workflowId"], "runId": "run-1", "workflowType": "OrderFlow", "taskList": "orders",
-                "status": "CLOSED", "closeStatus": "COMPLETED", "startTimeMs": 1, "closeTimeMs": 2, "memo": {"owner": "rust"}
+                "status": "CLOSED", "closeStatus": "COMPLETED", "startTimeMs": 1, "closeTimeMs": 2, "memo": {"owner": "rust"},
+                "searchAttributes": {"CustomKeywordField": "paid", "CustomIntField": 7}
             })),
             "cs_cadence_workflow_result" if request["workflowId"] == "failed" => {
                 return Err(failure(
@@ -502,6 +503,7 @@ mod tests {
             task_start_to_close_timeout_seconds: Some(15.0),
             workflow_id_reuse_policy: Some("RejectDuplicate".into()),
             memo: Some([("owner".to_string(), json!("rust"))].into()),
+            search_attributes: Some([("CustomKeywordField".to_string(), json!("paid"))].into()),
             ..WorkflowStart::new("orders", "order-7", "OrderFlow", "orders", 3600.0)
         };
         let run = cadence::start_workflow(&start).expect("a start");
@@ -539,6 +541,14 @@ mod tests {
             ),
             ("CLOSED", Some("COMPLETED"), Some(2), Some(&json!("rust")))
         );
+        assert_eq!(
+            described.search_attributes,
+            [
+                ("CustomKeywordField".to_string(), json!("paid")),
+                ("CustomIntField".to_string(), json!(7))
+            ]
+            .into()
+        );
         let total: Option<Value> =
             cadence::workflow_result_json(&order, Some(1500)).expect("a result");
         assert_eq!(total, Some(json!({"total": 9})));
@@ -553,7 +563,7 @@ mod tests {
                     "domain": "orders", "workflowId": "order-7", "workflowType": "OrderFlow", "taskList": "orders",
                     "input": {"sku": "a-1"}, "executionStartToCloseTimeoutSeconds": 3600.0,
                     "taskStartToCloseTimeoutSeconds": 15.0, "workflowIdReusePolicy": "RejectDuplicate",
-                    "memo": {"owner": "rust"}
+                    "memo": {"owner": "rust"}, "searchAttributes": {"CustomKeywordField": "paid"}
                 })
             )
         );

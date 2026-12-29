@@ -356,6 +356,11 @@ interface CsWorkflowStart {
   cronSchedule?: string;
   /** Values Cadence keeps with the run, which describeWorkflow shows. */
   memo?: Record<string, unknown>;
+  /** The search attributes the run starts with, by name, each sent as its
+   * JSON. Cadence takes the names its cluster has registered, each with a
+   * value of the type of the attribute; another throws
+   * CS_VALIDATION_FAILED. */
+  searchAttributes?: Record<string, unknown>;
 }
 
 /** What Cadence knows of a run. Times are Unix milliseconds. */
@@ -370,6 +375,9 @@ interface CsWorkflowDescription {
   startTimeMs: number;
   closeTimeMs: number | null;
   memo: Record<string, unknown>;
+  /** The search attributes of the run: those of its start, with what its
+   * workflow set since. */
+  searchAttributes: Record<string, unknown>;
 }
 
 declare namespace cs {

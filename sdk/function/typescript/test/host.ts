@@ -55,6 +55,7 @@ export function host(ctx: CsContext): unknown {
     retryPolicy: { initialIntervalSeconds: 1, backoffCoefficient: 2, maximumAttempts: 3, nonRetriableErrorReasons: ["bad"] },
     cronSchedule: "*/5 * * * *",
     memo: { owner: "shop" },
+    searchAttributes: { CustomKeywordField: "paid", CustomIntField: 7 },
   });
   const ref = { domain: "orders", workflowId: run.workflowId, runId: run.runId };
   cs.cadence.signalWorkflow({ ...ref, signalName: "paid", input: { amount: 7 } });
@@ -66,18 +67,20 @@ export function host(ctx: CsContext): unknown {
     executionStartToCloseTimeoutSeconds: 600,
     signalName: "add",
     signalInput: { sku: "b-2" },
+    searchAttributes: { CustomKeywordField: "cart" },
   });
   const state: unknown = cs.cadence.queryWorkflow({ ...ref, queryType: "state", args: ["full"] });
   const described: CsWorkflowDescription = cs.cadence.describeWorkflow({ domain: "orders", workflowId: run.workflowId });
   const open: boolean = described.status === "OPEN" && described.closeStatus === null && described.closeTimeMs === null;
   const started: number = described.startTimeMs;
+  const attributes: Record<string, unknown> = described.searchAttributes;
   const result: unknown = cs.cadence.workflowResult({ ...ref, timeoutMs: 2000 });
   cs.cadence.cancelWorkflow({ ...ref, cause: "customer left" });
   cs.cadence.terminateWorkflow({ domain: "orders", workflowId: run.workflowId, reason: "stuck", details: { step: 3 } });
 
   return {
     value, count, one, won, swapped, ok, status, text, json, bytes, buffer, raw, secret, names, id, charged, answered,
-    signaled, state, open, started, result,
+    signaled, state, open, started, attributes, result,
   };
 }
 
