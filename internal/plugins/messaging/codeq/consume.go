@@ -75,15 +75,19 @@ func (p *Provider) ConsumeSchedules(ctx context.Context, workers int, handler me
 func (p *Provider) consume(ctx context.Context, o owner, topic string, workers int, handle taskHandler) error {
 	queue := fmt.Sprintf("topic %s of %s", topic, o)
 	tokens := p.tokens.of(o)
-	backoff := minBackoff
-	for ctx.Err() == nil {
-		err := p.work(ctx, queue, topic, workers, tokens, handle)
-		if ctx.Err() != nil {
-			break
+	stopped := func() bool {
+		select {
+		case <-ctx.Done():
+			return true
+		default:
+			return false
 		}
-		p.reportConsumer(ctx, queue, err)
-		pause(ctx, backoff)
-		backoff = min(backoff*2, maxBackoff)
+	}
+	for backoff := minBackoff; !stopped(); backoff = min(backoff*2, maxBackoff) {
+		if err := p.work(ctx, queue, topic, workers, tokens, handle); !stopped() {
+			p.reportConsumer(ctx, queue, err)
+			pause(ctx, backoff)
+		}
 	}
 	return nil
 }
