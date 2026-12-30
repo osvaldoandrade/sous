@@ -1,11 +1,13 @@
 # Operators: Local Stack
 
-The local stack is what Sous runs against on a developer's machine: Tikti (identity), CefasDB (database) and codeQ (queue), built from the releases pinned in `hack/stack/versions.env`. There are two ways to run it, and they use the same ports, so only one runs at a time:
+The local stack is what Sous runs against on a developer's machine: Tikti (identity), CefasDB (database) and codeQ (queue), built from what `hack/stack/versions.env` pins: a release of Tikti and of CefasDB, and for codeQ the version whose Go clients Sous is built with, the one in `go.mod`. There are two ways to run it, and they use the same ports, so only one runs at a time unless one of them is given other ports:
 
 - **As processes**, with `make stack-up`. Nothing here needs a container runtime. The Sous server (`cs-server`) is not part of this stack: it runs as a host process built from `cmd/cs-server`, so a change takes a `make build` and a restart. This is the stack the tests of `make test-stack` run against, and the one to use while changing Sous.
 - **As containers**, with `make compose-up`, which also builds and runs the Sous server. This is the shortest way to a running Sous; see [With containers](#with-containers).
 
 Both create the same tenants and keys with the same script, hack/stack/stack.sh. Production runs Sous as container images on Kubernetes; see [Operators: Deployment (Kubernetes)](Operators-Deployment-Kubernetes).
+
+On both, the calls whose callers wait work: publishing a function, `cs invoke`, the gateway. Queued work, which is an invocation with `--async`, the ticks of a schedule and the messages of a subscription, is created and not run in this version: the codeQ that Sous needs refuses the consumers of the invoker ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
 
 Sous does not start without an identity provider, a database and a queue, and it has no in-memory substitute for any of them, so local development uses the real ones. The optional dependencies are left out: secrets come from the `memory` driver instead of Vault, audit events go to stdout, and Cadence is needed only for Cadence triggers.
 
@@ -16,7 +18,7 @@ Sous does not start without an identity provider, a database and a queue, and it
 | Process | Address | Purpose |
 | --- | --- | --- |
 | Tikti | `127.0.0.1:18081` | Issues and signs access tokens |
-| codeQ | `127.0.0.1:18082` | Task queue |
+| codeQ | `127.0.0.1:18082` (HTTP), `127.0.0.1:18085` (worker stream), `127.0.0.1:18086` (producer stream) | Task queue |
 | CefasDB | `127.0.0.1:18083` (gRPC), `127.0.0.1:18084` (HTTP) | Database of Sous |
 | Redis | `127.0.0.1:16379` | Tikti's own storage; Sous does not use it |
 
@@ -32,7 +34,7 @@ Everything the script generates (sources, binaries, data, logs, keys) is under `
 
 - `make stack-config`: writes a Sous configuration for the running stack and prints its path.
 - `make stack-token`: prints an access token of the development user for `acme-dev`, valid for an hour. Once the CLI is logged in, `./bin/cs auth token` prints one of the API key.
-- `make test-stack`: runs the tests that need the real services. They start Sous themselves, in one process and with the roles in separate processes, and fail, rather than skip, when the stack is not up.
+- `make test-stack`: runs the tests that need the real services. They start Sous themselves, in one process and with the roles in separate processes, and fail, rather than skip, when the stack is not up. Those that queue work do not pass in this version, for the reason above.
 - `make test-stack-long`: runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart of Sous in the middle.
 - `make bench-sync`: measures the latency of a synchronous web call through the gateway on the running stack, with functions in processes of their own, with functions inside the invoker, with the invoker apart from the gateway, and with a function whose durability is `async`, and the time of one durable write, and prints p50, p95 and p99. `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first layout, is above a limit, and `SOUS_BENCH_MAX_ASYNC_P95_MS` the same for the function whose durability is `async`.
 - `make stack-down`: stops the four processes and keeps their data.
@@ -76,7 +78,7 @@ A process without the `invoker` role refuses to start without `cs_invoker_pool.u
 - `plugins.authn.tikti.issuer_url: http://127.0.0.1:18081` and `audience: sous`
 - `plugins.persistence.cefasdb.addr: 127.0.0.1:18083`
 - `plugins.persistence.cefasdb.credential_file`: the API key of `sous-platform` for CefasDB
-- `plugins.messaging.codeq.base_url: http://127.0.0.1:18082`
+- `plugins.messaging.codeq.base_url: http://127.0.0.1:18082`, `worker_stream_addr: 127.0.0.1:18085` and `producer_stream_addr: 127.0.0.1:18086`
 - `plugins.messaging.codeq.credential_file`: the API key of `sous-platform` for codeQ
 - `plugins.secrets.driver: memory`, with `acme-dev/codeq/credential` and `globex-dev/codeq/credential` in the seed
 - `cs_cadence_poller.tenant_domains`: `acme-dev` has `sous-test`, the domain that `make cadence-up` registers, and `admin-dev` has `sous-admin-test`
@@ -118,9 +120,15 @@ A stack created before the CLI logged in with an API key has a `sous` client in 
 
 A stack created before Sous moved to codeQ v0.6 has a codeQ client for `sous-platform` in Tikti that does not allow the scope `codeq:schedules:manage`, which the script now gives the installation's key in place of `codeq:admin`. Tikti cannot change a client, so the setup step stops and says that Tikti gave no API key. Such a stack needs the same reset.
 
+A stack created before Sous moved to codeQ's Go clients needs it too: the codeQ it builds now does not take the data of the one it built before.
+
 ## Troubleshooting
 
-**A port is taken**: `make stack-up` stops with `port ... is in use by another process` when one of the addresses above is not free. Stop that process, or choose other ports with `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CEFASDB_PORT`, `SOUS_STACK_CEFASDB_HTTP_PORT` and `SOUS_STACK_REDIS_PORT`, set for every `make stack-*` command. `make stack-config` writes the addresses in use. The port of Tikti is part of the name in its tokens, so choose it before the first `make stack-up`, or reset.
+**A port is taken**: `make stack-up` stops with `port ... is in use by another process` when one of the addresses above is not free. Stop that process, or choose other ports with `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CODEQ_WORKER_PORT`, `SOUS_STACK_CODEQ_PRODUCER_PORT`, `SOUS_STACK_CEFASDB_PORT`, `SOUS_STACK_CEFASDB_HTTP_PORT` and `SOUS_STACK_REDIS_PORT`, set for every `make stack-*` command. `make stack-config` writes the addresses in use. The port of Tikti is part of the name in its tokens, so choose it before the first `make stack-up`, or reset.
+
+**A second stack on the same machine**: give it ports of its own, as above, and a directory of its own with `SOUS_STACK_DIR`, which takes the place of `.stack`. The two then share nothing.
+
+**Queued work does not run**: the log of the server says `cannot consume topic ... retrying:` and ends with `forbidden: the token has no eventTypes`. This is the state of this version on the codeQ it needs, not a fault of the stack: see [codeQ](Enabled-Services-codeQ#the-consumers-are-refused).
 
 **The first run fails while building**: `make stack-up` needs access to GitHub and to the Go module proxy until the binaries are built.
 
@@ -153,7 +161,7 @@ make compose-login    # log ./bin/cs in as acme-dev
 | --- | --- | --- |
 | `sous` | `127.0.0.1:8080` (control plane), `127.0.0.1:8081` (HTTP gateway) | this checkout |
 | `tikti` | `127.0.0.1:18081` | the pinned Tikti release |
-| `cefasdb`, `codeq`, `redis` | not published | the pinned releases; Redis from its public image |
+| `cefasdb`, `codeq`, `redis` | not published | the pinned CefasDB release and the codeQ of `go.mod`, which answers `GET /version` with what it was built from; Redis from its public image |
 | `prepare`, `setup` | run once and exit | this checkout and the pinned Tikti release |
 
 The container `sous` runs the server with its default roles: control plane, HTTP gateway and invoker in one process. Its image, built from deploy/codecloud-local.Dockerfile, contains only `/app/cs-server`; the roles of a container are chosen by its arguments. The invoker's port 8082 is not published. The function processes are `/app/cs-server` started again by the invoker, in the same container, and they count against its memory; the container sets no memory limit. The image has no `python3`, so cs-python functions do not run in it.
@@ -170,6 +178,6 @@ The other targets are:
 - `make compose-down`: stops and removes the containers and keeps the volumes, so functions, queues, identities and keys are there at the next `make compose-up`.
 - `make compose-reset`: also deletes the volumes.
 
-`SOUS_STACK_TIKTI_PORT`, `SOUS_CONTROL_PORT` and `SOUS_GATEWAY_PORT` change the ports on the host. As in the process stack, the port of Tikti is part of the name in its tokens: choose it before the first start, or reset. The ports are open on the loopback interface only; the stack has development secrets and is not meant to be reached from another machine.
+`SOUS_STACK_TIKTI_PORT`, `SOUS_CONTROL_PORT` and `SOUS_GATEWAY_PORT` change the ports on the host, and `COMPOSE_PROJECT_NAME` the name of the stack, which its containers, volumes and images carry: a second stack on the same machine takes a name and ports of its own, set for every `make compose-*` command. As in the process stack, the port of Tikti is part of the name in its tokens: choose it before the first start, or reset. The ports are open on the loopback interface only; the stack has development secrets and is not meant to be reached from another machine.
 
 To see why a service is not up, read its log with `docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml logs <service>`. The answers of `/readyz` are the ones in the table above.

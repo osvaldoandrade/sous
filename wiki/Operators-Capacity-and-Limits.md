@@ -121,13 +121,13 @@ max_rps_per_process = N / D_seconds
 
 A call above the bounds is not queued. It is refused with `429`, or, for `max_concurrency`, it waits in line until its deadline.
 
-**Queued work** runs as fast as its consumers take it. One process has `T` consumers of `cs.invoke` (`cs_invoker_pool.workers.threads`), each handling one message at a time, up to four consumers of `cs.schedule`, and for each subscription one consumer (`ordered`) or as many as its `max_concurrency` (`unordered`). For the asynchronous API calls on `cs.invoke`, across `R` invoker replicas:
+**Queued work** runs as fast as its consumers take it. One process has a consumer of `cs.invoke` with `T` handlers (`cs_invoker_pool.workers.threads`), each handling one message at a time, a consumer of `cs.schedule` with up to four, and for each subscription a consumer with one handler (`ordered`) or with as many as its `max_concurrency` (`unordered`). For the asynchronous API calls on `cs.invoke`, across `R` invoker replicas:
 
 ```
 max_async_rps = R * T / D_seconds
 ```
 
-Queued work also needs a slot under `max_inflight`, and waits for one. It does not wait for the tenant's share or for a place under `max_concurrency`: without one, work from `cs.invoke` and `cs.schedule` goes back to the queue for a wait that doubles from about a second up to five minutes, without using an attempt of its retry policy, and a subscription's message waits in the subscription's own consumer. A tenant at its share, or a backlog on a function with `max_concurrency: 1`, therefore does not hold up the queued work of other tenants.
+Queued work also needs a slot under `max_inflight`, and waits for one. It does not wait for the tenant's share or for a place under `max_concurrency`: without one, the work goes back to its queue for a wait that doubles from about a second up to five minutes, without using an attempt of its retry policy or a delivery of the queue. That holds for `cs.invoke`, for `cs.schedule` and for the topic of a subscription alike. A tenant at its share, or a backlog on a function with `max_concurrency: 1`, therefore does not hold up the queued work of other tenants, and a subscription's message that went back lets the later messages of its topic pass. In this version these numbers are those of the consumers once codeQ lets them work: the codeQ that Sous needs refuses them ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
 
 **Worked example.** A deployment runs 5 invoker replicas (`R = 5`), each with `threads: 32` (`T = 32`). Average duration is 250 ms (`D_seconds = 0.25`):
 

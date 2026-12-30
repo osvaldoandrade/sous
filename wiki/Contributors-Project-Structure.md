@@ -131,7 +131,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
   The interface describes what every method guarantees; the driver is the only code that knows how records are laid out in tables.
   See [CefasDB](Enabled-Services-CefasDB).
 
-- **`internal/plugins/messaging`** holds the queue interface, and `messaging/codeq` under it the codeQ driver: the HTTP client, the Tikti token source and the provider.
+- **`internal/plugins/messaging`** holds the queue interface, and `messaging/codeq` under it the codeQ driver: the provider, built on codeQ's own Go clients (`pkg/producerclient`, `pkg/workerclient` and `pkg/adminclient` of the codeQ module in `go.mod`), and the Tikti token source. Its tests run against a codeQ in the process of the test.
   The work that nobody waits for, the ticks of schedules, the messages of subscriptions, dead letters and audit events all flow through it.
   An invocation whose caller waits does not: it goes straight to an invoker.
 
@@ -229,9 +229,9 @@ The suite runs only under `-tags=integration`, so the default `go test ./...` st
 See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 `test/stack` holds the tests that need the real Tikti, CefasDB and codeQ.
-They run under `-tags stack` through `make test-stack`, together with the stack tests of the CefasDB and codeQ drivers, against the services that `make stack-up` builds and starts with `hack/stack/stack.sh`.
+They run under `-tags stack` through `make test-stack`, together with the stack tests of the CefasDB driver, against the services that `make stack-up` builds and starts with `hack/stack/stack.sh`. The same command runs the tests of the codeQ driver, which bring a codeQ of their own and need no stack.
 The tests start the server themselves.
-Besides the end-to-end path of a user, they cover the roles in separate processes (a refusal with 429 at once, a client that hangs up, 503 without an invoker), retries (a function that fails once with three attempts allowed runs twice and succeeds), a codeQ task created by another producer and answered with the function's result, and a schedule that keeps ticking across a restart.
+Besides the end-to-end path of a user, they cover the roles in separate processes (a refusal with 429 at once, a client that hangs up, 503 without an invoker), retries (a function that fails once with three attempts allowed runs twice and succeeds), a codeQ task created by another producer and answered with the function's result, and a schedule that keeps ticking across a restart. The tests that queue work do not pass in this version: the codeQ of `go.mod` refuses its consumers ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
 
 Two more targets use the same directory and the same running stack.
 `make test-stack-long` runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart in the middle.

@@ -245,8 +245,9 @@ it.
 
 Waiting for room uses none of these deliveries. Work that finds its
 tenant at its share or its function at `max_concurrency` goes back to
-the queue without using an attempt, and without codeQ counting the
-delivery: nothing ran. The wait doubles from about a second up to five
+its queue without using an attempt, and without codeQ counting the
+delivery: nothing ran. That holds for the installation's topics and for
+the topic of a subscription. The wait doubles from about a second up to five
 minutes each time the work goes back. codeQ lets a task come back this
 way a thousand times unless it is set otherwise, which is more than
 three days of waiting; after that each return counts as a delivery.
@@ -284,7 +285,7 @@ why the task was a dead letter.
   the work again, invoke the function again.
 
 Sous does not run a finished invocation again for a requeued task
-because codeQ v0.6 delivers such a task without any sign of the
+because codeQ delivers such a task without any sign of the
 requeue. The delivery cannot be told from the first delivery of a task
 whose earlier delivery codeQ no longer knows of, as after a restore of
 its data or the loss of its last writes in a crash, and for that one
