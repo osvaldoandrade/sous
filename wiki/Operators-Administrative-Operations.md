@@ -121,7 +121,7 @@ When to rotate: before a key expires (its `ttlDays` is set when it is created), 
 
 **Procedure (the installation's key)**:
 
-1. In Tikti, call `rotate` on the key and capture the new value. The old key keeps working during Tikti's overlap period. The new key must belong to the same tenant and the same client, with the same scopes, `codeq:schedules:manage` (or `codeq:admin`, if that is what the key has) included.
+1. In Tikti, call `rotate` on the key and capture the new value. The old key keeps working during Tikti's overlap period. The new key must belong to the same tenant and the same client, with the same scopes: the four worker scopes, and `codeq:schedules:manage` (or `codeq:admin`, if that is what the key has).
 2. Store the new value where `plugins.messaging.codeq.credential_file` or the variable `CS_CODEQ_CREDENTIAL` takes it from. The Helm chart reads it from the Secret named in `codeqCredentialSecret` (by default `cs-codeq`, key `credential`).
 3. The key is read at start, so roll out every Deployment: `kubectl rollout restart deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-cadence-poller -n code-sous-system`. During the rollout, processes with the old key and with the new one call each other; that works, because the invoker accepts any valid token of the same tenant and audience.
 4. Verify that `/readyz` returns 200 on the `cs-control` pods, whose check asks codeQ; the gateway and the invoker do not ask it. It answers `CS_CODEQ_NOT_CONNECTED` when Tikti refuses the key. Then invoke a function through the gateway, which proves that the gateway and the invoker still recognize each other, and create and delete a schedule, which proves that the key may manage schedules.
@@ -137,7 +137,7 @@ When to rotate: before a key expires (its `ttlDays` is set when it is created), 
 
 A codeQ topic is a single work queue. It has no partitions to add and nothing to rebalance, so scaling consumption is a change in Sous alone. Only the work nobody waits for is on the queue: asynchronous API calls on `cs.invoke`, the ticks of schedules on `cs.schedule`, and the messages of subscriptions on the tenants' topics. Calls whose callers wait never queue.
 
-When to act: `cs_invoker_queue_lag_seconds` keeps growing, or the number of tasks that wait on `cs.invoke` does. `GET /v1/codeq/admin/queues` on codeQ answers that number, to a token of the installation's tenant with the scope `codeq:queues:read` or `codeq:admin`; the installation's own key has neither. codeQ's metrics have the same number in the gauge `codeq_queue_tasks`: `sum by (command) (codeq_queue_tasks{state="ready"})`. In this version a queue that only grows is first of all the consumers that codeQ refuses: look for `cannot consume topic` in the log of an invoker ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
+When to act: `cs_invoker_queue_lag_seconds` keeps growing, or the number of tasks that wait on `cs.invoke` does. `GET /v1/codeq/admin/queues` on codeQ answers that number, to a token of the installation's tenant with the scope `codeq:queues:read` or `codeq:admin`; the installation's own key has neither. codeQ's metrics have the same number in the gauge `codeq_queue_tasks`: `sum by (command) (codeq_queue_tasks{state="ready"})`. A queue that only grows while invokers run may be one whose consumers codeQ refuses: look for `cannot consume topic` in the log of an invoker ([codeQ](Enabled-Services-codeQ#what-the-scopes-open)).
 
 **Procedure**:
 

@@ -7,8 +7,6 @@ The local stack is what Sous runs against on a developer's machine: Tikti (ident
 
 Both create the same tenants and keys with the same script, hack/stack/stack.sh. Production runs Sous as container images on Kubernetes; see [Operators: Deployment (Kubernetes)](Operators-Deployment-Kubernetes).
 
-On both, the calls whose callers wait work: publishing a function, `cs invoke`, the gateway. Queued work, which is an invocation with `--async`, the ticks of a schedule and the messages of a subscription, is created and not run in this version: the codeQ that Sous needs refuses the consumers of the invoker ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
-
 Sous does not start without an identity provider, a database and a queue, and it has no in-memory substitute for any of them, so local development uses the real ones. The optional dependencies are left out: secrets come from the `memory` driver instead of Vault, audit events go to stdout, and Cadence is needed only for Cadence triggers.
 
 ## Services
@@ -34,7 +32,7 @@ Everything the script generates (sources, binaries, data, logs, keys) is under `
 
 - `make stack-config`: writes a Sous configuration for the running stack and prints its path.
 - `make stack-token`: prints an access token of the development user for `acme-dev`, valid for an hour. Once the CLI is logged in, `./bin/cs auth token` prints one of the API key.
-- `make test-stack`: runs the tests that need the real services. They start Sous themselves, in one process and with the roles in separate processes, and fail, rather than skip, when the stack is not up. Those that queue work do not pass in this version, for the reason above.
+- `make test-stack`: runs the tests that need the real services. They start Sous themselves, in one process and with the roles in separate processes, and fail, rather than skip, when the stack is not up.
 - `make test-stack-long`: runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart of Sous in the middle.
 - `make bench-sync`: measures the latency of a synchronous web call through the gateway on the running stack, with functions in processes of their own, with functions inside the invoker, with the invoker apart from the gateway, and with a function whose durability is `async`, and the time of one durable write, and prints p50, p95 and p99. `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first layout, is above a limit, and `SOUS_BENCH_MAX_ASYNC_P95_MS` the same for the function whose durability is `async`.
 - `make stack-down`: stops the four processes and keeps their data.
@@ -128,7 +126,7 @@ A stack created before Sous moved to codeQ's Go clients needs it too: the codeQ 
 
 **A second stack on the same machine**: give it ports of its own, as above, and a directory of its own with `SOUS_STACK_DIR`, which takes the place of `.stack`. The two then share nothing.
 
-**Queued work does not run**: the log of the server says `cannot consume topic ... retrying:` and ends with `forbidden: the token has no eventTypes`. This is the state of this version on the codeQ it needs, not a fault of the stack: see [codeQ](Enabled-Services-codeQ#the-consumers-are-refused).
+**Queued work does not run**: look for `cannot consume topic ... retrying:` in the log of the server. The line ends with what codeQ refused the consumers. A stack whose codeQ was built before the one in `go.mod` refuses them for want of a claim that the token of an API key does not have: run `make stack-reset` and `make stack-up` (`make compose-reset` and `make compose-up` for the containers). The other causes are in [codeQ](Enabled-Services-codeQ#troubleshooting).
 
 **The first run fails while building**: `make stack-up` needs access to GitHub and to the Go module proxy until the binaries are built.
 

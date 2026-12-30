@@ -35,13 +35,12 @@ import (
 // identity plays Tikti. It gives a token to the API key tk_<tenant>, with
 // the scopes of a consumer and those after a colon, if there are any
 // (tk_<tenant>:<scope>,<scope>). It is also how codeQ learns whose a token
-// is and what it carries.
+// is and what it carries: a subject, a tenant and scopes, and no eventTypes,
+// as the token of a Tikti API key.
 //
-// codeQ lets a token work on tasks only when it names their commands, in the
-// claim eventTypes. The tokens of this identity provider name every command,
-// so that what the driver does with a task can be tested. The token of the
-// key tk_<tenant>:plain names none, as a token of a Tikti API key does: what
-// becomes of its consumer is a test of its own.
+// codeQ lets a token work on tasks when it names a worker scope. The token
+// of the key tk_<tenant>:plain names none: what becomes of its consumer is a
+// test of its own.
 type identity struct {
 	url string
 
@@ -67,11 +66,11 @@ func (i *identity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	claims := &auth.Claims{
 		Subject: "apikey:" + tenant, Audience: []string{"codeq-producer"},
-		Scopes: slices.Clone(consumerScopes), EventTypes: []string{"*"}, Raw: map[string]any{"tid": tenant},
+		Scopes: slices.Clone(consumerScopes), Raw: map[string]any{"tid": tenant},
 	}
 	switch {
 	case scopes == "plain":
-		claims.EventTypes = nil
+		claims.Scopes = []string{"codeq:queues:read"}
 	case scopes != "":
 		claims.Scopes = append(claims.Scopes, strings.Split(scopes, ",")...)
 	}

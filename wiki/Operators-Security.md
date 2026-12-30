@@ -255,7 +255,7 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] All external requests require a Tikti token.
 - [ ] Every Sous process of the installation reads the same codeQ API key; a token of it is what the processes show each other.
 - [ ] The codeQ tenant reserved for the installation has no other members: whoever can write to `cs.invoke` can run any function of any tenant, and whoever holds a token of the installation's key can call the invoker's internal endpoint.
-- [ ] The installation's codeQ key has the scope `codeq:schedules:manage`, which schedules need, and not `codeq:admin`, which opens every administrative route of its tenant on codeQ; tenants' own codeQ keys have neither.
+- [ ] The installation's codeQ key has the scope `codeq:schedules:manage`, which schedules need, and not `codeq:admin`, which opens every administrative route of its tenant on codeQ; tenants' own codeQ keys have neither. Every codeQ key has the four worker scopes (`codeq:claim`, `codeq:heartbeat`, `codeq:nack`, `codeq:result`) and no other: with them its token may work on any task of its tenant that codeQ does not reserve.
 - [ ] The installation's credentials for CefasDB (`CS_CEFASDB_CREDENTIAL`) and codeQ (`CS_CODEQ_CREDENTIAL`) come from Kubernetes Secrets and are rotated before they expire.
 - [ ] CefasDB runs with `-identity-jwks-url`; without it, it accepts every caller. `plugins.persistence.cefasdb.tls.enabled` is `true`.
 - [ ] Each tenant's codeQ credential is stored only in that tenant's secret `codeq/credential`.

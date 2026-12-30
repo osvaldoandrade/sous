@@ -189,7 +189,7 @@ With `mode: none` the runtimes run inside the invoker, and none of this applies.
 
 ## Queue: codeQ
 
-codeQ is the task queue that carries the work nobody waits for. Sous reaches it with codeQ's own Go clients, over its gRPC streams where the configuration names them and over its HTTP API otherwise, with access tokens that Tikti issues in exchange for an API key. In this version the codeQ that Sous needs lets those tokens create tasks and keep schedules and refuses them for the work of a consumer, so what is queued waits ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)). Sous's own work uses these topics, which live in a codeQ tenant reserved for the installation:
+codeQ is the task queue that carries the work nobody waits for. Sous reaches it with codeQ's own Go clients, over its gRPC streams where the configuration names them and over its HTTP API otherwise, with access tokens that Tikti issues in exchange for an API key. With the token of one key it creates the tasks of an owner's queues and works on them, which takes the scopes of a worker in the key ([codeQ](Enabled-Services-codeQ#what-the-scopes-open)). Sous's own work uses these topics, which live in a codeQ tenant reserved for the installation:
 
 - `cs.invoke`: API calls in `async` mode. The control plane publishes here; the invoker consumes.
 - `cs.schedule`: the ticks of schedules. codeQ's cron produces them; the invoker consumes.

@@ -268,13 +268,9 @@ tikti_files() {
 }
 
 # codeQ trusts this Tikti for both roles, and opens both gRPC streams. A token
-# of a Tikti API key is a producer's: Tikti issues none for codeQ's worker
-# audience, and none that names the commands its holder may claim (the claim
-# eventTypes), which codeQ asks of every token that works on tasks. The codeQ
-# that this stack builds has no setting that lets a producer work without
-# that claim (allowProducerAsWorker, gone since v0.7.0), so it refuses the
-# consumers of Sous, which work with the tokens of its API keys: tasks are
-# created, and none is taken.
+# of a Tikti API key is a producer's, and codeQ lets it work on tasks too when
+# it names a worker scope, as the keys of this stack do: it claims the
+# commands that Sous names in each claim.
 codeq_files() {
   (umask 077; cat > "$RUN/codeq.yaml" <<YAML
 port: $CODEQ_LISTEN

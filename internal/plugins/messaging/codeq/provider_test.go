@@ -289,11 +289,11 @@ func TestTenantQueuesFailClosed(t *testing.T) {
 	}
 }
 
-// codeQ lets a token work on tasks only when it names their commands. A
-// consumer whose token names none is refused, and goes on asking after waits
+// codeQ lets a token work on tasks only when it names a worker scope. The
+// consumer of a key that has none is refused, and goes on asking after waits
 // that grow: its log says what codeQ refused, once, and its tasks wait.
 // Creating tasks is not refused to the same token.
-func TestCodeQRefusesAConsumerWhoseTokenNamesNoCommands(t *testing.T) {
+func TestCodeQRefusesAConsumerWhoseKeyHasNoWorkerScope(t *testing.T) {
 	tenant := tenantOf(t, "platform")
 	p := newProvider(t, tenant, nil, func(c *config.Config) { c.Plugins.Messaging.CodeQ.Credential = "tk_" + tenant + ":plain" })
 	var log bytes.Buffer
@@ -304,7 +304,7 @@ func TestCodeQRefusesAConsumerWhoseTokenNamesNoCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := p.PublishPlatform(ctx, "cs.refused", "acme", "T", 1); err != nil {
-		t.Fatalf("creating a task with a token that names no commands = %v", err)
+		t.Fatalf("creating a task with a token without a worker scope = %v", err)
 	}
 	stop := consuming(t, func(ctx context.Context) error {
 		return p.ConsumePlatform(ctx, "cs.refused", 1, func(context.Context, messaging.Delivery) (messaging.Outcome, error) {
@@ -326,7 +326,7 @@ func TestCodeQRefusesAConsumerWhoseTokenNamesNoCommands(t *testing.T) {
 	time.Sleep(time.Second)
 	stop()
 	got := said()
-	if !strings.Contains(got, "eventTypes") || strings.Count(got, "cannot consume topic cs.refused") != 1 {
+	if !strings.Contains(got, "forbidden") || strings.Count(got, "cannot consume topic cs.refused") != 1 {
 		t.Fatalf("the log of a refused consumer:\n%s", got)
 	}
 	t.Logf("the log of a refused consumer:\n%s", got)

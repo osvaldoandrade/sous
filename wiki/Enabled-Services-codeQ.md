@@ -4,8 +4,6 @@
 
 This page is for the operator who connects the two. [codeQ Topics](Event-Sources-codeQ-Topics) describes the messages.
 
-In this version the queued work is created and not run: the codeQ that Sous needs refuses its consumers. [The consumers are refused](#the-consumers-are-refused) says why, and what goes on working.
-
 ## Two kinds of queue
 
 codeQ takes the tenant of a request only from its access token. Sous uses that to keep two kinds of queue apart:
@@ -67,31 +65,14 @@ codeQ does not start with a configuration it does not fully understand, such as 
 
 | codeQ | Sous |
 | --- | --- |
-| The version in `go.mod` | The one this version of Sous is built with, and the one the stacks of this repository run. Its consumers are refused there: see [The consumers are refused](#the-consumers-are-refused). |
-| An older one, v0.6 included | Not supported. codeQ's clients talk to a server of their own release and have no way around what an older one lacks. |
+| The version in `go.mod` | Supported. It is the one Sous is built with and tested on, and the one the stacks of this repository run. |
+| An older one, v0.6 included | Not supported. codeQ's clients talk to a server of their own release and have no way around what an older one lacks. A codeQ from v0.7.0 up to the release candidates before the version in `go.mod` also refuses the consumers of Sous: it lets a token work on tasks only when the token has the claim `eventTypes`, which the token of an API key does not have. |
 
 `TestTheStacksBuildTheCodeQOfTheClients` in `internal/plugins/messaging/codeq` holds `CODEQ_REF` of `hack/stack/versions.env` to the version in `go.mod`: a tag as it is, a commit whole.
 
-### The consumers are refused
-
-codeQ lets a token work on tasks, which is to claim them, renew their leases, give them back and answer them, only when the token names the commands of those tasks in its claim `eventTypes`. It has done so since v0.7.0, where `allowProducerAsWorker` went. Sous works on tasks with the token of the same Tikti API key that it creates them with, and the token of a Tikti API key names no commands.
-
-So against the codeQ of `go.mod` the consumers of this version are refused. codeQ answers `403 forbidden` with the words `the token has no eventTypes`, and the invoker logs it once for each cause:
-
-```
-cannot consume topic cs.invoke of this installation, retrying: workerclient: the server refused the claim: ...: forbidden: the token has no eventTypes
-```
-
-The consumer goes on asking, after waits that grow up to ten seconds. What this leaves:
-
-- **Created, and not run:** the queued work. An invocation with `"mode":"async"` is accepted and its task waits on `cs.invoke`; a schedule is registered, and its ticks wait on `cs.schedule`; a function's publish succeeds, and the messages of a subscription wait on the tenant's topic. Creating a task and keeping a schedule need no such claim.
-- **Not touched:** the calls whose callers wait (the HTTP gateway, a synchronous API call, a Cadence activity), which never pass through codeQ, and `/readyz`, which asks codeQ who the installation is with the token of the key and is answered.
-
-This is the state of this version. It is not for an installation that needs queued work, until its consumers have a token that names their commands. `TestCodeQRefusesAConsumerWhoseTokenNamesNoCommands` in `internal/plugins/messaging/codeq` shows the refusal on a codeQ that runs in the test.
-
 ## Creating the credentials
 
-Sous authenticates with Tikti API keys (the OAuth 2.0 `client_credentials` grant). Tikti needs `iam.apiKeys.enabled: true`.
+Sous authenticates with Tikti API keys (the OAuth 2.0 `client_credentials` grant). Tikti needs `iam.apiKeys.enabled: true`. With the token of one key Sous creates the tasks of an owner's queues, works on them and, for the installation, keeps the schedules.
 
 Each tenant, the platform's included, needs a client for the codeQ audience and a key for it. The caller must be an administrator of that tenant (`code-admin:identity:write`). For a tenant that runs functions:
 
@@ -110,7 +91,19 @@ curl -X POST "$BASE/api-keys" -H "X-API-Key: $TIKTI_API_KEY" -H "Authorization: 
 
 The second answer carries the key in `credential`, once. Do not add the scope `codeq:publish`: codeQ reserves it for workload-bound tokens and refuses any other token that has it.
 
-The four scopes are what Sous does as a worker: it claims tasks, renews their leases, gives them back (`codeq:nack` opens both the return that counts as a delivery and `defer`, which does not) and answers them. Creating a task needs no scope. codeQ asks a token that works on tasks for these scopes and, besides them, for the commands it may claim, which the token of a key does not name (see [The consumers are refused](#the-consumers-are-refused)).
+The four scopes are what Sous does as a worker: it claims tasks, renews their leases, gives them back (`codeq:nack` opens both the return that counts as a delivery and `defer`, which does not) and answers them. Creating a task needs no scope.
+
+### What the scopes open
+
+codeQ lets a token that names a worker scope work on tasks. Which tasks, the claim `eventTypes` of the token says, when the token has it: the commands it lists and no other. The token of a Tikti API key has no such claim, so it may claim any command of its tenant that is not reserved, and names the commands in each claim. Sous does: a consumer claims the one topic it consumes.
+
+Three things follow for the keys:
+
+- **A key without the worker scopes creates tasks and does not consume.** codeQ answers its consumer `403 forbidden`, and the invoker logs `cannot consume topic ... retrying:` with codeQ's words, once for each cause. The publishes of the tenant's functions go on, and the messages wait on the topic.
+- **`codeq:admin` does not stand in for a worker scope.** It includes the schedules, and a key that has it alone keeps them, but its token works on no task: the key has to name the worker scopes.
+- **codeQ reserves the commands that start with `cf-`.** A token without `eventTypes` does not claim them, so a subscription to a topic of such a name is not consumed, with the same line in the log.
+
+### The platform's key
 
 The platform's key needs one scope more, `codeq:schedules:manage`, in the client's `defaultScopes` and in the key's `scopes`:
 
@@ -120,9 +113,9 @@ SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:result","codeq:sche
 
 Sous keeps the schedules of all tenants on its own queues. The scope opens the schedules of the key's tenant, and no other route that codeQ leaves to administrators: the key cannot list queues, requeue or delete tasks, or change topics. Without the scope, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names it. The tenants' own keys do not need it.
 
-A key that was issued with `codeq:admin`, as Sous asked for before codeQ had a scope for schedules alone, keeps working: `codeq:admin` includes the schedules. It also opens every other administrative route of the installation's tenant, so replace it when you can. Tikti keeps a client as it was created and caps the scopes of a key at those of its client, so a client created with `codeq:admin` and without `codeq:schedules:manage` cannot issue the narrower key; until Tikti can change a client, such an installation keeps the key it has. A key issued with `codeq:abandon`, which Sous no longer asks for because it never abandons a task, keeps working too.
+A key that was issued with `codeq:admin` besides the worker scopes, as Sous asked for before codeQ had a scope for schedules alone, keeps working: `codeq:admin` includes the schedules, and the worker scopes are named. It also opens every other administrative route of the installation's tenant, so replace it when you can. Tikti keeps a client as it was created and caps the scopes of a key at those of its client, so a client created with `codeq:admin` and without `codeq:schedules:manage` cannot issue the narrower key; until Tikti can change a client, such an installation keeps the key it has. A key issued with `codeq:abandon`, which Sous no longer asks for because it never abandons a task, keeps working too.
 
-Where each key goes:
+### Where each key goes
 
 - **The platform's key** goes to the Sous configuration, as `plugins.messaging.codeq.credential_file` or the variable `CS_CODEQ_CREDENTIAL`.
 - **A tenant's key** goes to that tenant's secret `codeq/credential`. With the Vault driver that is `{kv_mount}/data/sous/{tenant}/codeq/credential`. Sous checks that the key really belongs to the tenant before using it.
@@ -196,7 +189,7 @@ codeQ keeps a finished task, with payload and result, for a day, and a dead lett
 
 | Symptom | Likely cause |
 | --- | --- |
-| The invoker logs `cannot consume topic ... retrying:` with `forbidden: the token has no eventTypes`, and queued work does not run | codeQ lets a token work on tasks only when it names their commands, and the token of a Tikti API key names none. This is the state of this version: see [The consumers are refused](#the-consumers-are-refused). |
+| The invoker logs `cannot consume topic ... retrying:` with `forbidden` and codeQ's words, and the queued work of that topic does not run | The key of the topic's owner names no worker scope: the installation's key for `cs.invoke` and `cs.schedule`, the tenant's for the topic of a subscription. Issue a key with `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`; `codeq:admin` does not stand in for them. Or the topic starts with `cf-`, which codeQ reserves: no subscription consumes it. Or codeQ is older than the version in `go.mod` and asks for `eventTypes`. See [What the scopes open](#what-the-scopes-open). |
 | `/readyz` answers `CS_CODEQ_UNAVAILABLE` and says that codeQ does not accept the installation's credential | codeQ does not trust the Tikti that issued the token of the platform's key, or checks another audience than the key's (`identityIssuer`, `identityAudience`). |
 | codeQ does not start and names `allowProducerAsWorker` | The setting was removed in v0.7.0. Delete the line. |
 | `/readyz` answers `CS_CODEQ_NOT_CONNECTED` | Tikti refused the platform's key: wrong, expired or revoked. |
@@ -207,16 +200,16 @@ codeQ keeps a finished task, with payload and result, for a day, and a dead lett
 | A function's publish fails with `CS_CODEQ_PUBLISH_FAILED` and `codeQ refused it: invalid 'command'` | codeQ takes new tasks only under a topic of 1 to 200 characters from `A-Z a-z 0-9 . _ : @ + -` that starts with a letter or a digit. |
 | A message that waited for room for days is among the dead letters | It went back more often than codeQ lets a task go uncounted, a thousand times unless `maxDeferralsDefault` or the task says otherwise. Each further return counted as a delivery. Give its tenant or its function more room. |
 | Creating a schedule fails with `400 CS_VALIDATION_FAILED` and codeQ's message | codeQ refused the rule. It does not accept `7` for Sunday, for example; use `0`. |
-| A subscription never fires | Subscriptions are consumed by the invoker. Look for `cannot consume topic` in the log of the process that has the `invoker` role; it is written once per cause, and with `the token has no eventTypes` it is the first row of this table. Otherwise check that the subscription is enabled: `GET .../subscriptions/{name}` answers `"enabled": false` after `:disable`, and a change waits for the invoker's next refresh. Then check the filter: a message that does not match is answered `{"skipped":"filter"}` and the function does not run. |
+| A subscription never fires | Subscriptions are consumed by the invoker. Look for `cannot consume topic` in the log of the process that has the `invoker` role; it is written once per cause, and the first row of this table has what it means. Otherwise check that the subscription is enabled: `GET .../subscriptions/{name}` answers `"enabled": false` after `:disable`, and a change waits for the invoker's next refresh. Then check the filter: a message that does not match is answered `{"skipped":"filter"}` and the function does not run. |
 | The same task is logged as `returned to the queue` several times | Its handling keeps failing for a reason that is not the function's, such as storage that does not answer. After the last delivery it is in codeQ's dead-letter queue of that topic. |
 
 ## Local development
 
-`make stack-up` builds the pinned Tikti and the codeQ of `go.mod` from source, runs them, and creates a platform tenant and two development tenants with their credentials. codeQ is built from the commit that `hack/stack/versions.env` names, answers `GET /version` with it, and runs with both streams, on the ports 18085 (workers) and 18086 (producers) unless `SOUS_STACK_CODEQ_WORKER_PORT` and `SOUS_STACK_CODEQ_PRODUCER_PORT` say otherwise. The platform's key is created with `codeq:schedules:manage`, and a second key of the platform's tenant with `codeq:admin`, which the tests use as an operator's and as the key of an installation that still has that scope. A local stack that was created before Sous moved to codeQ's Go clients needs `make stack-reset` followed by `make stack-up`: the codeQ it builds now does not take the data of the one before. `make stack-config` prints the path of a Sous configuration that uses all of it.
+`make stack-up` builds the pinned Tikti and the codeQ of `go.mod` from source, runs them, and creates a platform tenant and two development tenants with their credentials. codeQ is built from the commit that `hack/stack/versions.env` names, answers `GET /version` with it, and runs with both streams, on the ports 18085 (workers) and 18086 (producers) unless `SOUS_STACK_CODEQ_WORKER_PORT` and `SOUS_STACK_CODEQ_PRODUCER_PORT` say otherwise. Every key is created with the four worker scopes. The platform's also has `codeq:schedules:manage`, and a second key of the platform's tenant has `codeq:admin` in its place, which the tests use as an operator's and as the key of an installation that still has that scope. A local stack that was created before Sous moved to codeQ's Go clients needs `make stack-reset` followed by `make stack-up`: the codeQ it builds now does not take the data of the one before. `make stack-config` prints the path of a Sous configuration that uses all of it.
 
-On this stack the calls whose callers wait work: publishing a function, `cs invoke`, the gateway. Queued work is created and does not run, as [The consumers are refused](#the-consumers-are-refused) explains. The tests of this integration:
+The tests of this integration:
 
-- `internal/plugins/messaging/codeq` tests the driver against a codeQ that runs in the process of the test, the server of the module that `go.mod` names, and against an identity provider that issues tokens for API keys as Tikti does. `make test` runs them. The tokens of that identity provider name every command, so that the work of a consumer can be tested: publishing and consuming over the streams and over the HTTP API alone (`TestAMessageIsPublishedConsumedAndAnswered`), how codeQ counts deliveries and the returns it does not count (`TestOutcomeDecidesWhatBecomesOfTheTask`), the isolation of the tenants' queues (`TestTenantsStayApart`, `TestTenantQueuesFailClosed`), a consumer that stops (`TestStoppingAConsumerLetsTheTaskInHandFinish`), and the schedules' rules and ticks (`TestSchedules`). `TestCodeQRefusesAConsumerWhoseTokenNamesNoCommands` gives a consumer a token that names none, as the token of a Tikti API key is, and shows the refusal. The driver has no test against the stack for now.
-- `test/stack` runs the real `cs-server` against the stack, with `make test-stack`. Those of its tests that queue work do not pass against this codeQ, for the reason above: `TestASubscriptionFollowsItsChangesOnTheRealQueue`, `TestAFunctionAnswersTheTaskOfAnotherProducer`, `TestQueuedWorkWithoutRoomDoesNotUseUpADelivery`, `TestARequeuedDeadLetterIsAnsweredFromItsRecord`, `TestAsynchronousWorkSurvivesKilledServices`, `TestAScheduleTicksAcrossARestart` and `TestAScheduleFollowsItsUpdateOnTheRealQueue` among them.
+- `internal/plugins/messaging/codeq` tests the driver against a codeQ that runs in the process of the test, the server of the module that `go.mod` names, and against an identity provider that issues tokens for API keys as Tikti does. `make test` runs them. The tokens of that identity provider are those of API keys, with the worker scopes and without `eventTypes`: publishing and consuming over the streams and over the HTTP API alone (`TestAMessageIsPublishedConsumedAndAnswered`), how codeQ counts deliveries and the returns it does not count (`TestOutcomeDecidesWhatBecomesOfTheTask`), the isolation of the tenants' queues (`TestTenantsStayApart`, `TestTenantQueuesFailClosed`), a consumer that stops (`TestStoppingAConsumerLetsTheTaskInHandFinish`), and the schedules' rules and ticks (`TestSchedules`). `TestCodeQRefusesAConsumerWhoseKeyHasNoWorkerScope` gives a consumer the token of a key without the worker scopes, and shows the refusal. With `make test-stack`, `TestTheTokensOfTheAPIKeysOpenCodeQForAProducer` runs the driver against the stack: what the tokens that the real Tikti gives the stack's keys open on the real codeQ for a producer.
+- `test/stack` runs the real `cs-server` against the stack, with `make test-stack`. `TestASubscriptionFollowsItsChangesOnTheRealQueue` has a function publish to a topic and a subscription run another function for each message, then moves the subscription to a third function, disables it so that no more runs happen while the message waits, and enables it again. `TestAFunctionAnswersTheTaskOfAnotherProducer` puts a task on the tenant's queue with codeQ's own API and reads the function's result back from codeQ. `TestQueuedWorkWithoutRoomDoesNotUseUpADelivery` queues two invocations of a function that runs one at a time and reads from codeQ that the one that went back was delivered once, and `TestARequeuedDeadLetterIsAnsweredFromItsRecord` requeues the dead letter of a failed invocation on codeQ and checks that the function does not run again. `TestAsynchronousWorkSurvivesKilledServices` covers asynchronous invocations, a message from one function to another and a schedule while the services are killed, `TestAScheduleTicksAcrossARestart` the ticks of the time Sous was down, and `TestAScheduleFollowsItsUpdateOnTheRealQueue` a schedule that a `PUT` moves to another rule and another function.
 
 The token of the development user carries every action that the stack lists in `hack/stack/stack.sh`. Tikti takes them when the stack is created, so after an action is added, such as `cs:subscription:update` or `cs:schedule:update`, an existing stack needs `make stack-reset` and `make stack-up`.

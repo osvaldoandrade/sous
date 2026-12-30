@@ -28,7 +28,7 @@ CefasDB is the database of Sous. It holds functions, drafts, versions, aliases, 
 
 ### Tikti and codeQ
 
-codeQ is the task queue for the work that nobody waits for: API calls in async mode, the ticks of schedules, which codeQ's own cron produces, and the messages of the topics that functions subscribe to. The invoker leases this work, runs the function and answers the task. In this version that codeQ refuses the consumers of the invoker, so queued work is created and waits ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)). An invocation whose caller waits, such as an HTTP request, does not pass through codeQ. Tikti issues the access tokens that the CLI presents to Sous and that Sous presents to codeQ and CefasDB. The topics and messages are documented under [codeQ Topics](Event-Sources-codeQ-Topics).
+codeQ is the task queue for the work that nobody waits for: API calls in async mode, the ticks of schedules, which codeQ's own cron produces, and the messages of the topics that functions subscribe to. The invoker leases this work, runs the function and answers the task. An invocation whose caller waits, such as an HTTP request, does not pass through codeQ. Tikti issues the access tokens that the CLI presents to Sous and that Sous presents to codeQ and CefasDB. The topics and messages are documented under [codeQ Topics](Event-Sources-codeQ-Topics).
 
 Tikti listens on `127.0.0.1:18081` and codeQ on `127.0.0.1:18082`, with its gRPC streams for workers and producers on `18085` and `18086`. The stack also starts a Redis on port 16379, which is Tikti's own storage. Topics need no setup; a topic exists as soon as something publishes to it.
 
