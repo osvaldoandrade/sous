@@ -7,7 +7,7 @@ require (
 	github.com/dop251/goja v0.0.0-20260106131823-651366fbe6e3
 	github.com/go-chi/chi/v5 v5.2.5
 	github.com/google/uuid v1.6.0
-	github.com/osvaldoandrade/codeq v1.0.0-rc.1.0.20261230095319-a4e094824c8e
+	github.com/osvaldoandrade/codeq v1.0.0-rc.1.0.20261230102836-3d9cb99649e1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9

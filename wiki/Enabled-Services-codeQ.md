@@ -99,7 +99,7 @@ codeQ lets a token that names a worker scope work on tasks. Which tasks, the cla
 
 Three things follow for the keys:
 
-- **A key without the worker scopes creates tasks and does not consume.** codeQ answers its consumer `403 forbidden`, and the invoker logs `cannot consume topic ... retrying:` with codeQ's words, once for each cause. The publishes of the tenant's functions go on, and the messages wait on the topic.
+- **A key without the worker scopes creates tasks and does not consume.** codeQ answers its consumer `403 forbidden`, and the invoker logs `cannot consume topic ... retrying:` with codeQ's words, `the token has no worker scope`, once for each cause. The publishes of the tenant's functions go on, and the messages wait on the topic.
 - **`codeq:admin` does not stand in for a worker scope.** It includes the schedules, and a key that has it alone keeps them, but its token works on no task: the key has to name the worker scopes.
 - **codeQ reserves the commands that start with `cf-`.** A token without `eventTypes` does not claim them, so a subscription to a topic of such a name is not consumed, with the same line in the log.
 
