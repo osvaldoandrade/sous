@@ -52,7 +52,7 @@ Sous has no scheduler process. codeQ's cron produces one tick per slot of a sche
 - **codeQ was down.** No ticks were produced. codeQ does not make up for the missed slots one by one; it fires one tick and resumes. Remediation: see runbook 8.
 - **Ticks are skipped.** `outcome="skipped"` rises when the previous tick of a schedule with `overlap_policy: skip` is still running, when the version behind the schedule does not list `role:worker` or `sp:cs-scheduler` in `invoke_schedule_roles`, or when the schedule was deleted and its rule is being removed. Remediation: the tenant shortens the function, changes the policy, or publishes a version that allows schedules.
 - **Ticks fail.** `outcome="failed"` rises when the function fails for good or when the function or alias of the schedule does not exist. Each such tick leaves a dead-letter envelope on `cs.dlq.invoke`. Remediation: read the activations of the schedule; see [Retries and dead letters](Managing-Functions-Retries).
-- **The invoker is full.** A tick waits for a place under `workers.max_inflight` and the tenant's share. Remediation: see runbook 11.
+- **The invoker is full.** A tick that finds no place under `workers.max_inflight` or in the tenant's share goes back to the queue and comes again after a wait that grows from about a second up to five minutes. Remediation: see runbook 11.
 
 **Remediation.** There is nothing to tune in Sous for catch-up: the settings under `cs_scheduler` are ignored. Address the cause through the linked runbooks.
 
