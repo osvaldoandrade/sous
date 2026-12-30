@@ -185,10 +185,9 @@ planning time.
 
 For security-sensitive reports — vulnerabilities, supply-chain concerns,
 capability bypass — the project prefers a private channel rather than a
-public issue. The procedure and the current contact path are described
-in [Operators: Security](Operators-Security). Public security advisories
-are published through GitHub's advisory mechanism on the same
-repository.
+public issue. The procedure is in
+[SECURITY.md](https://github.com/osvaldoandrade/sous/blob/main/SECURITY.md),
+and [Operators: Security](Operators-Security) says what Sous promises.
 
 Documentation issues (errors, omissions, requests for new sample
 applications) are filed in the same repository and tagged `docs`. The
