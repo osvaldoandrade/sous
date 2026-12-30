@@ -28,10 +28,10 @@ func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req d
 	return e.runOrRequeue(ctx, d, req)
 }
 
-// runOrRequeue is runWithRetries for work from the installation's queues,
-// whose consumers serve every tenant: one that waited for room would keep
-// the work of the others waiting. Work that finds no room goes back to its
-// queue instead, for a wait that grows with every time it went back. Going
+// runOrRequeue is runWithRetries for work from a queue. Work that finds no
+// room goes back to its queue, for a wait that grows with every time it went
+// back: a consumer that waited for room would keep the work behind it
+// waiting, and would hold the lease of a message that it cannot run. Going
 // back is neither a failed attempt nor a delivery the queue counts: nothing
 // ran, and the retry policy and the queue count only what did.
 func (e *Executor) runOrRequeue(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
@@ -40,31 +40,6 @@ func (e *Executor) runOrRequeue(ctx context.Context, d messaging.Delivery, req d
 		return outcome, err
 	}
 	return messaging.Outcome{Defer: invocation.RoomWait(d.Deferrals+1, defaultRand{})}, nil
-}
-
-// runWhenRoom is runWithRetries for work whose consumer serves it alone, as
-// the consumers of a subscription do: work that finds no room waits for it in
-// its consumer, holding nothing that other work needs, and runs once there
-// is room. The consumer has no other work to take meanwhile, and the message
-// runs within a second of the room it waits for, before the later messages
-// of its topic that this consumer would take. Going back to the queue would
-// give that up for the waits of work that goes back.
-func (e *Executor) runWhenRoom(ctx context.Context, req domain.InvocationRequest) (messaging.Outcome, error) {
-	wait := invocation.RoomPollMin
-	for {
-		outcome, err := e.runWithRetries(ctx, req)
-		if !errors.Is(err, invocation.ErrNoRoom) {
-			return outcome, err
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return messaging.Outcome{}, ctx.Err()
-		case <-timer.C:
-		}
-		wait = min(2*wait, invocation.RoomPollMax)
-	}
 }
 
 // runWithRetries runs work from a queue as often as its retry policy allows,
@@ -78,7 +53,7 @@ func (e *Executor) runWhenRoom(ctx context.Context, req domain.InvocationRequest
 // that fails and may be repeated returns the message to the queue for the
 // wait the policy sets; the queue, not this process, holds it meanwhile. An
 // attempt that finds no room does not run, and fails with
-// invocation.ErrNoRoom: the caller decides how the work waits for room.
+// invocation.ErrNoRoom: the caller gives the work back to its queue.
 //
 // The last failure is the answer of the message, and a copy goes to the
 // dead-letter topic.

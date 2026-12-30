@@ -162,11 +162,12 @@ func TestTheWaitForRoomGrowsWithEveryReturn(t *testing.T) {
 	}
 }
 
-// The consumers of a subscription serve it alone. Work from a subscription
-// that finds no room waits for it in its consumer, holding no place in the
-// invoker meanwhile, and runs once there is room: the consumer has no other
-// work to take, and the message runs as soon as its place is free.
-func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
+// Work from a subscription that finds no room goes back to its queue like
+// the other queued work: its consumer does not wait for room, holding the
+// lease of a message that it cannot run. The queue does not count the
+// delivery, so waiting uses up none of those a message of the tenant's queue
+// is allowed, and the wait grows with the times the message went back.
+func TestSubscriptionWorkWithoutRoomGoesBackToTheQueue(t *testing.T) {
 	for name, take := range noRoom {
 		t.Run(name, func(t *testing.T) {
 			b := newAdmissionBench(t)
@@ -176,41 +177,29 @@ func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
 				Tenant: testTenant, Namespace: "default", Name: "jobs", Topic: "jobs",
 				Ref: domain.Ref{Function: "job", Alias: "prod"},
 			})
-			done := make(chan handled, 1)
-			go func() {
-				outcome, err := handle(context.Background(), message("m1", `{}`, 1))
-				done <- handled{outcome, err}
-			}()
-			// The work looks for room again and again, 50 ms after the first
-			// look and then at twice the wait each time. A look takes a place
-			// of the invoker for as long as it takes to find the function
-			// full, so one glance may catch it there: the places are watched
-			// over several looks, and work that waits holds none for nearly
-			// all of that time.
-			const glances = 300
-			held := 0
-			for range glances {
-				time.Sleep(time.Millisecond)
-				if b.exec.gate.Running() != 0 {
-					held++
-				}
+			got, ok := within(2*time.Second, func() (messaging.Outcome, error) {
+				return handle(context.Background(), message("m1", `{}`, 1))
+			})
+			if !ok {
+				t.Fatal("work of a subscription without room waited for it, holding its message")
 			}
-			select {
-			case got := <-done:
-				t.Fatalf("work of a subscription returned without room: %+v, %v", got.outcome, got.err)
-			default:
+			if got.err != nil || got.outcome.Failed || got.outcome.Result != nil || got.outcome.RetryAfter != 0 || got.outcome.Defer < time.Second/2 {
+				t.Fatalf("the outcome without room = %+v, %v; want the message back unused in about a second", got.outcome, got.err)
 			}
-			if held > glances/4 {
-				t.Fatalf("work of a subscription waiting for room held a place of the invoker at %d of %d glances", held, glances)
+			if n, held := b.runs("ctr:job"), b.exec.gate.Running(); n != 0 || held != 0 {
+				t.Fatalf("after going back: %d runs, %d places held", n, held)
 			}
+			again := message("m1", `{}`, 1)
+			again.Deferrals = 6
+			later, ok := within(2*time.Second, func() (messaging.Outcome, error) { return handle(context.Background(), again) })
+			if !ok || later.outcome.Defer < 30*time.Second {
+				t.Fatalf("the outcome without room for the seventh time = %+v; want a longer wait", later.outcome)
+			}
+
 			free()
-			select {
-			case got := <-done:
-				if result, ok := got.outcome.Result.(domain.InvocationResult); got.err != nil || !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
-					t.Fatalf("work of a subscription once there was room = %+v, %v", got.outcome, got.err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("work of a subscription did not run once there was room")
+			outcome, err := handle(context.Background(), again)
+			if result, ok := outcome.Result.(domain.InvocationResult); err != nil || !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
+				t.Fatalf("work of a subscription once there was room = %+v, %v", outcome, err)
 			}
 		})
 	}
