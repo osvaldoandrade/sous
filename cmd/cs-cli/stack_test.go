@@ -38,8 +38,8 @@ const (
 )
 
 // queue plays Tikti and codeQ for the tests: it gives a token of <tenant> for
-// the credential tk_<tenant>, answers the claim of a ping with no task, and
-// records the tasks that are created.
+// the credential tk_<tenant>, says of a token whose it is, and records the
+// tasks that are created.
 type queue struct {
 	t   *testing.T
 	url string
@@ -75,8 +75,9 @@ func (q *queue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		form, _ := url.ParseQuery(string(body))
 		claims, _ := json.Marshal(map[string]any{"tid": strings.TrimPrefix(form.Get("client_secret"), "tk_")})
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "h." + base64.RawURLEncoding.EncodeToString(claims) + ".s", "expires_in": 600})
-	case "POST /v1/codeq/tasks/claim":
-		w.WriteHeader(http.StatusNoContent)
+	case "GET /v1/codeq/whoami":
+		of, _ := tikti.TokenTenant(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		_ = json.NewEncoder(w).Encode(map[string]any{"tenantId": of, "scopes": []string{}, "eventTypes": []string{}})
 	case "POST /v1/codeq/tasks":
 		var created struct {
 			Command string          `json:"command"`
@@ -95,7 +96,7 @@ func (q *queue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		q.tasks = append(q.tasks, got)
 		q.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
-		_, _ = io.WriteString(w, `{}`)
+		_, _ = io.WriteString(w, `{"id":"task-1"}`)
 	default:
 		q.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)

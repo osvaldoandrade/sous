@@ -246,16 +246,16 @@ func TestFakeMessaging_DefaultBehavior(t *testing.T) {
 		t.Fatalf("ListSchedules default got (%v, %v), want no schedules", list, err)
 	}
 
-	if err := f.ConsumeInvocations(ctx, nil); err != nil {
+	if err := f.ConsumeInvocations(ctx, 1, nil); err != nil {
 		t.Fatalf("ConsumeInvocations default returned error: %v", err)
 	}
-	if err := f.ConsumePlatform(ctx, "t", nil); err != nil {
+	if err := f.ConsumePlatform(ctx, "t", 1, nil); err != nil {
 		t.Fatalf("ConsumePlatform default returned error: %v", err)
 	}
-	if err := f.ConsumeTopic(ctx, "t", "topic", nil); err != nil {
+	if err := f.ConsumeTopic(ctx, "t", "topic", 1, nil); err != nil {
 		t.Fatalf("ConsumeTopic default returned error: %v", err)
 	}
-	if err := f.ConsumeSchedules(ctx, nil); err != nil {
+	if err := f.ConsumeSchedules(ctx, 1, nil); err != nil {
 		t.Fatalf("ConsumeSchedules default returned error: %v", err)
 	}
 
@@ -272,14 +272,14 @@ func TestFakeMessaging_ConsumeBlocksUntilTheContextEnds(t *testing.T) {
 		return messaging.Outcome{}, nil
 	}
 	for name, consume := range map[string]func(context.Context) error{
-		"ConsumeTopic":    func(ctx context.Context) error { return f.ConsumeTopic(ctx, "tenant", "topic", handled) },
-		"ConsumePlatform": func(ctx context.Context) error { return f.ConsumePlatform(ctx, "topic", handled) },
+		"ConsumeTopic":    func(ctx context.Context) error { return f.ConsumeTopic(ctx, "tenant", "topic", 2, handled) },
+		"ConsumePlatform": func(ctx context.Context) error { return f.ConsumePlatform(ctx, "topic", 2, handled) },
 		"ConsumeInvocations": func(ctx context.Context) error {
-			return f.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, _ domain.InvocationRequest) (messaging.Outcome, error) {
+			return f.ConsumeInvocations(ctx, 2, func(ctx context.Context, d messaging.Delivery, _ domain.InvocationRequest) (messaging.Outcome, error) {
 				return handled(ctx, d)
 			})
 		},
-		"ConsumeSchedules": func(ctx context.Context) error { return f.ConsumeSchedules(ctx, handled) },
+		"ConsumeSchedules": func(ctx context.Context) error { return f.ConsumeSchedules(ctx, 2, handled) },
 	} {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
@@ -443,10 +443,10 @@ func TestFakeMessagingConsumeFunctionsDriveTheHandler(t *testing.T) {
 	}
 	ctx := context.Background()
 	for name, err := range map[string]error{
-		"ConsumeTopic":     f.ConsumeTopic(ctx, "t", "topic", handler),
-		"ConsumePlatform":  f.ConsumePlatform(ctx, "topic", handler),
-		"ConsumeSchedules": f.ConsumeSchedules(ctx, handler),
-		"ConsumeInvocations": f.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
+		"ConsumeTopic":     f.ConsumeTopic(ctx, "t", "topic", 1, handler),
+		"ConsumePlatform":  f.ConsumePlatform(ctx, "topic", 1, handler),
+		"ConsumeSchedules": f.ConsumeSchedules(ctx, 1, handler),
+		"ConsumeInvocations": f.ConsumeInvocations(ctx, 1, func(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 			if req.RequestID != "req_1" {
 				t.Errorf("invocation = %+v", req)
 			}

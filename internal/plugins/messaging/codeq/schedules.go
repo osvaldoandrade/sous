@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
+
+	"github.com/osvaldoandrade/codeq/pkg/adminclient"
+	codeq "github.com/osvaldoandrade/codeq/pkg/domain"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -21,7 +23,7 @@ func (p *Provider) PutSchedule(ctx context.Context, s messaging.Schedule) error 
 	if err != nil {
 		return cserrors.Wrap(cserrors.CSValidationFailed, "encode the message of schedule "+s.Name, err)
 	}
-	spec := scheduleSpec{
+	spec := adminclient.ScheduleSpec{
 		Cron:        s.Rule,
 		Timezone:    s.Timezone,
 		Command:     p.scheduleTopic,
@@ -29,10 +31,12 @@ func (p *Provider) PutSchedule(ctx context.Context, s messaging.Schedule) error 
 		MaxAttempts: platformDeliveries,
 		Paused:      s.Paused,
 	}
-	err = p.retry(ctx, func() error { return p.client.putSchedule(ctx, platform, s.Name, spec) })
-	var refused *statusError
-	if errors.As(err, &refused) && (refused.status == http.StatusUnprocessableEntity || refused.status == http.StatusBadRequest) {
-		return cserrors.New(cserrors.CSValidationFailed, "the schedule is not valid: "+refused.said())
+	err = p.administer(ctx, func(ctx context.Context, admin *adminclient.Client) error {
+		_, err := admin.PutSchedule(ctx, s.Name, spec)
+		return err
+	})
+	if refused := codeq.AsError(err); refused != nil && (errors.Is(err, codeq.ErrValidationFailed) || errors.Is(err, codeq.ErrInvalidRequest)) {
+		return cserrors.New(cserrors.CSValidationFailed, "the schedule is not valid: "+said(refused))
 	}
 	return p.scheduleError(err, "set schedule "+s.Name)
 }
@@ -40,7 +44,9 @@ func (p *Provider) PutSchedule(ctx context.Context, s messaging.Schedule) error 
 // DeleteSchedule removes a schedule from codeQ. One that is not there is no
 // error.
 func (p *Provider) DeleteSchedule(ctx context.Context, name string) error {
-	err := p.retry(ctx, func() error { return p.client.deleteSchedule(ctx, platform, name) })
+	err := p.administer(ctx, func(ctx context.Context, admin *adminclient.Client) error {
+		return admin.DeleteSchedule(ctx, name)
+	})
 	return p.scheduleError(err, "delete schedule "+name)
 }
 
@@ -49,24 +55,39 @@ func (p *Provider) DeleteSchedule(ctx context.Context, name string) error {
 // otherwise than PutSchedule asks for now is outdated: an older version put
 // it with more deliveries, to leave room for what no longer uses them.
 func (p *Provider) ListSchedules(ctx context.Context) ([]messaging.Schedule, error) {
-	var entries []scheduleEntry
-	err := p.retry(ctx, func() (err error) {
-		entries, err = p.client.listSchedules(ctx, platform)
-		return err
+	out := []messaging.Schedule{}
+	err := p.administer(ctx, func(ctx context.Context, admin *adminclient.Client) error {
+		out = out[:0]
+		for schedule, err := range admin.Schedules(ctx, adminclient.ScheduleQuery{}) {
+			if err != nil {
+				return err
+			}
+			if schedule.Spec.Command == p.scheduleTopic {
+				out = append(out, messaging.Schedule{
+					Name: schedule.Name, Rule: schedule.Spec.Cron, Timezone: schedule.Spec.Timezone, Paused: schedule.Spec.Paused,
+					Outdated: schedule.Spec.MaxAttempts != platformDeliveries,
+				})
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, p.scheduleError(err, "list the schedules")
 	}
-	out := make([]messaging.Schedule, 0, len(entries))
-	for _, e := range entries {
-		if e.Spec.Command == p.scheduleTopic {
-			out = append(out, messaging.Schedule{
-				Name: e.Name, Rule: e.Spec.Cron, Timezone: e.Spec.Timezone, Paused: e.Spec.Paused,
-				Outdated: e.Spec.MaxAttempts != platformDeliveries,
-			})
-		}
-	}
 	return out, nil
+}
+
+// administer makes one call of the administrator of the installation's
+// schedules. The client waits out a codeQ without a leader, for as long as
+// the call may take.
+func (p *Provider) administer(ctx context.Context, call func(context.Context, *adminclient.Client) error) error {
+	admin, err := p.administrator()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return call(ctx, admin)
 }
 
 // scheduleError explains the failures that are a matter of setup: codeQ lets
@@ -77,10 +98,10 @@ func (p *Provider) scheduleError(err error, action string) error {
 	switch {
 	case err == nil:
 		return nil
-	case hasStatus(err, http.StatusForbidden):
+	case errors.Is(err, codeq.ErrForbidden):
 		return cserrors.Wrap(cserrors.CSCodeQUnavailable,
 			"codeQ does not let the installation manage schedules; its credential needs the scope codeq:schedules:manage", err)
-	case hasStatus(err, http.StatusUnauthorized):
+	case errors.Is(err, codeq.ErrUnauthorized):
 		return cserrors.Wrap(cserrors.CSCodeQUnavailable,
 			"codeQ does not accept the installation's credential; check that it trusts this Tikti", err)
 	}

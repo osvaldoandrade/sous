@@ -1,15 +1,22 @@
 // Package codeq is the messaging driver for codeQ, the task queue Sous uses
-// for everything asynchronous.
+// for everything asynchronous. It talks to codeQ with codeQ's own Go clients:
+// pkg/producerclient creates the tasks, pkg/workerclient works on them and
+// pkg/adminclient keeps the schedules.
 package codeq
 
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/adminclient"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -20,26 +27,35 @@ import (
 )
 
 const (
-	// pingCommand is claimed by Ping and never published.
-	pingCommand = "cs.ping"
 	// foreignTaskType is the envelope type of a task that another codeQ
 	// producer, not Sous, put on a tenant's queue.
 	foreignTaskType = "codeq.task"
 
+	// defaultLease is how long codeQ waits for a sign of life from a consumer
+	// before it gives its task to another one. The client renews the lease
+	// while the handler runs.
 	defaultLease = 60 * time.Second
 	// A task whose handling failed waits 1 s, 4 s, 16 s and so on, up to
 	// five minutes. Twenty deliveries leave room for the attempts of a retry
 	// policy, at most ten, and for an outage of Sous's storage of half an
 	// hour or more, before codeQ dead-letters the task. A task that waits for
-	// room in the invoker uses none of them: it goes back uncounted.
+	// room in the invoker uses none of them: it goes back with a defer, which
+	// codeQ does not count as a delivery.
 	maxNackDelay       = 5 * time.Minute
 	platformDeliveries = 20
-	// The waits between attempts after a transport failure.
+	// callTimeout bounds a call that creates a task or changes a schedule.
+	// The clients of codeQ go on trying while codeQ does not answer, for as
+	// long as the context of the call lasts.
+	callTimeout = 15 * time.Second
+	// pingTimeout bounds Ping, which the readiness of a server asks often.
+	pingTimeout = 5 * time.Second
+	// drainTimeout is how long a consumer that was told to stop waits for
+	// the handlers that run. It is longer than a function may take: the work
+	// in hand finishes, as it does when nothing stops.
+	drainTimeout = time.Hour
+	// The waits between the attempts of a consumer that codeQ refuses.
 	minBackoff = 200 * time.Millisecond
 	maxBackoff = 10 * time.Second
-	// callAttempts is how often a call that is safe to repeat is tried
-	// before its failure reaches the caller.
-	callAttempts = 3
 )
 
 // Provider implements messaging.Provider on codeQ.
@@ -47,8 +63,15 @@ const (
 // Invocations use the request ID as the codeQ task ID, which makes
 // publishing one idempotent.
 type Provider struct {
-	client *client
-	logger *observability.Logger
+	baseURL string
+	// workerStream and producerStream are the gRPC streams of codeQ, as
+	// host:port. Without one, its clients use the HTTP API at baseURL.
+	workerStream   string
+	producerStream string
+	// transport carries the requests to the HTTP API, for every client.
+	transport http.RoundTripper
+	tokens    *tokenSource
+	logger    *observability.Logger
 	// trace carries the trace context onto the messages of the platform's
 	// queues, and continues it in their consumers. Nil carries none.
 	trace Tracer
@@ -60,12 +83,16 @@ type Provider struct {
 	dlqInvokeTopic string
 	scheduleTopic  string
 	lease          time.Duration
-	// claimWait is how long a claim waits for a task (defaultClaimWait).
-	claimWait time.Duration
+	drain          time.Duration
 
 	mu sync.Mutex
-	// failures holds the last failure logged per consumed queue, so that the
-	// consumers of one queue report an outage once and not each on its own.
+	// producers holds the client that creates the tasks of each owner, and
+	// admin the one that keeps the schedules of the installation.
+	producers map[owner]*producerclient.Client
+	admin     *adminclient.Client
+	closed    bool
+	// failures holds the last failure logged per consumed queue, so that an
+	// outage is reported once and not with every attempt.
 	failures map[string]string
 }
 
@@ -123,13 +150,25 @@ func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider, opts ...Op
 		return nil, errors.New("plugins.secrets: the codeq driver reads the credentials of tenants from a secrets provider, and none is configured")
 	}
 	p := &Provider{
-		client:         newClient(baseURL, tokenURL, credential, tenantSecrets),
+		baseURL:        baseURL,
+		workerStream:   strings.TrimSpace(settings.WorkerStreamAddr),
+		producerStream: strings.TrimSpace(settings.ProducerStreamAddr),
+		transport:      tikti.NewTransport(256),
+		tokens: &tokenSource{
+			tokenURL: tokenURL,
+			platform: credential,
+			secrets:  tenantSecrets,
+			client:   tikti.NewHTTPClient(8),
+			now:      time.Now,
+			keys:     map[owner]*tikti.APIKey{},
+		},
 		logger:         observability.NewLogger("codeq"),
 		invokeTopic:    settings.Topics.Invoke,
 		dlqInvokeTopic: settings.Topics.DLQInvoke,
 		scheduleTopic:  cmp.Or(settings.Topics.Schedule, "cs.schedule"),
 		lease:          defaultLease,
-		claimWait:      defaultClaimWait,
+		drain:          drainTimeout,
+		producers:      map[owner]*producerclient.Client{},
 		failures:       map[string]string{},
 	}
 	for _, opt := range opts {
@@ -174,23 +213,118 @@ func (p *Provider) linkTrace(ctx context.Context, env messaging.Envelope) contex
 	return p.tenantTrace.LinkTo(ctx, env.Trace)
 }
 
-// Close releases nothing: the provider holds no connection of its own.
-func (p *Provider) Close() error { return nil }
+// secure reports whether codeQ is reached over TLS, which the scheme of its
+// base URL says for the HTTP API and for the streams alike.
+func (p *Provider) secure() bool { return strings.HasPrefix(p.baseURL, "https://") }
 
-// Ping claims from a command that is never published, which takes a token
-// that codeQ accepts from a worker of the installation.
-func (p *Provider) Ping(ctx context.Context) error {
-	_, _, err := p.client.claim(ctx, platform, pingCommand, p.lease, 0)
-	// codeQ v0.6 answers 401 to a token it does not take for a worker's, and
-	// later releases 403 when the token itself is valid. What codeQ says the
-	// token lacks is part of the message, which is what /readyz answers.
-	var refused *statusError
-	if errors.As(err, &refused) && (refused.status == http.StatusUnauthorized || refused.status == http.StatusForbidden) {
-		return cserrors.Wrap(cserrors.CSCodeQUnavailable,
-			"codeQ does not accept the installation's credential as a worker ("+refused.said()+"); check that it trusts this Tikti and sets allowProducerAsWorker, which codeQ has up to v0.6", err)
+// streamTLS returns the TLS settings of a connection to a stream of codeQ,
+// and whether the connection is meant to be in plaintext.
+func (p *Provider) streamTLS() (settings *tls.Config, insecure bool) {
+	if p.secure() {
+		return &tls.Config{MinVersion: tls.VersionTLS12}, false
 	}
+	return nil, true
+}
+
+// producer returns the client that creates the tasks of the owner. The one
+// of the installation uses the producer stream, when codeQ has one: most
+// tasks are its invocations. Those of the tenants share the connections of
+// the HTTP API, so that a tenant costs no connection of its own.
+func (p *Provider) producer(o owner) (*producerclient.Client, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, cserrors.New(cserrors.CSCodeQUnavailable, "the codeQ driver is closed")
+	}
+	if client, ok := p.producers[o]; ok {
+		return client, nil
+	}
+	settings := producerclient.Config{
+		HTTPBaseURL:   p.baseURL,
+		TokenSource:   p.tokens.of(o),
+		HTTPTransport: p.transport,
+		Insecure:      !p.secure(),
+		Logger:        clientLog(p.logger),
+	}
+	if o.platform && p.producerStream != "" {
+		settings.Addr = p.producerStream
+		settings.TLS, settings.Insecure = p.streamTLS()
+	}
+	client, err := producerclient.New(settings)
 	if err != nil {
-		return cserrors.Wrap(cserrors.CSCodeQUnavailable, "codeQ is not ready", err)
+		return nil, cserrors.Wrap(cserrors.CSCodeQUnavailable, "configure the codeQ producer of "+o.String(), err)
+	}
+	p.producers[o] = client
+	return client, nil
+}
+
+// administrator returns the client that keeps the schedules of the
+// installation and asks codeQ who the installation is.
+func (p *Provider) administrator() (*adminclient.Client, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, cserrors.New(cserrors.CSCodeQUnavailable, "the codeQ driver is closed")
+	}
+	if p.admin != nil {
+		return p.admin, nil
+	}
+	client, err := adminclient.New(adminclient.Config{
+		HTTPBaseURL:   p.baseURL,
+		TokenSource:   p.tokens.of(platform),
+		HTTPTransport: p.transport,
+		Insecure:      !p.secure(),
+		Logger:        clientLog(p.logger),
+	})
+	if err != nil {
+		return nil, cserrors.Wrap(cserrors.CSCodeQUnavailable, "configure the codeQ administrator", err)
+	}
+	p.admin = client
+	return client, nil
+}
+
+// Close ends the clients. The consumers end with their contexts.
+func (p *Provider) Close() error {
+	p.mu.Lock()
+	producers, admin := p.producers, p.admin
+	p.producers, p.admin, p.closed = map[owner]*producerclient.Client{}, nil, true
+	p.mu.Unlock()
+	for _, client := range producers {
+		_ = client.Close()
+	}
+	if admin != nil {
+		_ = admin.Close()
 	}
 	return nil
+}
+
+// Ping asks codeQ who the installation is, which takes a codeQ that answers
+// and accepts the token of the installation's credential.
+func (p *Provider) Ping(ctx context.Context) error {
+	admin, err := p.administrator()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	_, err = admin.WhoAmI(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, domain.ErrUnauthorized):
+		return cserrors.Wrap(cserrors.CSCodeQUnavailable,
+			"codeQ does not accept the installation's credential; check that it trusts this Tikti and the audience of the credential's tokens", err)
+	default:
+		return asCSError(err, cserrors.CSCodeQUnavailable, "codeQ is not ready")
+	}
+}
+
+// normalizeBaseURL trims the base URL of codeQ and gives one without a
+// scheme http://.
+func normalizeBaseURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		return trimmed
+	}
+	return "http://" + trimmed
 }

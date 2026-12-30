@@ -52,10 +52,26 @@ func (s *stubConsumer) finish(id string, outcome messaging.Outcome) {
 	}
 }
 
-func (s *stubConsumer) ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error {
+func (s *stubConsumer) ConsumeTopic(ctx context.Context, tenant, topic string, workers int, handler messaging.Handler) error {
 	s.mu.Lock()
 	s.tenant = tenant
 	s.mu.Unlock()
+	errs := make(chan error, workers)
+	for range workers {
+		go func() { errs <- s.work(ctx, handler) }()
+	}
+	var first error
+	for range workers {
+		if err := <-errs; err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// work is one of the workers of the consumer: it hands the envelopes out one
+// at a time.
+func (s *stubConsumer) work(ctx context.Context, handler messaging.Handler) error {
 	for {
 		env, ok := s.next()
 		if !ok {
@@ -284,29 +300,25 @@ func TestRunSubscriptionFilterRejectsNonMatching(t *testing.T) {
 	}
 }
 
-// deadAndIdle fails its first consumer and keeps the others waiting.
-type deadAndIdle struct{ started atomic.Int32 }
+// dead is a consumer that cannot go on.
+type dead struct{}
 
-func (d *deadAndIdle) ConsumeTopic(ctx context.Context, _, _ string, _ messaging.Handler) error {
-	if d.started.Add(1) == 1 {
-		return errors.New("no credential")
-	}
-	<-ctx.Done()
-	return nil
+func (dead) ConsumeTopic(context.Context, string, string, int, messaging.Handler) error {
+	return errors.New("no credential")
 }
 
-// A subscription that lost one of its consumers must end, so that the caller
-// restarts it, instead of going on with less concurrency than configured.
-func TestRunSubscriptionEndsWithItsFirstDeadConsumer(t *testing.T) {
+// A subscription whose consumer cannot go on must end, so that the caller
+// restarts it.
+func TestRunSubscriptionEndsWithItsConsumer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err := RunSubscription(ctx, &deadAndIdle{}, "t_abc123", "topic", 3, nil, func(context.Context, messaging.Delivery) (messaging.Outcome, error) {
+	err := RunSubscription(ctx, dead{}, "t_abc123", "topic", 3, nil, func(context.Context, messaging.Delivery) (messaging.Outcome, error) {
 		return messaging.Outcome{}, nil
 	})
 	if err == nil || ctx.Err() != nil {
 		t.Fatalf("error = %v, context = %v", err, ctx.Err())
 	}
-	if RunSubscription(ctx, nil, "t", "x", 1, nil, nil) == nil || RunSubscription(ctx, &deadAndIdle{}, "t", "x", 1, nil, nil) == nil {
+	if RunSubscription(ctx, nil, "t", "x", 1, nil, nil) == nil || RunSubscription(ctx, dead{}, "t", "x", 1, nil, nil) == nil {
 		t.Fatal("a subscription without a consumer or a handler was accepted")
 	}
 }

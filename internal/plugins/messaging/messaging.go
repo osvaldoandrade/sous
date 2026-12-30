@@ -108,28 +108,32 @@ type Schedule struct {
 //   - platform queues carry Sous's internal work and are reached only with
 //     the installation's credential (the remaining methods).
 //
-// Delivery is at least once. A Consume method blocks until its context ends
-// and waits out transport failures. The lease of a message is kept while its
-// handler runs, however long that takes.
+// Delivery is at least once. A Consume method runs up to workers handlers at
+// a time, blocks until its context ends and waits out what passes by itself:
+// a queue that does not answer, a credential that is not there yet. Once its
+// context has ended it takes no more messages and returns when the handlers
+// that run have returned. The lease of a message is kept while its handler
+// runs, however long that takes.
 type Provider interface {
 	Close() error
 
 	// Ping reports whether the queue is reachable and accepts the
-	// installation's credential both to publish and to consume.
+	// installation's credential. Whether the queue lets the consumers work
+	// with it is theirs to find out: they say so in the log when it does not.
 	Ping(ctx context.Context) error
 
 	Publish(ctx context.Context, topic, tenant, typ string, body any) error
-	ConsumeTopic(ctx context.Context, tenant, topic string, handler Handler) error
+	ConsumeTopic(ctx context.Context, tenant, topic string, workers int, handler Handler) error
 
 	// PublishPlatform and ConsumePlatform use the installation's queues. The
 	// tenant of a platform message is the one the message is about.
 	PublishPlatform(ctx context.Context, topic, tenant, typ string, body any) error
-	ConsumePlatform(ctx context.Context, topic string, handler Handler) error
+	ConsumePlatform(ctx context.Context, topic string, workers int, handler Handler) error
 
 	// PublishInvocation queues an invocation that nobody waits for. Its
 	// request ID names it on the queue, so publishing it twice queues it once.
 	PublishInvocation(ctx context.Context, req domain.InvocationRequest) error
-	ConsumeInvocations(ctx context.Context, handler InvocationHandler) error
+	ConsumeInvocations(ctx context.Context, workers int, handler InvocationHandler) error
 	// PublishDLQInvoke puts what is known about work that failed for good on
 	// a dead-letter topic of the installation: topic, or the configured one
 	// when it is empty. id names the message, so repeating it adds nothing.
@@ -146,5 +150,5 @@ type Provider interface {
 	DeleteSchedule(ctx context.Context, name string) error
 	ListSchedules(ctx context.Context) ([]Schedule, error)
 	// ConsumeSchedules handles the messages that schedules produce.
-	ConsumeSchedules(ctx context.Context, handler Handler) error
+	ConsumeSchedules(ctx context.Context, workers int, handler Handler) error
 }

@@ -49,31 +49,28 @@ func (e *Executor) Run(ctx context.Context) error {
 	}
 
 	var consumers sync.WaitGroup
-	for range max(1, e.cfg.CSInvokerPool.Workers.Threads) {
-		consumers.Add(1)
-		go func() {
-			defer consumers.Done()
-			for ctx.Err() == nil {
-				if err := e.broker.ConsumeInvocations(ctx, e.handleQueued); err != nil && ctx.Err() == nil {
-					e.logger.Error(ctx, "consumer failed: "+err.Error())
-					time.Sleep(500 * time.Millisecond)
-				}
+	threads := max(1, e.cfg.CSInvokerPool.Workers.Threads)
+	consumers.Add(1)
+	go func() {
+		defer consumers.Done()
+		for ctx.Err() == nil {
+			if err := e.broker.ConsumeInvocations(ctx, threads, e.handleQueued); err != nil && ctx.Err() == nil {
+				e.logger.Error(ctx, "consumer failed: "+err.Error())
+				time.Sleep(500 * time.Millisecond)
 			}
-		}()
-	}
+		}
+	}()
 	// Ticks are few and short to hand out, next to invocations.
-	for range min(4, max(1, e.cfg.CSInvokerPool.Workers.Threads)) {
-		consumers.Add(1)
-		go func() {
-			defer consumers.Done()
-			for ctx.Err() == nil {
-				if err := e.broker.ConsumeSchedules(ctx, e.handleScheduleTick); err != nil && ctx.Err() == nil {
-					e.logger.Error(ctx, "schedule consumer failed: "+err.Error())
-					time.Sleep(500 * time.Millisecond)
-				}
+	consumers.Add(1)
+	go func() {
+		defer consumers.Done()
+		for ctx.Err() == nil {
+			if err := e.broker.ConsumeSchedules(ctx, min(4, threads), e.handleScheduleTick); err != nil && ctx.Err() == nil {
+				e.logger.Error(ctx, "schedule consumer failed: "+err.Error())
+				time.Sleep(500 * time.Millisecond)
 			}
-		}()
-	}
+		}
+	}()
 	consumers.Add(1)
 	go func() {
 		defer consumers.Done()
