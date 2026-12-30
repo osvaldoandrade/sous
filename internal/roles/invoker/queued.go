@@ -29,11 +29,13 @@ func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req d
 }
 
 // runOrRequeue is runWithRetries for work from a queue. Work that finds no
-// room goes back to its queue, for a wait that grows with every time it went
-// back: a consumer that waited for room would keep the work behind it
-// waiting, and would hold the lease of a message that it cannot run. Going
-// back is neither a failed attempt nor a delivery the queue counts: nothing
-// ran, and the retry policy and the queue count only what did.
+// room, in the invoker, in its tenant's share of it or under the
+// max_concurrency of its function, goes back to its queue, for a wait that
+// grows with every time it went back: a consumer that waited for room would
+// keep the work behind it waiting, and would hold the lease of a message
+// that it cannot run and that another invoker may have room for. Going back
+// is neither a failed attempt nor a delivery the queue counts: nothing ran,
+// and the retry policy and the queue count only what did.
 func (e *Executor) runOrRequeue(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 	outcome, err := e.runWithRetries(ctx, req)
 	if !errors.Is(err, invocation.ErrNoRoom) {

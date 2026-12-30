@@ -220,8 +220,8 @@ func (e *Executor) Close() {
 // function is interrupted when ctx ends, and the activation is recorded in
 // one write after the function returned. Work that nobody waits for runs
 // when there is room for it, and fails with invocation.ErrNoRoom at once
-// when its tenant or its function has none, for its consumer to offer it
-// again later. Its activation is recorded when it starts, so that a second
+// when the invoker, its tenant or its function has none, for its consumer
+// to offer it again later. Its activation is recorded when it starts, so that a second
 // delivery of the same work finds it.
 //
 // An invocation whose activation already finished is answered with the

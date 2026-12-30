@@ -13,8 +13,9 @@ import (
 )
 
 // ErrNoRoom says that queued work found no room for now: its tenant runs its
-// share of the invoker, or its function runs max_concurrency times. Nothing
-// ran, and nothing was recorded.
+// share of the invoker, its function runs max_concurrency times, or the
+// invoker runs as many functions as it may. Nothing ran, and nothing was
+// recorded.
 var ErrNoRoom = errors.New("no room in the invoker for the work now")
 
 // Gate admits invocations into an invoker. It keeps the places of the
@@ -23,11 +24,11 @@ var ErrNoRoom = errors.New("no room in the invoker for the work now")
 //
 // A caller that waits is refused at once, with an error it sees as 429, when
 // the invoker or its tenant's share is full; at a function's max_concurrency
-// it stands in line until its deadline. Work that nobody waits for takes its
-// tenant's place and its function's place without waiting, or fails with
-// ErrNoRoom holding nothing, so that it does not keep the work of other
-// tenants waiting; it waits only for a place in the invoker, as all work does
-// alike.
+// it stands in line until its deadline. Work that nobody waits for takes
+// every place without waiting, its tenant's, the invoker's and its
+// function's, or fails with ErrNoRoom holding nothing: its consumer gives it
+// back to the queue, which holds it meanwhile, and no message is kept in
+// hand, with its lease, for room that may come anywhere else sooner.
 type Gate struct {
 	places  chan struct{}
 	tenants *TenantShares
@@ -54,11 +55,11 @@ func (g *Gate) Running() int { return len(g.places) }
 
 // Admit takes a place in the invoker and in the tenant's share of it, for a
 // caller that waits or for queued work, as the request says.
-func (g *Gate) Admit(ctx context.Context, req domain.InvocationRequest) (release func(), err error) {
+func (g *Gate) Admit(req domain.InvocationRequest) (release func(), err error) {
 	if req.CallerWaits() {
 		return g.AdmitCaller(req.Tenant)
 	}
-	return g.AdmitQueued(ctx, req.Tenant)
+	return g.AdmitQueued(req.Tenant)
 }
 
 // AdmitCaller admits an invocation whose caller waits, or refuses it at once
@@ -83,9 +84,9 @@ func (g *Gate) AdmitCaller(tenant string) (release func(), err error) {
 }
 
 // AdmitQueued admits work that nobody waits for. It takes the tenant's place
-// first and does not wait for one: without it the work fails with ErrNoRoom
-// at once. It then waits for a place in the invoker until ctx ends.
-func (g *Gate) AdmitQueued(ctx context.Context, tenant string) (release func(), err error) {
+// and then a place in the invoker, and waits for neither: without one the
+// work fails with ErrNoRoom at once, holding nothing.
+func (g *Gate) AdmitQueued(tenant string) (release func(), err error) {
 	leaveTenant := func() {}
 	if g.tenants != nil {
 		var ok bool
@@ -96,9 +97,9 @@ func (g *Gate) AdmitQueued(ctx context.Context, tenant string) (release func(), 
 	select {
 	case g.places <- struct{}{}:
 		return func() { <-g.places; leaveTenant() }, nil
-	case <-ctx.Done():
+	default:
 		leaveTenant()
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("the invoker runs as many functions as it is allowed to: %w", ErrNoRoom)
 	}
 }
 

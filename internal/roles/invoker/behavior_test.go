@@ -146,17 +146,24 @@ func TestFailuresOfStorageAreErrorsNotOutcomes(t *testing.T) {
 	}
 }
 
-// Queued work that waits for a place gives up when its consumer is stopped.
-func TestQueuedWorkWaitingForAPlaceCanBeStopped(t *testing.T) {
+// Queued work does not wait for a place in a full invoker: it fails at once
+// with the error that has its consumer give it back to the queue, and holds
+// nothing.
+func TestQueuedWorkAtAFullInvokerDoesNotWait(t *testing.T) {
 	e := newTestInvoker(&testutil.FakePersistence{}, &testutil.FakeMessaging{})
 	e.gate = invocation.NewGate(1, nil)
 	if _, err := e.gate.AdmitCaller("another"); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if _, err := e.Invoke(ctx, queued("fn")); !errors.Is(err, context.DeadlineExceeded) {
+	began := time.Now()
+	if _, err := e.Invoke(t.Context(), queued("fn")); !errors.Is(err, invocation.ErrNoRoom) {
 		t.Fatalf("Invoke at a full invoker = %v", err)
+	}
+	if waited := time.Since(began); waited > time.Second {
+		t.Fatalf("queued work waited %v at a full invoker", waited)
+	}
+	if e.gate.Running() != 1 {
+		t.Fatalf("%d places are taken, want the one of the caller", e.gate.Running())
 	}
 }
 

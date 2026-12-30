@@ -3,6 +3,7 @@ package invocation
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,32 +61,47 @@ func TestACallerIsRefusedAtOnceAtALimit(t *testing.T) {
 	}
 }
 
-// Queued work without its tenant's place fails with ErrNoRoom at once, and
-// waits only for a place in the invoker.
-func TestQueuedWorkWaitsOnlyForTheInvoker(t *testing.T) {
+// Queued work waits for no place: without its tenant's, or without one in
+// the invoker, it fails with ErrNoRoom at once and holds nothing, so that its
+// consumer gives it back to the queue.
+func TestQueuedWorkWaitsForNoPlace(t *testing.T) {
 	shares := NewTenantShares(1)
 	g := NewGate(1, shares)
-	held, err := g.AdmitQueued(context.Background(), "acme")
+	held, err := g.AdmitQueued("acme")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.AdmitQueued(context.Background(), "acme"); !errors.Is(err, ErrNoRoom) {
+	if _, err := g.AdmitQueued("acme"); !errors.Is(err, ErrNoRoom) {
 		t.Fatalf("work of a tenant without room: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	if _, err := g.AdmitQueued(ctx, "globex"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("work waiting for the invoker: %v", err)
+	// The invoker is full, with the work of another tenant.
+	began := time.Now()
+	if _, err := g.AdmitQueued("globex"); !errors.Is(err, ErrNoRoom) || !strings.Contains(err.Error(), "the invoker runs") {
+		t.Fatalf("work at a full invoker: %v", err)
+	}
+	if waited := time.Since(began); waited > time.Second {
+		t.Fatalf("work at a full invoker waited %v for a place", waited)
+	}
+	if g.Running() != 1 {
+		t.Fatalf("%d places are taken, want the one that is held", g.Running())
 	}
 	held()
-	// The work that gave up holds its tenant's place no longer.
-	again, err := g.AdmitQueued(context.Background(), "globex")
+	// The work that found the invoker full holds its tenant's place no longer.
+	again, err := g.AdmitQueued("globex")
 	if err != nil {
 		t.Fatal(err)
 	}
 	again()
 	if shares.Rejected() != 0 {
 		t.Fatal("queued work counted as a refused caller")
+	}
+	// Without shares of tenants, the invoker's own limit still holds.
+	alone := NewGate(1, nil)
+	if _, err := alone.AdmitQueued("acme"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alone.Admit(domain.InvocationRequest{Tenant: "globex"}); !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("queued work at a full invoker without shares: %v", err)
 	}
 }
 

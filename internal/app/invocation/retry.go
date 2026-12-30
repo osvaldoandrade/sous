@@ -61,10 +61,12 @@ func Backoff(p domain.RetryPolicy, attempt int, r Rand) time.Duration {
 // Work from a queue that finds no room goes back to its queue: for a second
 // at first, twice as long every time it goes back, up to five minutes, give
 // or take a fifth, so that work that went back together does not come back
-// together. The queue does not count such a return as a delivery of the
-// message, but it bounds how often a message may come back uncounted (codeQ:
-// a thousand times unless the task says otherwise); the waits grow so that a
-// message can wait for room for days within that bound.
+// together. The first waits are short, for room that comes soon, as a place
+// in a full invoker does. The queue does not count such a return as a
+// delivery of the message, but it bounds how often a message may come back
+// uncounted (codeQ: a thousand times unless the task says otherwise); the
+// waits grow so that a message can wait for room for days within that
+// bound, where waits of a second or two would use it up in half an hour.
 var roomWait = domain.RetryPolicy{BaseMs: 1000, MaxMs: 300_000, JitterPct: 20}
 
 // RoomWait returns how long work that found no room for the nth time stays
