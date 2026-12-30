@@ -11,11 +11,16 @@
 # Without make: docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml up --build
 #
 # The process stack (`make stack-up`) uses the same ports on the host: run one
-# of the two at a time.
+# of the two at a time, or give one of them other ports.
+#
+# A second stack on the same machine takes a name and ports of its own:
+# COMPOSE_PROJECT_NAME names its containers, volumes and images, and
+# SOUS_STACK_TIKTI_PORT, SOUS_CONTROL_PORT and SOUS_GATEWAY_PORT are the ports
+# it opens on the host.
 name: sous
 
 x-setup: &setup
-  image: sous-stack-setup
+  image: ${COMPOSE_PROJECT_NAME:-sous}-stack-setup
   build:
     context: ../..
     dockerfile: deploy/compose/setup.Dockerfile
@@ -90,9 +95,14 @@ services:
       tikti:
         condition: service_healthy
 
+  # The codeQ whose Go clients Sous is built with. It answers GET /version
+  # with what it was built from.
   codeq:
     build:
       context: ${CODEQ_REPO:?}#${CODEQ_REF:?}
+      args:
+        VERSION: ${CODEQ_REF}
+        COMMIT: ${CODEQ_COMMIT:-${CODEQ_REF}}
     environment:
       CODEQ_CONFIG_PATH: /stack/codeq.yaml
       PERSISTENCE_CONFIG: '{"path":"/var/lib/codeq/pebble","fsyncOnCommit":true}'

@@ -33,9 +33,15 @@ plugins:
   messaging:
     driver: codeq
     codeq:
-      # The codeQ from `make stack-up`, v0.6. It must trust the Tikti above
-      # and set allowProducerAsWorker.
+      # The codeQ from `make stack-up`: the one whose Go clients Sous is built
+      # with (go.mod). It must trust the Tikti above.
       base_url: http://127.0.0.1:18082
+      # The gRPC streams of that codeQ (its workerStreamAddr and
+      # producerStreamAddr). The consumers take their tasks from the first,
+      # and the tasks of the installation's queues are created over the
+      # second. Left out, the HTTP API at base_url does the work of both.
+      worker_stream_addr: 127.0.0.1:18085
+      producer_stream_addr: 127.0.0.1:18086
       # A Tikti API key (client_credentials) of the tenant reserved for this
       # installation's own queues. Nobody else may belong to that tenant: its
       # members could enqueue invocations for every tenant. The key needs the
