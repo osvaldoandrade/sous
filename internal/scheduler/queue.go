@@ -48,6 +48,11 @@ type Rule struct {
 	Timezone string
 	// Paused keeps the schedule from producing ticks.
 	Paused bool
+	// Outdated says, of a rule the queue lists, that the queue holds it
+	// otherwise than it would be put now, in something a rule does not
+	// carry: putting it again corrects it. The rule of a record is never
+	// outdated.
+	Outdated bool
 }
 
 // RuleOf returns the rule by which the queue produces the ticks of rec.
@@ -61,10 +66,11 @@ func RuleOf(rec domain.Schedule) Rule {
 	return r
 }
 
-// SameRule reports whether the queue already produces ticks as wanted. The
-// names are not compared.
+// SameRule reports whether the queue already produces ticks as wanted: by
+// the same rule, and in the form the rule would be put in now. The names are
+// not compared.
 func SameRule(have, want Rule) bool {
-	return have.Rule == want.Rule && have.Timezone == want.Timezone && have.Paused == want.Paused
+	return !have.Outdated && have.Rule == want.Rule && have.Timezone == want.Timezone && have.Paused == want.Paused
 }
 
 // Jitter is how long after its slot a tick of the schedule runs: a part of

@@ -10,7 +10,7 @@ import (
 
 // delivery is a task in hand as a consumer receives it.
 func delivery(env messaging.Envelope, t task) messaging.Delivery {
-	return messaging.Delivery{Envelope: env, Number: deliveryNumber(t.Attempts)}
+	return messaging.Delivery{Envelope: env, Number: deliveryNumber(t), Deferrals: t.Deferrals}
 }
 
 // tenantEnvelope adapts a task from a tenant's queue. The queue belongs to

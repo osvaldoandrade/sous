@@ -168,18 +168,21 @@ func startChildWorkflow(s *cadence.StartChildWorkflowDecision) (*apiv1.StartChil
 		WorkflowIdReusePolicy:        reusePolicy,
 		RetryPolicy:                  retryPolicy(s.RetryPolicy),
 		CronSchedule:                 s.CronSchedule,
+		SearchAttributes:             searchAttributes(s.SearchAttributes),
 	}, nil
 }
 
 // continueAsNew converts the attributes of a ContinueAsNewWorkflowExecution
 // decision. What is empty is left out, and Cadence takes it from the run
-// that closes.
+// that closes, but for the search attributes: the new run has none unless
+// the decision names them.
 func continueAsNew(c *cadence.ContinueAsNewWorkflowDecision) *apiv1.ContinueAsNewWorkflowExecutionDecisionAttributes {
 	attrs := &apiv1.ContinueAsNewWorkflowExecutionDecisionAttributes{
 		TaskList:                     optionalTaskList(c.Tasklist),
 		Input:                        payload(c.Input),
 		ExecutionStartToCloseTimeout: duration(c.ExecutionStartToCloseTimeout),
 		TaskStartToCloseTimeout:      duration(c.TaskStartToCloseTimeout),
+		SearchAttributes:             searchAttributes(c.SearchAttributes),
 	}
 	if c.WorkflowType != "" {
 		attrs.WorkflowType = &apiv1.WorkflowType{Name: c.WorkflowType}

@@ -177,6 +177,8 @@ When the workflow gives the activity a heartbeat timeout (`heartbeatTimeoutSecon
 
 A heartbeat that cannot be recorded throws an error with the code `CS_CADENCE_HEARTBEAT_FAILED`: Cadence refused it or could not be reached, the invoker has no `cs_cadence_poller.cadence.addr`, or the invocation carries no task token. Under any trigger other than `cadence`, the call throws `CS_RUNTIME_CAPABILITY_DENIED`. A function may catch either and go on.
 
+A function that runs as a [local activity](Programming-Model-Workflows#executelocalactivityactivitytype-input-options) of a workflow has no task in Cadence. Its heartbeats record nothing and return at once, in every runtime, so the same function runs both ways; `ctx.trigger.source.local` is `true` there.
+
 Every runtime has the call, with the same meaning and the same codes:
 
 | Runtime | The call | A heartbeat that fails |

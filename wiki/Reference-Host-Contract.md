@@ -18,7 +18,7 @@ The second argument of the handler, or the `ctx` of the request a cs-wasm functi
 | `http` | A request to `/v1/web/...` on the HTTP gateway | The request as an HTTP API payload, version 2.0: `version`, `routeKey`, `rawPath`, `rawQueryString`, `headers` (without `Authorization`), `requestContext.http` (`method`, `path`), `body` in base64, `isBase64Encoded: true` | `path`, `traceparent`, and `parent_activation_id` when another function made the request |
 | `schedule` | A tick of a schedule | The `payload` of the schedule | `schedule_name`, `tick_id` |
 | `subscription` | A message of a codeQ topic a subscription binds | The message decoded from JSON, or a string when it is not JSON | `binding`, `topic`, `envelope_id`, `delivery` |
-| `cadence` | A task of a Cadence activity a worker binding takes | `{type: "cadence.activity", cadence: {...}, input: {raw_base64, codec, content_type}}`; the input is not decoded | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt` |
+| `cadence` | A task of a Cadence activity a worker binding takes, or a local activity of a workflow | `{type: "cadence.activity", cadence: {...}, input: {raw_base64, codec, content_type}}`; the input is not decoded | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt`, and `local`, `true`, in a local activity |
 | `invoke` | A call of [`cs.invoke`](#calling-another-function) by another function of the tenant | The event of the call, as JSON; `null` when it has none | `parent_activation_id`, `root_activation_id`, `depth` |
 
 Queued work — an async API call, a tick, a message of a subscription — also carries `attempt`, the number of the attempt from 1, and from the second attempt on `retry_of`, the activation of the first. No trigger has the type `codeq`: a message of a codeQ topic reaches a function as `subscription`, and a queued API call keeps `api`. The name is reserved.
@@ -282,9 +282,9 @@ Source: `spec/cs.host.v1.json`.
       "source": ["parent_activation_id", "root_activation_id", "depth"]
     },
     "cadence": {
-      "from": "A task of a Cadence activity that a worker binding takes (internal/roles/poller/activity.go).",
-      "event": "{type: \"cadence.activity\", cadence: {domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt}, input: {raw_base64, codec, content_type}}. The input is not decoded: raw_base64 holds the bytes Cadence delivered.",
-      "source": ["domain", "tasklist", "workflowId", "runId", "activityId", "activityType", "workflowType", "attempt"]
+      "from": "A task of a Cadence activity that a worker binding takes (internal/roles/poller/activity.go), or a local activity of a workflow, which the poller runs in the decision task that asks for it (internal/roles/poller/local.go).",
+      "event": "{type: \"cadence.activity\", cadence: {domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt, local}, input: {raw_base64, codec, content_type}}. The input is not decoded: raw_base64 holds the bytes Cadence delivered, or those the workflow gave a local activity. local is there, and true, in a local activity alone.",
+      "source": ["domain", "tasklist", "workflowId", "runId", "activityId", "activityType", "workflowType", "attempt", "local"]
     },
     "codeq": {
       "produced": false,
@@ -646,7 +646,7 @@ Source: `spec/cs.host.v1.json`.
       }
     },
     "cadence.heartbeat": {
-      "description": "Records details, as JSON, as the progress of the Cadence activity the invocation runs. The invoker sends at most cs_cadence_poller.heartbeat.max_per_second heartbeats of an activity a second; a call that comes sooner returns at once.",
+      "description": "Records details, as JSON, as the progress of the Cadence activity the invocation runs. The invoker sends at most cs_cadence_poller.heartbeat.max_per_second heartbeats of an activity a second; a call that comes sooner returns at once. In a local activity of a workflow, which is no task of Cadence's, the call records nothing and returns.",
       "capability": { "trigger": "cadence" },
       "args": [{ "name": "details", "optional": true, "description": "Any JSON value." }],
       "result": "Nothing.",
@@ -671,13 +671,14 @@ Source: `spec/cs.host.v1.json`.
         { "name": "workflowIdReusePolicy", "type": "string", "optional": true, "description": "AllowDuplicateFailedOnly, AllowDuplicate, RejectDuplicate or TerminateIfRunning: whether a workflow ID an earlier run used may start another. Left out, Cadence applies AllowDuplicateFailedOnly. An ID an open run holds is refused but by TerminateIfRunning." },
         { "name": "retryPolicy", "optional": true, "description": "{initialIntervalSeconds, backoffCoefficient, maximumIntervalSeconds, maximumAttempts, nonRetriableErrorReasons, expirationIntervalSeconds}, as the retry policy of cs.workflow.scheduleActivity." },
         { "name": "cronSchedule", "type": "string", "optional": true, "description": "A cron expression: Cadence starts a run at every time it names." },
-        { "name": "memo", "optional": true, "description": "An object of JSON values that Cadence keeps with the run, which cadence.describeWorkflow shows." }
+        { "name": "memo", "optional": true, "description": "An object of JSON values that Cadence keeps with the run, which cadence.describeWorkflow shows." },
+        { "name": "searchAttributes", "optional": true, "description": "An object of the search attributes the run starts with, by name, each with a JSON value, which Cadence indexes the run by and cadence.describeWorkflow shows. Cadence takes the names its cluster has registered, each with a value of the type of the attribute, and refuses a start that names another, or a value of another type, with CS_VALIDATION_FAILED." }
       ],
       "result": "{workflowId, runId}: the run it started.",
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_ALREADY_EXISTS", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.startWorkflow"], "description": "cs.cadence.startWorkflow({domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}): one object, with the members of args." },
-        "cs-python@1": { "offered": true, "names": ["cs.cadence.start_workflow"], "description": "cs.cadence.start_workflow(domain, workflow_id, workflow_type, task_list, input=None, *, execution_start_to_close_timeout_seconds, task_start_to_close_timeout_seconds=0, workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None) returns {\"workflowId\", \"runId\"}." },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.start_workflow"], "description": "cs.cadence.start_workflow(domain, workflow_id, workflow_type, task_list, input=None, *, execution_start_to_close_timeout_seconds, task_start_to_close_timeout_seconds=0, workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None, search_attributes=None) returns {\"workflowId\", \"runId\"}." },
         "cs-wasm@1": { "offered": true, "names": ["cs_cadence_start_workflow"], "description": "cs_cadence_start_workflow(req_ptr, req_len, out) takes the members of args as JSON, as cs-js takes them, and answers {workflowId, runId} as JSON in out." }
       }
     },
@@ -776,7 +777,7 @@ Source: `spec/cs.host.v1.json`.
         { "name": "workflowId", "type": "string" },
         { "name": "runId", "type": "string", "optional": true }
       ],
-      "result": "{workflowId, runId, workflowType, taskList, status, closeStatus, startTimeMs, closeTimeMs, memo}: status is OPEN or CLOSED; closeStatus is COMPLETED, FAILED, CANCELED, TERMINATED, CONTINUED_AS_NEW or TIMED_OUT, and null while the run is open; the times are Unix milliseconds, closeTimeMs null while the run is open; memo is what the start kept, each field a JSON value, or the text of one that is not JSON.",
+      "result": "{workflowId, runId, workflowType, taskList, status, closeStatus, startTimeMs, closeTimeMs, memo, searchAttributes}: status is OPEN or CLOSED; closeStatus is COMPLETED, FAILED, CANCELED, TERMINATED, CONTINUED_AS_NEW or TIMED_OUT, and null while the run is open; the times are Unix milliseconds, closeTimeMs null while the run is open; memo is what the start kept, each field a JSON value, or the text of one that is not JSON; searchAttributes are the search attributes of the run, those of its start with what its workflow set since, read the same way, and an empty object for a run that has none.",
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.describeWorkflow"], "description": "cs.cadence.describeWorkflow({domain, workflowId, runId})" },

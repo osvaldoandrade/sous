@@ -7,6 +7,8 @@
 //
 //   - scheduleActivity(activityType, input, options): a promise of the
 //     activity's result (also cs.cadence.scheduleActivity);
+//   - executeLocalActivity(activityType, input, options): a promise of the
+//     result of an activity that runs in the decision task itself;
 //   - sleep(ms): a promise that resolves when a Cadence timer fires;
 //   - now(): the workflow's time, in milliseconds since the epoch;
 //   - random(): a number in [0, 1), the same in every replay;
@@ -24,6 +26,15 @@
 // The promise rejects at once with an Error of kind "canceled", except that
 // of an activity scheduled with the option waitForCancellation, which
 // settles by how the activity ends.
+//
+// A local activity is run by the Executor's LocalActivity, in the decision
+// task in which the workflow asks for it, and Cadence sees no activity task:
+// the decision task records the outcome in a marker (LocalActivity), from
+// which every replay settles the promise. The local activities a workflow
+// asked for run at once, once the history is replayed, and each marker is
+// recorded when its local activity ends, before what the workflow decides
+// with the result. Those a workflow function leaves behind when it ends are
+// not run. Their promises have no cancel().
 //
 // The cancellation of the run, which someone asks of Cadence
 // (WorkflowExecutionCancelRequested), is the workflow's to honor:
@@ -49,6 +60,17 @@
 // Cadence knows no tenants, so a call may name a domain other than its run's
 // only when the Executor allows it (OtherDomain).
 //
+// The search attributes of the run, by which Cadence indexes it:
+//
+//   - searchAttributes(): those the run has at this point of the replay,
+//     the ones it started with and the ones it set since;
+//   - upsertSearchAttributes(attributes): sets the attributes named, each to
+//     its value as JSON (UpsertWorkflowSearchAttributes).
+//
+// executeChild and continueAsNew take the option searchAttributes. A child
+// started without it has none, and a run that continues as new without it
+// keeps its own.
+//
 // Workflow code must give the same decisions for the same history; the
 // determinism linter (internal/cadence/determinism) refuses the usual
 // sources of nondeterminism at publish time.
@@ -56,9 +78,9 @@
 // Queries are answered once the history is replayed: the query of a query
 // task, and the queries Cadence attached to a decision task. A handler runs
 // at once and may not decide or wait: in a handler, every call of cs.workflow
-// but now, random and setQueryHandler throws. A query without a handler, or
-// whose handler throws, is answered as failed. Every workflow answers
-// __stack_trace with what it waits for.
+// but now, random, setQueryHandler and searchAttributes throws. A query
+// without a handler, or whose handler throws, is answered as failed. Every
+// workflow answers __stack_trace with what it waits for.
 package workflow
 
 import (
@@ -79,13 +101,18 @@ type Executor struct {
 	// MaxRunSteps bounds the calls of the workflow API in one run, against
 	// a workflow that loops for ever. Zero means defaultMaxRunSteps.
 	MaxRunSteps int
-	// Timeout bounds the time a run takes, which must stay below the
-	// decision task's timeout. Zero means defaultTimeout.
+	// Timeout bounds the time the JavaScript of a run takes, which must
+	// stay below the decision task's timeout. The time a run waits for its
+	// local activities does not count. Zero means defaultTimeout.
 	Timeout time.Duration
 	// OtherDomain says whether a workflow may name a domain other than its
 	// run's, where executeChild, signalExternal and cancelExternal take
 	// one. Nil allows none. It must be safe for concurrent use.
 	OtherDomain func(domain string) bool
+	// LocalActivity runs the local activities of the workflows, one call
+	// each, any number at once. Nil means the executor has none: a
+	// workflow's executeLocalActivity throws.
+	LocalActivity LocalActivityFunc
 }
 
 const (
@@ -124,9 +151,9 @@ func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadenc
 	}
 	rt := goja.New()
 	a := newActivation(rt, newReplayLog(task.History), task, e.maxSteps())
-	a.otherDomain = e.OtherDomain
-	stop := time.AfterFunc(e.timeout(ctx), func() { rt.Interrupt(errTooLong) })
-	defer stop.Stop()
+	a.otherDomain, a.localActivity = e.OtherDomain, e.LocalActivity
+	watch := newStopwatch(ctx, rt, e.timeout())
+	defer watch.pause()
 	if err := bindWorkflowAPI(rt, a); err != nil {
 		return Result{}, err
 	}
@@ -138,6 +165,11 @@ func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadenc
 	val, runErr := handler(goja.Undefined(), rt.ToValue(workflowInput(task)), rt.ToValue(workflowContext(task)))
 	if runErr == nil {
 		runErr = a.replay()
+	}
+	// A query decides nothing, so it runs nothing: the local activities its
+	// replay asked for stay pending.
+	if runErr == nil && task.Query == nil {
+		runErr = a.runLocalActivities(ctx, val, watch)
 	}
 	res, err := a.finish(val, runErr)
 	if err == nil {
@@ -160,16 +192,13 @@ func (e *Executor) maxSteps() int {
 	return defaultMaxRunSteps
 }
 
-// timeout is the executor's Timeout, or less when ctx ends sooner.
-func (e *Executor) timeout(ctx context.Context) time.Duration {
-	limit := e.Timeout
-	if limit <= 0 {
-		limit = defaultTimeout
+// timeout is the executor's Timeout. A run whose context ends sooner is
+// stopped then (stopwatch).
+func (e *Executor) timeout() time.Duration {
+	if e.Timeout > 0 {
+		return e.Timeout
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		limit = min(limit, time.Until(deadline))
-	}
-	return limit
+	return defaultTimeout
 }
 
 // loadHandler evaluates the workflow source and returns its default export.

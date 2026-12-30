@@ -29,7 +29,7 @@ func (e *Executor) handleScheduleTick(ctx context.Context, d messaging.Delivery)
 	outcome, err := e.runScheduleTick(ctx, d)
 	switch _, wasSkipped := outcome.Result.(map[string]any); {
 	case err != nil:
-	case outcome.RetryAfter > 0:
+	case outcome.RetryAfter > 0, outcome.Defer > 0:
 		e.metrics.ScheduleTick("retry")
 	case outcome.Failed:
 		e.metrics.ScheduleTick("failed")
@@ -107,7 +107,7 @@ func (e *Executor) runScheduleTick(ctx context.Context, d messaging.Delivery) (m
 		}()
 	}
 	// The executor runs the version resolved here without reading it again.
-	return e.runOrRequeue(invocation.WithTarget(ctx, target), d.Number, domain.InvocationRequest{
+	return e.runOrRequeue(invocation.WithTarget(ctx, target), d, domain.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    "req_" + namedID(activationID),
 		Tenant:       sch.Tenant,

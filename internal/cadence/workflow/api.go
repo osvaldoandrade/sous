@@ -36,6 +36,11 @@ func bindWorkflowAPI(rt *goja.Runtime, a *activation) error {
 		"cancelExternal":    a.cancelExternal,
 		"executeChild":      a.executeChild,
 		"continueAsNew":     a.continueAsNew,
+
+		"upsertSearchAttributes": a.upsertSearchAttributes,
+		"searchAttributes":       a.readSearchAttributes,
+
+		"executeLocalActivity": a.executeLocalActivity,
 	} {
 		if err := wf.Set(name, a.guarded(name, fn)); err != nil {
 			return err

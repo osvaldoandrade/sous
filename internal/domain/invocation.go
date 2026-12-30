@@ -63,6 +63,16 @@ type InvocationRequest struct {
 	Keyed bool `json:"keyed,omitempty"`
 }
 
+// LocalActivity reports whether the invocation runs a local activity of a
+// workflow: an activity that the Cadence poller runs itself, in the decision
+// task of the workflow that asks for it. Cadence has no task of it, so the
+// invocation carries no CadenceTaskToken; the source of its trigger says
+// that it is local.
+func (r InvocationRequest) LocalActivity() bool {
+	local, _ := r.Trigger.Source["local"].(bool)
+	return r.Trigger.Type == "cadence" && local
+}
+
 // The values of InvokeAPIRequest.Mode, also recorded in the trigger source.
 const (
 	InvokeModeSync  = "sync"

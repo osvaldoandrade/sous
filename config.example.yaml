@@ -33,16 +33,18 @@ plugins:
   messaging:
     driver: codeq
     codeq:
-      # The codeQ from `make stack-up`. It must trust the Tikti above and set
-      # allowProducerAsWorker.
+      # The codeQ from `make stack-up`, v0.6. It must trust the Tikti above
+      # and set allowProducerAsWorker.
       base_url: http://127.0.0.1:18082
       # A Tikti API key (client_credentials) of the tenant reserved for this
       # installation's own queues. Nobody else may belong to that tenant: its
       # members could enqueue invocations for every tenant. The key needs the
-      # scope codeq:admin besides the worker scopes, because the schedules of
-      # all tenants are kept on those queues. A token of this key is also how
-      # the processes of the installation recognize each other. `credential`
-      # or the variable CS_CODEQ_CREDENTIAL set it directly.
+      # scope codeq:schedules:manage besides the worker scopes (codeq:claim,
+      # codeq:heartbeat, codeq:nack, codeq:result), because the schedules of
+      # all tenants are kept on those queues; a key that has codeq:admin
+      # instead works too. A token of this key is also how the processes of
+      # the installation recognize each other. `credential` or the variable
+      # CS_CODEQ_CREDENTIAL set it directly.
       credential_file: .stack/run/codeq-sous-platform.credential
       # Functions use their own tenant's queues with the tenant's own API key,
       # read from the tenant secret "codeq/credential" (see plugins.secrets).

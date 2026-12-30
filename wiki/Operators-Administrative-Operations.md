@@ -115,16 +115,16 @@ When to rotate: before the key expires (its `ttlDays` is set when it is created)
 
 ## codeQ credential rotation
 
-Sous reaches its own codeQ queues with a Tikti API key of the tenant reserved for the installation, and a tenant's queues with that tenant's own key. [codeQ](Enabled-Services-codeQ) explains how the keys are created. The installation's key does two more things: it manages the schedule rules on codeQ, for which it needs the scope `codeq:admin`, and a token of it is how the processes of the installation recognize each other when the invoker runs apart from the other roles.
+Sous reaches its own codeQ queues with a Tikti API key of the tenant reserved for the installation, and a tenant's queues with that tenant's own key. [codeQ](Enabled-Services-codeQ) explains how the keys are created. The installation's key does two more things: it manages the schedule rules on codeQ, for which it needs the scope `codeq:schedules:manage`, and a token of it is how the processes of the installation recognize each other when the invoker runs apart from the other roles.
 
 When to rotate: before a key expires (its `ttlDays` is set when it is created), on suspected compromise, or when someone who had access to a key leaves.
 
 **Procedure (the installation's key)**:
 
-1. In Tikti, call `rotate` on the key and capture the new value. The old key keeps working during Tikti's overlap period. The new key must belong to the same tenant and the same client, with the same scopes, `codeq:admin` included.
+1. In Tikti, call `rotate` on the key and capture the new value. The old key keeps working during Tikti's overlap period. The new key must belong to the same tenant and the same client, with the same scopes, `codeq:schedules:manage` (or `codeq:admin`, if that is what the key has) included.
 2. Store the new value where `plugins.messaging.codeq.credential_file` or the variable `CS_CODEQ_CREDENTIAL` takes it from. The Helm chart reads it from the Secret named in `codeqCredentialSecret` (by default `cs-codeq`, key `credential`).
 3. The key is read at start, so roll out every Deployment: `kubectl rollout restart deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-cadence-poller -n code-sous-system`. During the rollout, processes with the old key and with the new one call each other; that works, because the invoker accepts any valid token of the same tenant and audience.
-4. Verify that `/readyz` returns 200 on the `cs-control` pods, whose check asks codeQ; the gateway and the invoker do not ask it. It answers `CS_CODEQ_NOT_CONNECTED` when Tikti refuses the key. Then invoke a function through the gateway, which proves that the gateway and the invoker still recognize each other, and create and delete a schedule, which proves that the key has `codeq:admin`.
+4. Verify that `/readyz` returns 200 on the `cs-control` pods, whose check asks codeQ; the gateway and the invoker do not ask it. It answers `CS_CODEQ_NOT_CONNECTED` when Tikti refuses the key. Then invoke a function through the gateway, which proves that the gateway and the invoker still recognize each other, and create and delete a schedule, which proves that the key may manage schedules.
 
 **Procedure (a tenant's key)**:
 
@@ -137,12 +137,12 @@ When to rotate: before a key expires (its `ttlDays` is set when it is created), 
 
 A codeQ topic is a single work queue. It has no partitions to add and nothing to rebalance, so scaling consumption is a change in Sous alone. Only the work nobody waits for is on the queue: asynchronous API calls on `cs.invoke`, the ticks of schedules on `cs.schedule`, and the messages of subscriptions on the tenants' topics. Calls whose callers wait never queue.
 
-When to act: the ready depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}` on codeQ's `/metrics`) or `cs_invoker_queue_lag_seconds` keeps growing.
+When to act: `cs_invoker_queue_lag_seconds` keeps growing, or the number of tasks that wait on `cs.invoke` does. `GET /v1/codeq/admin/queues` on codeQ answers that number, to a token of the installation's tenant with the scope `codeq:queues:read` or `codeq:admin`; the installation's own key has neither. Do not go by the gauge `codeq_queue_depth` of codeQ v0.6: it is not adjusted when a task returns to its queue, so it drifts with every retry and every wait for room.
 
 **Procedure**:
 
 1. Add `cs-invoker-pool` replicas, or raise `cs_invoker_pool.workers.threads` and roll the Deployment out. Each of the `threads` consumers of `cs.invoke` runs one invocation at a time, and new replicas start taking work as soon as they are ready. A consumer also needs a place under `workers.max_inflight` and the tenant's share, which the synchronous calls use too.
 2. Verify that the depth falls.
-3. If it does not, look for invocations that return to the queue: the invoker logs `returned to the queue` with the cause when the failure is not the function's, and `retry scheduled` when the retry policy repeats a failed function. A message whose handling keeps failing is in codeQ's own dead-letter queue of the topic after its 20th delivery; work whose function failed for good leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)).
+3. If it does not, look for invocations that return to the queue: the invoker logs `returned to the queue` with the cause when the failure is not the function's, and `retry scheduled` when the retry policy repeats a failed function. A message whose handling keeps failing is in codeQ's own dead-letter queue of the topic after its 20th delivery; work whose function failed for good is there too, and leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)).
 
 For incident-specific procedures (codeQ is unavailable, a tenant's traffic is spiking) see [Operators: Runbooks](Operators-Runbooks).

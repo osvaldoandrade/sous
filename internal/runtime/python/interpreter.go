@@ -59,16 +59,17 @@ type interpreterRun struct {
 // puts the limits of the function on the process (limitsSource), which
 // nothing that runs afterwards can lift, closes its entries under /proc to
 // the other processes of its user when it runs as that user on Linux
-// (closeProcSource), then installs the audit hook, so that no code of the
-// function runs without it, then runs the runtime of the interpreter
-// (cs_runtime.py), which installs the module cs (cs_module.py) and serves
-// the requests. See runSource.
+// (closeProcSource), has the interpreter end with this process, which starts
+// it, where the system does not (parentWatchSource), then installs the audit
+// hook, so that no code of the function runs without it, then runs the
+// runtime of the interpreter (cs_runtime.py), which installs the module cs
+// (cs_module.py) and serves the requests. See runSource.
 func interpreter(ctx context.Context, python3, dir string, run *interpreterRun, stdout, stderr io.Writer, bridgeFiles []*os.File) *exec.Cmd {
 	bootstrap := closeInheritedSource() + limitsSource(run.memoryMB, run.cpuSeconds, run.fileBytes)
 	if run.closeProc {
 		bootstrap += closeProcSource()
 	}
-	bootstrap += runSource()
+	bootstrap += parentWatchSource(os.Getpid()) + runSource()
 	//nolint:gosec // G204: python3 is the runner's own interpreter, and the script is the bootstrap above; the function's code is a file it reads.
 	cmd := exec.CommandContext(ctx, python3, "-I", "-S", "-c", bootstrap)
 	cmd.Dir = dir
@@ -91,6 +92,14 @@ func interpreter(ctx context.Context, python3, dir string, run *interpreterRun, 
 // audit hook ended the function: EX_NOPERM of sysexits.h. A function that
 // exits with it itself is taken at its word.
 const exitCapabilityDenied = 77
+
+// exitParentGone is how the interpreter ends itself when the process that
+// started it is gone, on the systems where it watches for that
+// (parentWatchSource): EX_OSERR of sysexits.h. Nothing reads it then; a
+// runner that does read it is not gone, and reports that the interpreter
+// took it for gone (exitFailure). A function that exits with it itself is
+// taken at its word.
+const exitParentGone = 71
 
 // runSource installs the audit hook, then runs the runtime of the
 // interpreter, which loads function.py and serves the requests of the

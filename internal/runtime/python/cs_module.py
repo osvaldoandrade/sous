@@ -200,11 +200,13 @@ class cadence:
     @staticmethod
     def start_workflow(domain, workflow_id, workflow_type, task_list, input=None, *,
                        execution_start_to_close_timeout_seconds, task_start_to_close_timeout_seconds=0,
-                       workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None):
+                       workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None,
+                       search_attributes=None):
         """Starts a run of a workflow and returns it, {"workflowId", "runId"}."""
         return _call("cadence.startWorkflow", _start(
             domain, workflow_id, workflow_type, task_list, input, execution_start_to_close_timeout_seconds,
-            task_start_to_close_timeout_seconds, workflow_id_reuse_policy, retry_policy, cron_schedule, memo))
+            task_start_to_close_timeout_seconds, workflow_id_reuse_policy, retry_policy, cron_schedule, memo,
+            search_attributes))
 
     @staticmethod
     def signal_workflow(domain, workflow_id, signal_name, input=None, *, run_id=None):
@@ -216,11 +218,12 @@ class cadence:
     def signal_with_start_workflow(domain, workflow_id, workflow_type, task_list, signal_name, signal_input=None, *,
                                    input=None, execution_start_to_close_timeout_seconds,
                                    task_start_to_close_timeout_seconds=0, workflow_id_reuse_policy=None,
-                                   retry_policy=None, cron_schedule=None, memo=None):
+                                   retry_policy=None, cron_schedule=None, memo=None, search_attributes=None):
         """Sends a signal to the open run of workflow_id, which it starts first
         when the ID has none, and returns the run the signal went to."""
         args = _start(domain, workflow_id, workflow_type, task_list, input, execution_start_to_close_timeout_seconds,
-                      task_start_to_close_timeout_seconds, workflow_id_reuse_policy, retry_policy, cron_schedule, memo)
+                      task_start_to_close_timeout_seconds, workflow_id_reuse_policy, retry_policy, cron_schedule, memo,
+                      search_attributes)
         args["signalName"] = signal_name
         args["signalInput"] = signal_input
         return _call("cadence.signalWithStartWorkflow", args)
@@ -244,7 +247,8 @@ class cadence:
     @staticmethod
     def describe_workflow(domain, workflow_id, *, run_id=None):
         """What Cadence knows of a run: workflowId, runId, workflowType,
-        taskList, status, closeStatus, startTimeMs, closeTimeMs and memo."""
+        taskList, status, closeStatus, startTimeMs, closeTimeMs, memo and
+        searchAttributes."""
         return _call("cadence.describeWorkflow", _run(domain, workflow_id, run_id))
 
     @staticmethod
@@ -254,14 +258,15 @@ class cadence:
         return _call("cadence.workflowResult", _run(domain, workflow_id, run_id, timeoutMs=timeout_ms))
 
 
-def _start(domain, workflow_id, workflow_type, task_list, input, timeout, task_timeout, policy, retry_policy, cron, memo):
+def _start(domain, workflow_id, workflow_type, task_list, input, timeout, task_timeout, policy, retry_policy, cron, memo,
+           search_attributes):
     """The members of a start of a workflow, as the host contract names them,
     without those left out."""
     args = {"domain": domain, "workflowId": workflow_id, "workflowType": workflow_type, "taskList": task_list,
             "input": input, "executionStartToCloseTimeoutSeconds": timeout,
             "taskStartToCloseTimeoutSeconds": task_timeout}
     for name, value in (("workflowIdReusePolicy", policy), ("retryPolicy", retry_policy), ("cronSchedule", cron),
-                        ("memo", memo)):
+                        ("memo", memo), ("searchAttributes", search_attributes)):
         if value is not None:
             args[name] = value
     return args

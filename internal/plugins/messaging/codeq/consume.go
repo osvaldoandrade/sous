@@ -94,10 +94,12 @@ func (p *Provider) poll(ctx context.Context, o owner, topic, queue string, backo
 }
 
 // claimTask claims the next task of a topic. A claim is not given up when ctx
-// ends: codeQ leases a task before it answers, so a task whose answer nobody
-// reads stays leased, and undelivered, until the lease runs out. The consumer
-// that is being stopped waits for the answer instead, for the rest of the
-// claim's wait, and handles the task that comes with it.
+// ends: codeQ leases a task before it answers. It takes the task back when it
+// sees that the caller hung up, but not when the answer was already on its
+// way, and such a task stays leased, and undelivered, until the lease runs
+// out, which codeQ counts as a delivery. The consumer that is being stopped
+// waits for the answer instead, for the rest of the claim's wait, and handles
+// the task that comes with it.
 func (p *Provider) claimTask(ctx context.Context, o owner, topic string) (task, bool, error) {
 	claim, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()

@@ -8,7 +8,7 @@ A Sous workflow is a cs-js function published with `"cadence": { "kind": "workfl
 
 An **activity** is one invocation of a function: it may perform I/O, use every capability its manifest grants, take long, fail and be retried. From the function's point of view it is an invocation like any other, with `ctx.trigger.type` `"cadence"` and the input in `event.input`. See [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities).
 
-A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule or cancel this activity, start or cancel this timer, record this value, start this child workflow, signal or cancel that run, complete, fail or cancel the run, or continue it as new. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
+A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule or cancel this activity, start or cancel this timer, record this value, start this child workflow, signal or cancel that run, set these search attributes of the run, complete, fail or cancel the run, or continue it as new. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
 
 ## Replay
 
@@ -65,6 +65,62 @@ When the activity does not complete, the promise rejects with an `Error` whose m
 
 The promise has the method `cancel()`, which cancels the activity (see [Canceling an activity](#canceling-an-activity)).
 
+### `executeLocalActivity(activityType, input, options)`
+
+Runs an activity as a local activity and returns a promise of its result, shaped as the result of `scheduleActivity`: for a Sous function its response, `{ statusCode, headers, body }`. Cadence schedules nothing for a local activity: the poller that runs the decision task invokes the function itself, while the task is open, and the task records the outcome in the history, in a `MarkerRecorded` event named `LocalActivity`. A replay settles the promise from the marker, at the point of the history where the marker is, and does not run the function again.
+
+The function is the one a `scheduleActivity` with the same activity type and task list would run: the one that the activity binding of that task list, in the run's domain, maps the type to, with that binding's codecs. It runs on an invoker, as the function of any activity does, and sees `ctx.trigger.source.activityId` `local-<n>` and `ctx.trigger.source.local` `true`. `input` is sent as JSON. The local activities of a run get the IDs `local-0`, `local-1`, ... in the order the function asks for them.
+
+`options` may hold:
+
+| Option | Meaning |
+|---|---|
+| `taskList` | The task list whose activity binding maps the activity type. Default: the workflow's. |
+| `startToCloseTimeoutSeconds` | How long the function may run. |
+
+A local activity ends within its decision task. Its function must end by the earliest of three times: its own timeout, `startToCloseTimeoutSeconds`, and the time the decision task leaves. A decision task has the timeout the run was started with (`TaskStartToCloseTimeout`), counted from the moment the poller took the task; a fifth of it, two seconds at most, is kept to answer Cadence, and the local activities have the rest. A run started with a decision task timeout of ten seconds leaves the local activities of each decision task eight.
+
+When the local activity does not complete, the promise rejects with the `Error` of an activity, whose message names the local activity:
+
+| Property | Value |
+|---|---|
+| `activityId` | `local-<n>` |
+| `activityType` | The type asked for. |
+| `kind` | `"failed"` or `"timedOut"`. |
+| `reason` | For `failed`, what an activity gets: `"error"` when the function threw or could not be run, or a resolution reason such as `"role_missing"`, or `"mapping_not_found"` when no activity binding of the task list maps the type. For `timedOut`, `"START_TO_CLOSE"`: the function did not end in the time above, whichever of the three times came first. |
+| `details` | For `failed`, as for an activity: the invocation's error, `{ type, message }`. None for `timedOut`. |
+
+The marker records a failure as it records a result, so a replay rejects the same way.
+
+```js
+export default async function order(input, ctx) {
+  const rate = await cs.workflow.executeLocalActivity("LookupRate", { currency: input.currency }, { startToCloseTimeoutSeconds: 2 })
+  const charged = await cs.workflow.scheduleActivity("Charge", { amount: input.amount * JSON.parse(rate.body).rate })
+  return JSON.parse(charged.body)
+}
+```
+
+The local activities a function asks for together run at once, and each records its marker when it ends, ahead of the decisions the function makes with its result. One that the function asks for after a result runs in the same decision task.
+
+What a local activity does not have:
+
+- **No `cancel()`.** Its promise settles by how the function ends.
+- **No retry policy.** The function runs once. A workflow that wants another try asks again, after a `sleep` when it should wait; each try is a local activity of its own.
+- **No heartbeat.** `cs.cadence.heartbeat` does nothing in a function that runs as a local activity, and nothing extends the decision task.
+- **No waiting for a worker.** A scheduled activity waits until a worker takes it. A local activity fails at once when the poller polls no activity binding of its task list, or when that binding does not map the type. A binding created or changed counts from the poller's next refresh on (`cs_cadence_poller.refresh_seconds`).
+
+The options of `scheduleActivity` that stand for these (`retryPolicy`, `heartbeatTimeoutSeconds`, `scheduleToCloseTimeoutSeconds`, `scheduleToStartTimeoutSeconds` and `waitForCancellation`) are refused: `executeLocalActivity` throws a `TypeError` that names the option, and nothing runs.
+
+A function that returns, fails the run or continues it as new leaves behind the local activities it asked for and did not await: those not started are not run, and one that runs goes on to its end with nobody to take its outcome. A query runs none.
+
+When a decision task fails or times out after a local activity ended, nothing of it is in the history, and the next attempt asks for the local activity again. The invoker then answers from the record of the activation, which the run, the ID, the activity type, the task list and the input name, and does not run the function a second time. A function whose activation did not finish, because its process died, does run again: write it, like any activity, so that running it twice does no harm.
+
+#### Local activity or activity
+
+A scheduled activity costs an activity task, one more decision task and six events of the history: `ActivityTaskScheduled`, `ActivityTaskStarted` and `ActivityTaskCompleted`, and the three events of the decision task that takes the result. A local activity costs one event and no task, and the workflow goes on in the same decision task.
+
+Use a local activity for short work: a lookup, a validation, a small write, anything that ends well within the decision task timeout. Use `scheduleActivity` when the work may take longer than a few seconds, when Cadence should retry it, when it sends heartbeats or must be cancelable, or when a worker that is not Sous runs it.
+
 ### `sleep(ms)`
 
 Returns a promise that resolves when a Cadence timer fires. The duration is rounded up to whole seconds, and is at least one second. Timers get the IDs `timer-0`, `timer-1`, ...
@@ -103,7 +159,7 @@ export default async function order(input, ctx) {
 }
 ```
 
-A query is answered once the history is replayed, by the handlers the replay set, from the state it left: the run as it stands after the last event Cadence sent with the query. A handler answers at once and changes nothing in the run: in a handler, every function of `cs.workflow` but `now`, `random` and `setQueryHandler` throws a `TypeError`, because it would decide or wait. A query fails, and its client gets the reason as the error of its query, when the run has no handler for its type, or when the handler throws or returns a promise that rejects or has not settled. Every workflow answers `__stack_trace`, the query of `cadence workflow stack`, with what it waits for. [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#queries) describes how queries reach the poller.
+A query is answered once the history is replayed, by the handlers the replay set, from the state it left: the run as it stands after the last event Cadence sent with the query. A handler answers at once and changes nothing in the run: in a handler, every function of `cs.workflow` but `now`, `random`, `setQueryHandler` and `searchAttributes` throws a `TypeError`, because it would decide or wait. A query fails, and its client gets the reason as the error of its query, when the run has no handler for its type, or when the handler throws or returns a promise that rejects or has not settled. Every workflow answers `__stack_trace`, the query of `cadence workflow stack`, with what it waits for. [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#queries) describes how queries reach the poller.
 
 ### `fail(reason, details)`
 
@@ -138,6 +194,7 @@ Starts a child workflow, a run of `workflowType` whose end Cadence reports to th
 | `workflowIdReusePolicy` | Whether the child may start under the workflow ID of a closed run: `"allowDuplicateFailedOnly"`, `"allowDuplicate"`, `"rejectDuplicate"` or `"terminateIfRunning"`. Default: Cadence's, `allowDuplicateFailedOnly`. |
 | `retryPolicy` | How Cadence retries the child when it fails, written as for an activity. Without it, Cadence does not retry the child. |
 | `cronSchedule` | A cron schedule on which Cadence starts the child again. |
+| `searchAttributes` | The search attributes the child starts with, an object of attribute names, each with its value (see [Search attributes](#search-attributes)). Default: none. A child does not take its parent's. |
 
 The task list and the timeouts of the run are those it started with, as its `WorkflowExecutionStarted` event has them.
 
@@ -184,11 +241,51 @@ Asks Cadence to cancel another run, and returns a promise that resolves once Cad
 
 ### `continueAsNew(input, options)`
 
-Throws an error that, when the workflow function ends with it, closes the run and starts a new run under the same workflow ID, with `input` (as JSON) as its input. The new run has a history of its own. `options` may name another `workflowType`, `taskList`, `executionStartToCloseTimeoutSeconds` or `taskStartToCloseTimeoutSeconds` for the new run; what they leave out is the run's, as its `WorkflowExecutionStarted` event has it. A `catch` that swallows the error also swallows the continuation.
+Throws an error that, when the workflow function ends with it, closes the run and starts a new run under the same workflow ID, with `input` (as JSON) as its input. The new run has a history of its own. `options` may name another `workflowType`, `taskList`, `executionStartToCloseTimeoutSeconds` or `taskStartToCloseTimeoutSeconds` for the new run; what they leave out is the run's, as its `WorkflowExecutionStarted` event has it. The new run keeps the search attributes of the run, those it started with and those the workflow set, unless `options.searchAttributes` names others: that object takes the place of them all, and an empty one leaves the new run none (see [Search attributes](#search-attributes)). A `catch` that swallows the error also swallows the continuation.
+
+### `searchAttributes()`
+
+Returns the search attributes of the run at the point of the replay where the function calls it, as a new object: those the run started with, with those the workflow set up to there, each value decoded from JSON. It decides nothing, so a query handler may call it. See [Search attributes](#search-attributes).
+
+### `upsertSearchAttributes(attributes)`
+
+Sets the search attributes that `attributes` names, each to its value, sent as JSON, and leaves the others of the run as they are. `attributes` is an object of attribute names with one name at least; anything else, an empty object too, throws a `TypeError`. A value of `null` does not remove an attribute: Cadence keeps it as `null`.
+
+```js
+export default async function order(input, ctx) {
+  cs.workflow.upsertSearchAttributes({ CustomKeywordField: "charging", CustomIntField: input.items.length })
+  await cs.workflow.scheduleActivity("Charge", { amount: input.amount })
+  cs.workflow.upsertSearchAttributes({ CustomKeywordField: "charged" })
+  return cs.workflow.searchAttributes()
+}
+```
+
+The upserts of a run are counted in the order the function makes them. A replay finds each in the history by its place and does not decide it again, and reads from the history the values it set. A history whose upsert at that place set other attribute names fails the decision task (`workflow: nondeterministic search attributes at upsert-<n>: ...`). An upsert that Cadence refuses fails the decision task too (see [Search attributes](#search-attributes)).
 
 ### Domains
 
 Cadence knows no tenants: a domain is what it keeps apart. So a workflow may name a domain other than its run's, in `executeChild`, `signalExternal` and `cancelExternal`, only when its tenant owns that domain, as the poller's configuration says (`cs_cadence_poller.tenant_domains`, in the [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). A call that names another domain throws a `TypeError`. The run's own domain, named or left out, is always allowed.
+
+### Search attributes
+
+The search attributes of a run are what Cadence indexes it by, so that runs can be found by them: attribute names, each with a value. Sous sends each value as JSON, as Cadence keeps it, and reads it back from JSON. A run starts with the search attributes its start names: the `searchAttributes` of a function's `cs.cadence.startWorkflow` ([Workflow Clients](Programming-Model-Workflow-Clients)), those of the options of `executeChild`, or those of the run it continues.
+
+A Cadence cluster takes the names registered in it, each with a value of the type of the attribute. A cluster has these by default:
+
+| Name | Value |
+|---|---|
+| `CustomKeywordField` | A string, which a query matches whole. |
+| `CustomStringField` | A string, which a query matches by its words. |
+| `CustomIntField` | An integer. |
+| `CustomDoubleField` | A number. |
+| `CustomBoolField` | `true` or `false`. |
+| `CustomDatetimeField` | A string in RFC 3339, such as `"2026-05-01T12:00:00Z"`. |
+
+An array of values of the type is taken too. An operator of Cadence registers other names; [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#search-attributes) says how to list those of a cluster.
+
+Cadence checks the attributes of an upsert when it takes the decision. For a name the cluster has not registered, a name Cadence keeps for itself, such as `WorkflowType`, or a value of another type than the attribute's, it fails the decision task: the history of the run has a `DecisionTaskFailed` event with the cause `BAD_SEARCH_ATTRIBUTES` and what was wrong, such as `NoSuchField is not a valid search attribute key`. The function cannot catch it, since it happens after the function ran. Cadence records none of the decisions of that task and schedules it again, so the run stays where it was, as it does for a bug (see [Failures](#failures)). The same goes for the `searchAttributes` of `continueAsNew`, with the cause `BAD_CONTINUE_AS_NEW_ATTRIBUTES`.
+
+A workflow reads and sets search attributes; it does not find runs by them. Listing and counting runs is done with the tools of Cadence, on a Cadence with advanced visibility (see [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows#search-attributes)). The memo of a run is not part of the workflow API: a function gives it at the start and reads it in a description.
 
 ### Returning
 
@@ -205,7 +302,7 @@ Replayed against the same history, the function must schedule the same activitie
 - **I/O belongs to activities.** The executor binds no I/O. The linter also refuses a bare `fetch(`.
 - **Order must not depend on anything outside the history.** Iterate over sorted keys when the order decides what is scheduled.
 
-The [Determinism Linter](Development-Tools-Determinism-Linter) refuses the usual offenders at publish. At replay, the executor checks every activity against the history, and fails the decision task when the activity type at an ID differs from the history's. Other divergences, such as a different order of timers, go unseen; a workflow that changes its decisions needs a new version that running runs do not use (see [Versions and replay](#versions-and-replay)).
+The [Determinism Linter](Development-Tools-Determinism-Linter) refuses the usual offenders at publish. At replay, the executor checks every activity against the history, and fails the decision task when the activity type at an ID differs from the history's; it checks a local activity against its marker the same way. Other divergences, such as a different order of timers, go unseen; a workflow that changes its decisions needs a new version that running runs do not use (see [Versions and replay](#versions-and-replay)).
 
 ## Failures
 
@@ -217,9 +314,9 @@ A workflow can end a decision task, or a run, in four ways, and they mean differ
 
 **Canceling the run.** The function calls `cs.workflow.canceled(details)` and does not catch it: the run closes as canceled. This is the way to end a run that someone asked to cancel (see [Canceling the run](#canceling-the-run)).
 
-**Failing the decision task.** The function throws or rejects with anything else, the history contradicts it, or it passes the executor's limits (10,000 API calls, 5 seconds a run). The poller answers `RespondDecisionTaskFailed`, Cadence records `DecisionTaskFailed`, and schedules the decision task again. The run does not close: it stays where it was until a decision succeeds, someone terminates it, or its execution timeout ends it. This is the answer to a bug. A new version of the workflow fixes the runs that start after it, and a run whose first decision fails; a run that completed its first decision keeps its version, and moves to the fix when it is reset to its first decision (see [Versions and replay](#versions-and-replay)).
+**Failing the decision task.** The function throws or rejects with anything else, the history contradicts it, or it passes the executor's limits (10,000 API calls, 5 seconds of its own code a run; the time it waits for local activities does not count). The poller answers `RespondDecisionTaskFailed`, Cadence records `DecisionTaskFailed`, and schedules the decision task again. The run does not close: it stays where it was until a decision succeeds, someone terminates it, or its execution timeout ends it. This is the answer to a bug. A new version of the workflow fixes the runs that start after it, and a run whose first decision fails; a run that completed its first decision keeps its version, and moves to the fix when it is reset to its first decision (see [Versions and replay](#versions-and-replay)).
 
-An activity that fails rejects its promise. A workflow that does not catch the rejection fails its decision task, again and again, since the replay rejects the same way each time. So a workflow catches the activity failures it expects and decides what follows:
+An activity that fails rejects its promise, and so does a local activity. A workflow that does not catch the rejection fails its decision task, again and again, since the replay rejects the same way each time. So a workflow catches the activity failures it expects and decides what follows:
 
 ```js
 export default async function transfer(input, ctx) {

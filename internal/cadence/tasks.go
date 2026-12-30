@@ -39,6 +39,10 @@ type ActivityTask struct {
 	// HeartbeatTimeout is how long Cadence waits between two heartbeats
 	// before it times the activity out; zero when the workflow set none.
 	HeartbeatTimeout time.Duration
+	// Local says that Cadence did not hand the task out: it is a local
+	// activity of a workflow, which the poller runs in the decision task
+	// that asks for it. It has no TaskToken, and nobody answers it.
+	Local bool
 }
 
 // DecisionTask is a decision Cadence asks a workflow worker to make: the

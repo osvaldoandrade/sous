@@ -217,21 +217,29 @@ func namedFailure(call string, err error) error {
 	return &named
 }
 
-// canonicalStart is start with its input and the values of its memo as
-// Cadence gets them from every runtime (canonicalPayload). A memo field of
-// null keeps it.
+// canonicalStart is start with its input and the values of its memo and of
+// its search attributes as Cadence gets them from every runtime
+// (canonicalPayload). A memo field or a search attribute of null keeps it.
 func canonicalStart(start domain.WorkflowStart) domain.WorkflowStart {
 	start.Input = canonicalPayload(start.Input)
-	if len(start.Memo) > 0 {
-		memo := make(map[string]json.RawMessage, len(start.Memo))
-		for name, value := range start.Memo {
-			if memo[name] = canonicalPayload(value); memo[name] == nil {
-				memo[name] = value
-			}
-		}
-		start.Memo = memo
-	}
+	start.Memo = canonicalFields(start.Memo)
+	start.SearchAttributes = canonicalFields(start.SearchAttributes)
 	return start
+}
+
+// canonicalFields are fields, values by name of a start, each as
+// canonicalPayload makes it, but that one of null stays as it was written.
+func canonicalFields(fields map[string]json.RawMessage) map[string]json.RawMessage {
+	if len(fields) == 0 {
+		return fields
+	}
+	canonical := make(map[string]json.RawMessage, len(fields))
+	for name, value := range fields {
+		if canonical[name] = canonicalPayload(value); canonical[name] == nil {
+			canonical[name] = value
+		}
+	}
+	return canonical
 }
 
 // canonicalPayload is raw, a payload of a call of the workflow API, as

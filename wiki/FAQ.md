@@ -124,11 +124,13 @@ replays a workflow against the history of its run for each decision task
 of a workflow binding, and runs the activities it schedules, through an
 activity binding, on an invoker. The workflow API, `cs.workflow`, schedules activities (with
 timeouts and retry policies, one at a time or several with
-`Promise.all`) and cancels them, starts and cancels durable timers,
+`Promise.all`) and cancels them, runs local activities within a decision
+task, starts and cancels durable timers,
 waits for signals, records side effects, answers queries, learns that
 someone asked to cancel the run, and completes, fails or cancels the run.
 It also starts child workflows, signals other runs and asks Cadence to
-cancel them, and continues the run as new. Activities can send heartbeats
+cancel them, reads and sets the search attributes of the run, and
+continues the run as new. Activities can send heartbeats
 and learn of their cancellation. A workflow written with a Cadence client
 library can also call Sous functions as activities. And any function,
 under any trigger, can be a client of Cadence: it starts workflows of the
@@ -136,7 +138,7 @@ domains of its tenant, signals, queries, cancels and terminates their
 runs, and waits for their results
 ([Workflow Clients](Programming-Model-Workflow-Clients)).
 
-Search attributes and local activities are not implemented. [Programming Model: Workflows](Programming-Model-Workflows)
+[Programming Model: Workflows](Programming-Model-Workflows)
 describes what exists, and [Building a Workflow](Tutorial-Building-a-Workflow)
 runs a workflow end to end on a local Cadence.
 
@@ -183,10 +185,9 @@ planning time.
 
 For security-sensitive reports — vulnerabilities, supply-chain concerns,
 capability bypass — the project prefers a private channel rather than a
-public issue. The procedure and the current contact path are described
-in [Operators: Security](Operators-Security). Public security advisories
-are published through GitHub's advisory mechanism on the same
-repository.
+public issue. The procedure is in
+[SECURITY.md](https://github.com/osvaldoandrade/sous/blob/main/SECURITY.md),
+and [Operators: Security](Operators-Security) says what Sous promises.
 
 Documentation issues (errors, omissions, requests for new sample
 applications) are filed in the same repository and tagged `docs`. The
@@ -276,13 +277,14 @@ mechanism in full.
 A second mechanism covers failures of the platform itself. codeQ leases
 each message to one invoker, and the invoker renews the lease while the
 function runs. If the invoker dies, the lease runs out and codeQ
-delivers the message again. If the work could not be carried out because
+delivers the message again, a few seconds later. If the work could not be carried out because
 storage or codeQ did not answer, the message goes back to the queue with
 a growing pause (1 s, 4 s, 16 s and so on, up to five minutes); this
 does not count as an attempt of the retry policy. codeQ dead-letters a
-message of the installation's own topics after fifty deliveries; a
+message of the installation's own topics after twenty deliveries; a
 message on a tenant's topic follows the limit codeQ itself is configured
-with. A message that is delivered again
+with, five deliveries by default. Work that only waits for room in the
+invoker uses none of them. A message that is delivered again
 after its work finished is answered with the stored outcome, without
 running the function a second time.
 

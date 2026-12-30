@@ -124,6 +124,34 @@ func TestTicksAndQueueLagAreMeasured(t *testing.T) {
 	if waited, err := strconv.ParseFloat(lag[1], 64); err != nil || waited < 2 || waited >= 3 {
 		t.Fatalf("the lag of a message that waited two seconds is %q seconds", lag[1])
 	}
+
+	// A message that went back to wait for room comes again as the same
+	// delivery. The time it then spent on the queue is not lag: the invoker
+	// took it in time and had no room for it.
+	back := messaging.Delivery{Envelope: messaging.Envelope{TSMS: time.Now().Add(-time.Minute).UnixMilli()}, Number: 1, Deferrals: 3}
+	if _, err := b.exec.handleQueued(context.Background(), back, queued("job")); err != nil {
+		t.Fatal(err)
+	}
+	lag = regexpLag.FindStringSubmatch(scrape())
+	if waited, err := strconv.ParseFloat(lag[1], 64); err != nil || waited >= 3 {
+		t.Fatalf("a message that waited for room moved the lag to %q seconds", lag[1])
+	}
+}
+
+// A tick that goes back to the queue for want of room counts among the ticks
+// that were returned, like one that will be retried.
+func TestATickWithoutRoomCountsAsReturned(t *testing.T) {
+	b, scrape := measured(t, nil)
+	b.shareTenants(1)
+	b.publish("job", counting("ctr:job", 0), 1, 1000)
+	tick := b.schedule("nightly", "job", nil)
+	defer noRoom["the tenant runs its share"](b)()
+	if outcome := b.tick(tick("t1", 1)); outcome.Defer <= 0 {
+		t.Fatalf("the tick without room = %+v", outcome)
+	}
+	if got := scrape(); !hasLine(got, `cs_schedule_ticks_total{outcome="retry"} 1`) {
+		t.Errorf("the metrics do not count the tick that went back:\n%s", got)
+	}
 }
 
 // Where the time of an invocation goes shows stage by stage. Inside the

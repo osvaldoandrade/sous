@@ -20,8 +20,8 @@ type sideEffect struct {
 
 // replayLog is the history of a run, indexed for a replay: what the workflow
 // did before (the activities it scheduled, the timers it started, what it
-// canceled, the values it recorded) and the time each event gives the
-// workflow's clock.
+// canceled, the values it recorded, the local activities it ran) and the time
+// each event gives the workflow's clock.
 type replayLog struct {
 	events []cadence.HistoryEvent
 	// scheduled holds the ActivityTaskScheduled event of each activity ID,
@@ -39,8 +39,14 @@ type replayLog struct {
 	timerCancels map[string]bool
 	// markers are the recorded values of side effects, by their ID.
 	markers map[int]json.RawMessage
-	// started is the run's WorkflowExecutionStarted event: the task list
-	// and the timeouts the run started with.
+	// upserts are the UpsertWorkflowSearchAttributes events, in their order:
+	// the search attributes each upsert of the workflow set.
+	upserts []cadence.HistoryEvent
+	// locals are the recorded outcomes of local activities, by their ID
+	// (local-N): the first marker of each.
+	locals map[string]localActivityRecord
+	// started is the run's WorkflowExecutionStarted event: the task list,
+	// the timeouts and the search attributes the run started with.
 	started cadence.HistoryEvent
 	// initiated holds the Initiated event of each child workflow, signal
 	// and cancel request the workflow sent to another run, by the ID its
@@ -66,6 +72,7 @@ func newReplayLog(history []cadence.HistoryEvent) *replayLog {
 		timers:          map[string]bool{},
 		timerCancels:    map[string]bool{},
 		markers:         map[int]json.RawMessage{},
+		locals:          map[string]localActivityRecord{},
 		initiated:       map[string]cadence.HistoryEvent{},
 		initiatedBy:     map[int64]string{},
 	}
@@ -96,10 +103,17 @@ func (l *replayLog) index(ev cadence.HistoryEvent) {
 		if ev.MarkerName == sideEffectMarker && json.Unmarshal(ev.Payload, &effect) == nil {
 			l.markers[effect.ID] = effect.Value
 		}
+		if rec, ok := localRecordOf(ev); ok {
+			if _, seen := l.locals[rec.ID]; !seen {
+				l.locals[rec.ID] = rec
+			}
+		}
 	case cadence.EventWorkflowExecutionStarted:
 		if l.started.Type == "" {
 			l.started = ev
 		}
+	case cadence.EventUpsertWorkflowSearchAttributes:
+		l.upserts = append(l.upserts, ev)
 	case cadence.EventStartChildWorkflowExecutionInitiated, cadence.EventSignalExternalWorkflowExecutionInitiated,
 		cadence.EventRequestCancelExternalWorkflowExecutionInitiated:
 		if _, seen := l.initiated[ev.Control]; !seen && ev.Control != "" {

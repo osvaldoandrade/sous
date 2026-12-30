@@ -72,6 +72,9 @@ interface CsCadenceSource {
   activityType: string;
   workflowType: string;
   attempt: number;
+  /** true in a local activity of a workflow, which the poller runs in the
+   * decision task that asks for it; left out in a task of Cadence. */
+  local?: boolean;
 }
 
 /** The source of each type of trigger, by its type, as the host contract
@@ -356,6 +359,11 @@ interface CsWorkflowStart {
   cronSchedule?: string;
   /** Values Cadence keeps with the run, which describeWorkflow shows. */
   memo?: Record<string, unknown>;
+  /** The search attributes the run starts with, by name, each sent as its
+   * JSON. Cadence takes the names its cluster has registered, each with a
+   * value of the type of the attribute; another throws
+   * CS_VALIDATION_FAILED. */
+  searchAttributes?: Record<string, unknown>;
 }
 
 /** What Cadence knows of a run. Times are Unix milliseconds. */
@@ -370,6 +378,9 @@ interface CsWorkflowDescription {
   startTimeMs: number;
   closeTimeMs: number | null;
   memo: Record<string, unknown>;
+  /** The search attributes of the run: those of its start, with what its
+   * workflow set since. */
+  searchAttributes: Record<string, unknown>;
 }
 
 declare namespace cs {
@@ -470,7 +481,7 @@ declare namespace cs {
     /** Records details, as JSON, as the progress of the activity. Throws
      * CS_CADENCE_CANCELED once the workflow asked to cancel the activity,
      * and CS_CADENCE_HEARTBEAT_FAILED when Cadence cannot be told. Only
-     * when the trigger is "cadence". */
+     * when the trigger is "cadence". Does nothing in a local activity. */
     function heartbeat(details?: unknown): void;
     /** Starts a run of a workflow and returns it. Throws CS_ALREADY_EXISTS
      * when an open run holds the workflow ID, or workflowIdReusePolicy

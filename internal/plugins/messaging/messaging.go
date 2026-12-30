@@ -36,8 +36,13 @@ type Envelope struct {
 type Delivery struct {
 	Envelope
 	// Number counts how often the queue handed this message out, 1 being the
-	// first time.
+	// first time. A delivery that came back by Outcome.Defer is not counted:
+	// the next one has its number.
 	Number int
+	// Deferrals counts how often the message came back to the queue without
+	// being worked on: by Outcome.Defer, or because a delivery did not reach
+	// its consumer.
+	Deferrals int
 }
 
 // Outcome is what a consumer decided about a delivery.
@@ -51,8 +56,15 @@ type Outcome struct {
 	Failed bool
 	Reason string
 	// RetryAfter, when positive, asks the queue to deliver the message again
-	// after that long, instead of answering it.
+	// after that long, instead of answering it. The delivery counts among
+	// those the queue allows the message.
 	RetryAfter time.Duration
+	// Defer, when positive, gives the message back to the queue for that
+	// long because nothing was done for it, for want of room. The queue
+	// delivers it again and does not count this delivery, until the message
+	// has come back as often as the queue lets it. It comes before
+	// RetryAfter.
+	Defer time.Duration
 }
 
 // Handler handles one delivery. An error means that the message could not
@@ -80,6 +92,11 @@ type Schedule struct {
 	// does not carry them.
 	Tenant string
 	Body   any
+	// Outdated, in a list of schedules, says that the queue holds the
+	// schedule otherwise than PutSchedule would store it now, in something a
+	// list does not carry, such as how often a message of it may be
+	// delivered. Putting the schedule again brings it up to date.
+	Outdated bool
 }
 
 // Provider is the asynchronous side of Sous: the work that nobody waits for.

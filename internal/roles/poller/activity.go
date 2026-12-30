@@ -80,9 +80,9 @@ func (p *poller) activityInvocation(binding domain.WorkerBinding, task *cadence.
 }
 
 // activitySource describes the activity a task is, for the trigger and the
-// event of its invocation.
+// event of its invocation. It says of a local activity that it is local.
 func activitySource(task *cadence.ActivityTask) map[string]any {
-	return map[string]any{
+	source := map[string]any{
 		"domain":       task.Domain,
 		"tasklist":     task.Tasklist,
 		"workflowId":   task.WorkflowID,
@@ -92,6 +92,10 @@ func activitySource(task *cadence.ActivityTask) map[string]any {
 		"workflowType": task.WorkflowType,
 		"attempt":      task.Attempt,
 	}
+	if task.Local {
+		source["local"] = true
+	}
+	return source
 }
 
 // activationIDOf derives a sticky activation ID from the hash of a task

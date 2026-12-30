@@ -25,7 +25,9 @@ import (
 //   - CS_NOT_FOUND: Cadence has no such domain, workflow or run, or the run
 //     a signal, a cancellation or a termination names closed already.
 //   - CS_VALIDATION_FAILED: Cadence refused the request as invalid, such as
-//     a cron schedule it cannot read or a timeout it does not take.
+//     a cron schedule it cannot read, a timeout it does not take, or a
+//     search attribute its cluster has not registered or whose value is of
+//     another type than the attribute's.
 //   - CS_CADENCE_QUERY_FAILED: the workflow answered a query with a failure.
 //   - CS_CADENCE_WORKFLOW_FAILED: the run whose result WorkflowResult waits
 //     for closed without one.

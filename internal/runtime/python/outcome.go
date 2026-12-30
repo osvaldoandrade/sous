@@ -101,7 +101,9 @@ func (r *Runner) brokenBridge(out *rt.ExecutionOutput, why string) {
 // operator sees a Python traceback in the activation record. A refusal of
 // the audit hook that ended the function ends the interpreter with
 // exitCapabilityDenied (see runSource); what the function wrote does not
-// count.
+// count. An interpreter that ended with exitParentGone, where it watches for
+// the end of the process that started it, ended for no failure of its
+// function.
 func (r *Runner) exitFailure(run *interpreterRun, execErr error) (*domain.InvocationError, cserrors.Code) {
 	tail := run.stderrTail.String(r.maxErrorBytes)
 	if tail == "" {
@@ -113,6 +115,13 @@ func (r *Runner) exitFailure(run *interpreterRun, execErr error) (*domain.Invoca
 	if errors.As(execErr, &exitErr) && exitErr.ExitCode() == exitCapabilityDenied {
 		mapped = cserrors.CSRuntimeCapDenied
 		errType = rt.ErrorTypeCapabilityDenied
+	}
+	// The interpreter ended as it does when the process that started it is
+	// gone (parentWatchSource). This runner is that process, and reads it:
+	// whatever made the interpreter end so, its function did not fail.
+	if watchesParent && exitErr != nil && exitErr.ExitCode() == exitParentGone {
+		errType = rt.ErrorTypeCrashed
+		tail = "the interpreter ended itself as though the process that started it were gone"
 	}
 	// The interpreter ran into the memory limit of its process, and the
 	// function did not handle it: the traceback ends in MemoryError, or,

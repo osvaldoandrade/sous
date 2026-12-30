@@ -29,6 +29,9 @@ type childOptions struct {
 	WorkflowIDReusePolicy string       `json:"workflowIdReusePolicy"`
 	RetryPolicy           *retryPolicy `json:"retryPolicy"`
 	CronSchedule          string       `json:"cronSchedule"`
+	// SearchAttributes are the search attributes the child starts with;
+	// without them it has none.
+	SearchAttributes searchAttributes `json:"searchAttributes"`
 }
 
 // parentClosePolicies and workflowIDReusePolicies are the policies by the
@@ -95,6 +98,7 @@ func (a *activation) executeChild(call goja.FunctionCall) goja.Value {
 		RetryPolicy:                  opts.RetryPolicy.policy(),
 		CronSchedule:                 opts.CronSchedule,
 		Control:                      id,
+		SearchAttributes:             opts.SearchAttributes.fields(),
 	}
 	if ev, ok := a.log.initiated[id]; ok {
 		if ev.Type != cadence.EventStartChildWorkflowExecutionInitiated || ev.WorkflowType != workflowType {

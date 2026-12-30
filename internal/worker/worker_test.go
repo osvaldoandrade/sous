@@ -1172,14 +1172,29 @@ func TestTheInvokerBoundsTheLogOfAProcess(t *testing.T) {
 // and the two ends of its bridge to the process, 3 and 4, which the process
 // serves: a function that writes on them talks to the process, not to the
 // invoker. No other descriptor it holds is a pipe or a socket; one that the
-// interpreter's own libraries open, a file, is no way to the invoker.
+// interpreter's own libraries open, a file, is no way to the invoker, nor is
+// the kqueue on which an interpreter waits for the end of the process that
+// started it, where the system does not end it: the system says a kqueue is a
+// pipe, and only a kqueue takes the call of one.
 func TestTheInterpreterDoesNotGetThePipes(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skipf("python3 not on PATH: %v", err)
 	}
 	h := newHarness(t, func(c *Config) { c.Keep = 2 })
 	raw := pyBundle(t, 64, `
-import json, os, stat, cs
+import json, os, select, stat, cs
+def kqueue(fd):
+    try:
+        queue = select.kqueue.fromfd(os.dup(fd))
+    except (AttributeError, OSError):
+        return False
+    try:
+        queue.control(None, 0, 0)
+        return True
+    except OSError:
+        return False
+    finally:
+        queue.close()
 def handler(event, ctx):
     found = []
     for fd in range(3, 256):
@@ -1187,7 +1202,7 @@ def handler(event, ctx):
             mode = os.fstat(fd).st_mode
         except OSError:
             continue
-        kind = "pipe" if stat.S_ISFIFO(mode) else "socket" if stat.S_ISSOCK(mode) else "file" if stat.S_ISREG(mode) else "other"
+        kind = "kqueue" if kqueue(fd) else "pipe" if stat.S_ISFIFO(mode) else "socket" if stat.S_ISSOCK(mode) else "file" if stat.S_ISREG(mode) else "other"
         try:
             target = os.readlink("/proc/self/fd/%d" % fd)
         except Exception:

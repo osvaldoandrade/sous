@@ -38,9 +38,7 @@ always welcome.
 
 ## Disclosure
 
-The fix is released first. The details are published afterwards in a GitHub
-security advisory for this repository. Please keep the report private until
-that advisory is public.
+Please keep the report private until a release carries the fix.
 
 ## Verifying a release
 

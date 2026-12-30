@@ -68,6 +68,8 @@ func TestSameRule(t *testing.T) {
 		"another rule":     {Rule: "@every 61s", Timezone: "UTC"},
 		"another timezone": {Rule: "@every 60s"},
 		"paused":           {Rule: "@every 60s", Timezone: "UTC", Paused: true},
+		// The queue holds the rule in a form it would not be put in now.
+		"outdated on the queue": {Rule: "@every 60s", Timezone: "UTC", Outdated: true},
 	} {
 		if SameRule(have, want) {
 			t.Errorf("%s counts as the same", name)
@@ -75,5 +77,9 @@ func TestSameRule(t *testing.T) {
 	}
 	if !SameRule(Rule{Name: "y", Rule: "@every 60s", Timezone: "UTC"}, want) {
 		t.Fatal("the same rule under another name counts as different")
+	}
+	// The rule of a record is never outdated: it is what the queue is given.
+	if RuleOf(domain.Schedule{Tenant: "acme", Namespace: "default", Name: "x", EverySeconds: 60, Enabled: true}).Outdated {
+		t.Fatal("the rule of a record counts as outdated")
 	}
 }

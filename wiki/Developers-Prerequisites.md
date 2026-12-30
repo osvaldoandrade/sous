@@ -124,7 +124,7 @@ make stack-config
 
 `make stack-reset` stops the stack and removes `.stack/run`, which wipes the functions, versions and activations, the queues, the accounts and their keys. The API key of the CLI is one of those keys, so log in again with the new credential file afterwards. The Sous server itself keeps no on-disk state.
 
-A stack that was created by an older version of `hack/stack/stack.sh` must be reset once, because its `sous` client in Tikti does not accept API keys; `make stack-up` says so when that is the case. A stack that was created before schedules moved to codeQ must be reset as well: its API key for the installation's queues lacks the scope `codeq:admin`, and creating a schedule then fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope.
+A stack that was created by an older version of `hack/stack/stack.sh` must be reset once, because its `sous` client in Tikti does not accept API keys; `make stack-up` says so when that is the case. A stack that was created before Sous moved to codeQ v0.6 must be reset as well: the client of its API key for the installation's queues does not allow the scope `codeq:schedules:manage`, which the key now has in place of `codeq:admin`, and Tikti cannot change a client. `make stack-up` stops and says that Tikti gave no API key.
 
 After that, the workstation is ready for the server described in [Developers Getting Started](Developers-Getting-Started). The next page, [Developers Using Sous](Developers-Using-Sous), explains the mental model behind the addressing scheme and identity flow before the first function is published.
 

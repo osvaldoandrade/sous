@@ -220,6 +220,13 @@ neither read nor write it. Sous does not consume it and has no command
 to replay it: an operator who needs the envelopes consumes the topic
 with the installation's codeQ credential.
 
+codeQ has a dead-letter queue of its own for every topic, and the
+failed message is there too: codeQ keeps every task that ended as
+failed among the dead letters of its topic, whatever failed it. So the
+dead letters of `cs.invoke` and `cs.schedule` on codeQ, and those of a
+subscription's topic, hold the work whose function failed for good next
+to the messages that ran out of deliveries.
+
 ## Failures that are not the function's
 
 Sometimes work cannot be carried out or recorded for a reason that has
@@ -230,23 +237,58 @@ goes back to the queue with the driver's own delay, which grows from
 5 minutes, and is delivered again.
 
 A message on the installation's topics (`cs.invoke`, `cs.schedule`) is
-allowed 50 deliveries, which leaves room for the ten attempts a policy
-may ask for, for a long outage, and for waiting for room in the invoker:
-work that finds its tenant at its share or its function at
-`max_concurrency` goes back to the queue without using an attempt. After the last one codeQ moves the
+allowed 20 deliveries, which leaves room for the ten attempts a policy
+may ask for and for a long outage. After the last one codeQ moves the
 task to its own dead-letter queue. That is a different place from the
 dead-letter topic above, and no dead-letter envelope is written for
 it.
 
+Waiting for room uses none of these deliveries. Work that finds its
+tenant at its share or its function at `max_concurrency` goes back to
+the queue without using an attempt, and without codeQ counting the
+delivery: nothing ran. The wait doubles from about a second up to five
+minutes each time the work goes back. codeQ lets a task come back this
+way a thousand times unless it is set otherwise, which is more than
+three days of waiting; after that each return counts as a delivery.
+
 A message of a subscription is a task on the tenant's own queue, and
-whoever created it, or codeQ's own setting, decides how many attempts
-it has. Every delivery uses some of them, the retries of the policy
-included. If the task runs out before the policy does, codeQ
-dead-letters it in the same way.
+whoever created it, or codeQ's own setting, decides how many deliveries
+it has: five unless one of them says otherwise. Every delivery uses one
+of them, the retries of the policy included. If the task runs out
+before the policy does, codeQ dead-letters it in the same way.
 
 A message that is delivered again after it was finished, for example
 because the process died before codeQ learned the answer, runs
 nothing: the stored outcome answers it.
+
+## A dead letter that is requeued on codeQ
+
+An administrator of the tenant on codeQ can put a dead letter back on
+its queue (`POST /v1/codeq/admin/tasks/{id}/requeue`, with the scope
+`codeq:dlq:manage` or `codeq:admin`; the installation's own key has
+neither). codeQ then delivers the same task again, under the same ID,
+as if it had never been delivered: its count of deliveries starts over
+at 1, and its earlier result is gone. What Sous does with it depends on
+why the task was a dead letter.
+
+- **It ran out of deliveries before its work was done**, for example
+  during an outage of the storage. Nothing is on record for the work
+  that did not run, so it runs now, with all the deliveries of the task
+  ahead of it. Attempts that did run and failed are on record and are
+  not run again; the next attempt of the retry policy is the one that
+  runs.
+- **Its function failed for good.** The invocation is on record with
+  its outcome. Sous takes the requeued task for a delivery of work that
+  is already done and answers it with the stored outcome: the function
+  does not run again, and the task is a dead letter once more. To run
+  the work again, invoke the function again.
+
+Sous does not run a finished invocation again for a requeued task
+because codeQ v0.6 delivers such a task without any sign of the
+requeue. The delivery cannot be told from the first delivery of a task
+whose earlier delivery codeQ no longer knows of, as after a restore of
+its data or the loss of its last writes in a crash, and for that one
+the stored outcome is what keeps a function from running twice.
 
 ## Schedules and subscriptions
 

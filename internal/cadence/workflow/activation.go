@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math/rand/v2"
 	"time"
 
@@ -22,10 +23,10 @@ type settle struct {
 // activation is one run of a workflow function over the history of a
 // decision task. The function runs from the start; then the events of the
 // history reach it in their order, each settling the promise of what it ended
-// (an activity, a timer, a wait for a signal, a child workflow, a signal or a
-// cancel request sent to another run), and the function goes on as it did
-// when the event first happened. What it does that the history does not have
-// yet are the decisions of the task.
+// (an activity, a timer, a wait for a signal, a local activity, a child
+// workflow, a signal or a cancel request sent to another run), and the
+// function goes on as it did when the event first happened. What it does that
+// the history does not have yet are the decisions of the task.
 type activation struct {
 	rt  *goja.Runtime
 	log *replayLog
@@ -49,17 +50,32 @@ type activation struct {
 	// children, signalsSent and cancelsSent name the child workflows the
 	// workflow starts and the signals and cancel requests it sends.
 	children, signalsSent, cancelsSent int
+	// localActivity runs the local activities (Executor.LocalActivity); nil
+	// when the executor has none. locals names those the workflow asks for.
+	// asked are those of them whose outcome the history does not have, in
+	// the order the workflow asked, and launched how many of asked run or
+	// ended already.
+	localActivity LocalActivityFunc
+	locals        int
+	asked         []LocalActivityRequest
+	launched      int
 	// continuations are the Errors that cs.workflow.continueAsNew threw,
 	// each with the decision that closes the run when the function ends
 	// with it.
-	continuations map[*goja.Object]cadence.ContinueAsNewWorkflowDecision
+	continuations map[*goja.Object]continuation
+	// upserts counts the upserts of search attributes the workflow made,
+	// which finds each in the history, and attributes are the search
+	// attributes of the run where the workflow stands: those of its start,
+	// with those its upserts set.
+	upserts    int
+	attributes map[string]json.RawMessage
 
 	// waiting holds the promises that wait for an activity ("act-N") or a
 	// timer ("timer-N") the history has not ended yet; ended holds those
-	// the history ended before the workflow asked for them. The calls to
-	// other runs wait there too: a child ("child-N", and "child-N/started"
-	// for its start), a signal ("signal-N") and a cancel request
-	// ("cancel-N").
+	// the history ended before the workflow asked for them. A local
+	// activity ("local-N") waits there too, and so do the calls to other
+	// runs: a child ("child-N", and "child-N/started" for its start), a
+	// signal ("signal-N") and a cancel request ("cancel-N").
 	waiting map[string]settle
 	ended   map[string]cadence.HistoryEvent
 	// canceled holds what the workflow canceled without waiting for its
@@ -91,6 +107,8 @@ type activation struct {
 func newActivation(rt *goja.Runtime, log *replayLog, task *cadence.DecisionTask, maxSteps int) *activation {
 	seed := fnv.New64a()
 	_, _ = seed.Write([]byte(task.RunID))
+	attributes := make(map[string]json.RawMessage, len(log.started.SearchAttributes))
+	maps.Copy(attributes, log.started.SearchAttributes)
 	return &activation{
 		rt:   rt,
 		log:  log,
@@ -98,7 +116,8 @@ func newActivation(rt *goja.Runtime, log *replayLog, task *cadence.DecisionTask,
 		// Determinism, not secrecy: a replay must draw the same numbers.
 		random:        rand.New(rand.NewPCG(seed.Sum64(), 0x5ec0de)), //nolint:gosec // a seeded generator is what makes replays draw the same numbers
 		clock:         log.start,
-		continuations: map[*goja.Object]cadence.ContinueAsNewWorkflowDecision{},
+		continuations: map[*goja.Object]continuation{},
+		attributes:    attributes,
 		waiting:       map[string]settle{},
 		ended:         map[string]cadence.HistoryEvent{},
 		canceled:      map[string]bool{},
@@ -123,9 +142,9 @@ func (a *activation) replay() error {
 }
 
 // deliver brings one event to the workflow: the end of an activity or a
-// timer, a signal, the request to cancel the run, or what became of a child
-// workflow, a signal or a cancel request sent to another run. Others say
-// nothing the workflow waits for.
+// timer, a signal, the request to cancel the run, the outcome of a local
+// activity, or what became of a child workflow, a signal or a cancel request
+// sent to another run. Others say nothing the workflow waits for.
 func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 	switch {
 	case isActivityOutcome(ev.Type):
@@ -146,6 +165,15 @@ func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 		return a.requestCancel(ev)
 	case isOtherRunOutcome(ev.Type):
 		return a.endOtherRun(i, ev)
+	case ev.Type == cadence.EventMarkerRecorded:
+		// The workflow got the outcome of a local activity in the decision
+		// task that recorded it, whose time the clock has already: the
+		// events between the start of that task and the marker are its own
+		// decisions.
+		if rec, ok := a.log.locals[localIDOf(ev)]; ok && rec.event == ev.ID {
+			return a.end(rec.ID, ev)
+		}
+		return nil
 	default:
 		return nil
 	}
@@ -168,8 +196,15 @@ func (a *activation) end(id string, ev cadence.HistoryEvent) error {
 }
 
 // settleWith settles a promise as the event says: an activity's result or
-// failure, the firing of a timer, or what became of a call to another run.
+// failure, the firing of a timer, the outcome of a local activity, or what
+// became of a call to another run.
 func (a *activation) settleWith(waiter settle, ev cadence.HistoryEvent) error {
+	if rec, ok := localRecordOf(ev); ok {
+		if rec.Kind != "" {
+			return waiter.reject(a.localActivityError(rec))
+		}
+		return waiter.resolve(a.decode(payloadOf(rec.Result, rec.ResultBase64)))
+	}
 	if value, rejected, ok := a.otherRunOutcome(ev); ok {
 		if rejected {
 			return waiter.reject(value)

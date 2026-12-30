@@ -175,8 +175,12 @@ func (p *Pool) do(ctx context.Context, req domain.InvocationRequest, call callMe
 
 // heartbeat records a heartbeat of the Cadence activity req runs, by the token
 // of its task, and returns cancelRequested when the workflow asked to cancel
-// the activity.
+// the activity. It records none for a local activity of a workflow, which
+// has no task.
 func (p *Pool) heartbeat(ctx context.Context, req domain.InvocationRequest, details []byte) (string, error) {
+	if req.LocalActivity() {
+		return "", nil
+	}
 	if p.cfg.Cadence == nil {
 		return "", cserrors.New(cserrors.CSCadenceHBFailed, "cadence heartbeat: this invoker does not reach Cadence (cs_cadence_poller.cadence.addr)")
 	}

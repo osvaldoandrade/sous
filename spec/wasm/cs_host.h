@@ -148,7 +148,8 @@ CS_IMPORT(cs_cadence_heartbeat) int32_t cs_cadence_heartbeat(const uint8_t *deta
  * manifest does not list, or no longer the tenant's (CS_RUNTIME_CAPABILITY_DENIED); CS_ERR_HOST_FAILURE when Cadence
  * refused or failed the call: CS_ALREADY_EXISTS, CS_NOT_FOUND, CS_CADENCE_QUERY_FAILED, CS_CADENCE_WORKFLOW_FAILED,
  * CS_RUNTIME_TIMEOUT or CS_CADENCE_UNAVAILABLE, which cs_last_error tells apart. */
-/* Starts a run: {domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}; answers
+/* Starts a run: {domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}, with
+ * searchAttributes, an object of the search attributes of the run, among the members it may have; answers
  * {workflowId, runId} in out. */
 CS_IMPORT(cs_cadence_start_workflow) int32_t cs_cadence_start_workflow(const uint8_t *request, uint32_t request_len, cs_buf *out);
 /* Sends a signal: {domain, workflowId, runId, signalName, input}. */
@@ -163,7 +164,7 @@ CS_IMPORT(cs_cadence_cancel_workflow) int32_t cs_cadence_cancel_workflow(const u
 /* Ends a run at once: {domain, workflowId, runId, reason, details}. */
 CS_IMPORT(cs_cadence_terminate_workflow) int32_t cs_cadence_terminate_workflow(const uint8_t *request, uint32_t request_len);
 /* Describes a run: {domain, workflowId, runId}; answers {workflowId, runId, workflowType, taskList, status, closeStatus,
- * startTimeMs, closeTimeMs, memo} in out. */
+ * startTimeMs, closeTimeMs, memo, searchAttributes} in out. */
 CS_IMPORT(cs_cadence_describe_workflow) int32_t cs_cadence_describe_workflow(const uint8_t *request, uint32_t request_len, cs_buf *out);
 /* Waits until a run closes: {domain, workflowId, runId, timeoutMs}; answers what it completed with in out, or CS_NONE. */
 CS_IMPORT(cs_cadence_workflow_result) int32_t cs_cadence_workflow_result(const uint8_t *request, uint32_t request_len, cs_buf *out);

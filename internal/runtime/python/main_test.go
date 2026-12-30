@@ -18,8 +18,15 @@ import (
 
 // envStartsAnInterpreter makes the test binary start an isolated interpreter
 // that waits, and wait for it, in place of running the tests: one that runs
-// its function, with 1, or one kept after it answered, with kept.
+// its function, with 1, or one kept after it answered, with kept. With
+// function, or kept function for a runner that keeps its interpreter, it
+// starts the interpreter of the function.py in envFunction as the user of the
+// tests, and says on its standard output how the invocation ended.
 const envStartsAnInterpreter = "CS_PYTHON_TEST_STARTS_AN_INTERPRETER"
+
+// envFunction is the function.py of the interpreter the test binary starts
+// with envStartsAnInterpreter set to function or kept function.
+const envFunction = "CS_PYTHON_TEST_FUNCTION"
 
 // envRequireIsolation makes the tests of the isolation fail, instead of
 // skipping, where this system cannot run interpreters in namespaces of their
@@ -39,6 +46,12 @@ func TestMain(m *testing.M) {
 		// The interpreter answers, and is kept until the process ends.
 		out := New(rt.Wiring{IsolatePython: true, KeepPython: true}).Execute(context.Background(), probeBundle("def handler(event, ctx):\n    return {}\n"), defaultInvocation(60*time.Second))
 		fmt.Fprintf(os.Stderr, "the interpreter answered: %s %+v\n", out.Status, out.Error)
+		time.Sleep(60 * time.Second)
+		os.Exit(1)
+	case "function", "kept function":
+		r := New(rt.Wiring{KeepPython: os.Getenv(envStartsAnInterpreter) == "kept function"})
+		out := r.Execute(context.Background(), probeBundle(os.Getenv(envFunction)), defaultInvocation(20*time.Second))
+		fmt.Println(out.Status)
 		time.Sleep(60 * time.Second)
 		os.Exit(1)
 	}

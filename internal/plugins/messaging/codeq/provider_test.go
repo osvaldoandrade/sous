@@ -336,16 +336,31 @@ func TestPublishRepeatsOnlyWhatCanSucceed(t *testing.T) {
 	}
 	peer.on(createRoute, answer{503, ``})
 	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_2"}), cserrors.CSCodeQUnavailable)
-	before := len(peer.seen(createRoute))
-	peer.on(createRoute, answer{400, `{"error":"invalid command"}`})
-	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_3"}), cserrors.CSCodeQPublishFailed)
-	if n := len(peer.seen(createRoute)) - before; n != 1 {
-		t.Fatalf("a refused publish was tried %d times", n)
+	// What codeQ refuses for what it is, it refuses again: it is tried once,
+	// and the failure says in codeQ's words why, which is all that whoever
+	// published learns of it.
+	for what, refusal := range map[string]answer{
+		"the request body is over the limit of 1048576 bytes": {413, `{"error":"payload_too_large","message":"the request body is over the limit of 1048576 bytes"}`},
+		"invalid 'command' (1-200 characters)":                {400, `{"error":"invalid_request","message":"invalid 'command' (1-200 characters)"}`},
+		"task_id_conflict":                                    {409, `{"error":"task_id_conflict"}`},
+	} {
+		before := len(peer.seen(createRoute))
+		peer.on(createRoute, refusal)
+		err := p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_3"})
+		wantErrorCode(t, err, cserrors.CSCodeQPublishFailed)
+		var cserr *cserrors.CSError
+		_ = errors.As(err, &cserr)
+		if want := "publish to topic cs.invoke: codeQ refused it: " + what; cserr.Message != want {
+			t.Fatalf("the failure says %q, want %q", cserr.Message, want)
+		}
+		if n := len(peer.seen(createRoute)) - before; n != 1 {
+			t.Fatalf("a refused publish was tried %d times", n)
+		}
 	}
 	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{}), cserrors.CSCodeQPublishFailed)
 	wantErrorCode(t, p.PublishPlatform(context.Background(), "cs.x", "acme", "T", func() {}), cserrors.CSCodeQPublishFailed)
 	p.dlqInvokeTopic = ""
-	before = len(peer.seen(createRoute))
+	before := len(peer.seen(createRoute))
 	if err := p.PublishDLQInvoke(context.Background(), "acme", "", "dlq_req_1", domain.InvocationRequest{}); err != nil || len(peer.seen(createRoute)) != before {
 		t.Fatalf("publishing to a disabled DLQ must do nothing: %v", err)
 	}
@@ -387,7 +402,7 @@ func TestDeadLettersAreNamedAndPlaced(t *testing.T) {
 		if err := json.Unmarshal([]byte(call.body), &sent); err != nil {
 			t.Fatal(err)
 		}
-		if sent.TaskID != want[i][0] || sent.Command != want[i][1] || sent.MaxAttempts != platformDeliveries*attemptsPerDelivery {
+		if sent.TaskID != want[i][0] || sent.Command != want[i][1] || sent.MaxAttempts != platformDeliveries {
 			t.Fatalf("dead letter %d = task %q on %q with %d attempts, want %v", i, sent.TaskID, sent.Command, sent.MaxAttempts, want[i])
 		}
 		if env := sent.Payload; env.Schema != messaging.EnvelopeSchema || env.ID != want[i][0] || env.Tenant != "acme" || env.Type != "DeadLetter" {
@@ -414,13 +429,10 @@ func TestFailedInvocationsOutliveAShortOutage(t *testing.T) {
 	if nackDelay(0) != time.Second || nackDelay(1) != time.Second || nackDelay(3) != 16*time.Second || nackDelay(1000) != maxNackDelay || afterPolicy < 30*time.Minute {
 		t.Fatalf("delays %s %s %s %s, total %s, after a retry policy %s", nackDelay(0), nackDelay(1), nackDelay(3), nackDelay(1000), total, afterPolicy)
 	}
-	// codeQ refuses a schedule whose tasks may be attempted more often.
-	if platformDeliveries*attemptsPerDelivery > 100 {
-		t.Fatalf("%d attempts per task, more than the 100 codeQ allows a schedule", platformDeliveries*attemptsPerDelivery)
-	}
-	last := platformDeliveries*attemptsPerDelivery - 1
-	if deliveryNumber(1) != 1 || deliveryNumber(3) != 2 || deliveryNumber(last) != platformDeliveries {
-		t.Fatalf("deliveries %d %d %d", deliveryNumber(1), deliveryNumber(3), deliveryNumber(last))
+	// Twenty deliveries, and no more: waiting for room does not use them
+	// up, so nothing has to be added for it.
+	if platformDeliveries != 20 {
+		t.Fatalf("a platform task has %d deliveries, want 20", platformDeliveries)
 	}
 	peer, p := newPeer(t)
 	peer.on(createRoute, answer{202, `{}`})
@@ -431,7 +443,7 @@ func TestFailedInvocationsOutliveAShortOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := peer.seen(createRoute)
-	if !strings.Contains(calls[0].body, `"maxAttempts":100`) || strings.Contains(calls[1].body, "maxAttempts") {
+	if !strings.Contains(calls[0].body, `"maxAttempts":20`) || strings.Contains(calls[1].body, "maxAttempts") {
 		t.Fatalf("bodies: %s %s", calls[0].body, calls[1].body)
 	}
 }
@@ -442,11 +454,23 @@ func TestPingExplainsAWorkerRefusal(t *testing.T) {
 	if err := p.Ping(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	peer.on(claimRoute, answer{401, `{"error":"missing eventTypes"}`})
-	err := p.Ping(context.Background())
-	wantErrorCode(t, err, cserrors.CSCodeQUnavailable)
-	if !strings.Contains(err.Error(), "allowProducerAsWorker") {
-		t.Fatalf("the error does not name the setting: %v", err)
+	// codeQ v0.6 answers 401 and later releases 403 to a token that is valid
+	// and is no worker's. The error carries what codeQ says the token lacks.
+	for status, body := range map[int]string{
+		401: `{"error":"unauthorized","message":"the token has no eventTypes"}`,
+		403: `{"error":"forbidden","message":"the token has no eventTypes"}`,
+	} {
+		peer.on(claimRoute, answer{status, body})
+		err := p.Ping(context.Background())
+		wantErrorCode(t, err, cserrors.CSCodeQUnavailable)
+		// The message is what /readyz answers, without the cause.
+		var cserr *cserrors.CSError
+		_ = errors.As(err, &cserr)
+		for _, word := range []string{"allowProducerAsWorker", "the token has no eventTypes"} {
+			if !strings.Contains(cserr.Message, word) {
+				t.Fatalf("the message after %d does not say %q: %v", status, word, err)
+			}
+		}
 	}
 	peer.on(claimRoute, answer{503, ``})
 	wantErrorCode(t, p.Ping(context.Background()), cserrors.CSCodeQUnavailable)
@@ -455,8 +479,14 @@ func TestPingExplainsAWorkerRefusal(t *testing.T) {
 func claimed(id, schema, body string) answer { return claimedAgain(id, schema, body, 1) }
 
 func claimedAgain(id, schema, body string, attempts int) answer {
+	return claimedBack(id, schema, body, attempts, 0)
+}
+
+// claimedBack is a claim of a task that came back to the queue deferrals
+// times without its delivery being counted.
+func claimedBack(id, schema, body string, attempts, deferrals int) answer {
 	envelope, _ := json.Marshal(messaging.Envelope{Schema: schema, Type: "T", Tenant: "acme", Body: json.RawMessage(body)})
-	raw, _ := json.Marshal(map[string]any{"id": id, "payload": string(envelope), "attempts": attempts})
+	raw, _ := json.Marshal(map[string]any{"id": id, "payload": string(envelope), "attempts": attempts, "deferrals": deferrals})
 	return answer{200, string(raw)}
 }
 
@@ -503,8 +533,8 @@ func TestConsumeSettlesEveryTask(t *testing.T) {
 			t.Errorf("%s was called %d times, want %d", route, n, want)
 		}
 	}
-	if body := peer.seen(settle("fails", "nack"))[0].body; !strings.Contains(body, `"delaySeconds":16`) {
-		t.Errorf("the third delivery of a task went back with %s, want a delay of 16 s", body)
+	if body := peer.seen(settle("fails", "nack"))[0].body; !strings.Contains(body, `"delaySeconds":256`) {
+		t.Errorf("the fifth delivery of a task went back with %s, want a delay of 256 s", body)
 	}
 	if body := peer.seen(settle("answered", "result"))[0].body; !strings.Contains(body, `"status":"COMPLETED"`) || !strings.Contains(body, `"request_id":"answered"`) {
 		t.Errorf("the answered task was settled with %s, want its result", body)
@@ -649,7 +679,7 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 	resultJSON, _ := json.Marshal(result)
 	for name, tc := range map[string]struct {
 		outcome messaging.Outcome
-		how     string // what settles the task: "result" or "nack"
+		how     string // what settles the task: "result", "nack" or "defer"
 		body    string
 	}{
 		"an answer": {
@@ -696,6 +726,15 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 			"nack",
 			`{"delaySeconds":2,"reason":"retry"}`,
 		},
+		// Work that found no room goes back without using up a delivery.
+		"back for want of room":         {messaging.Outcome{Defer: 90 * time.Second}, "defer", `{"delaySeconds":90,"reason":"no room"}`},
+		"back for want of room at once": {messaging.Outcome{Defer: time.Millisecond}, "defer", `{"delaySeconds":1,"reason":"no room"}`},
+		// Nothing ran, whatever else the outcome says.
+		"back for want of room, with more": {
+			messaging.Outcome{Defer: 2 * time.Second, RetryAfter: time.Minute, Failed: true, Result: result, Reason: "it broke"},
+			"defer",
+			`{"delaySeconds":2,"reason":"no room"}`,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			peer, p := newPeer(t)
@@ -721,7 +760,7 @@ func TestHandlerErrorReturnsTheTaskWithAGrowingDelay(t *testing.T) {
 	want := map[string]int{}
 	for delivery, seconds := range map[int]int{1: 1, 2: 4, 3: 16, 4: 64, 5: 256, 6: 300, platformDeliveries: 300} {
 		id := fmt.Sprint("delivery-", delivery)
-		tasks = append(tasks, claimedAgain(id, messaging.EnvelopeSchema, `1`, delivery*attemptsPerDelivery-1))
+		tasks = append(tasks, claimedAgain(id, messaging.EnvelopeSchema, `1`, delivery))
 		peer.on(settle(id, "nack"), answer{200, `{}`})
 		want[id] = seconds
 	}
@@ -737,9 +776,9 @@ func TestHandlerErrorReturnsTheTaskWithAGrowingDelay(t *testing.T) {
 	}
 }
 
-// Every consumer learns how often its queue handed the message out. codeQ
-// counts two attempts for a delivery that came back, so the second delivery
-// of a task carries three. Each queue is read and settled as its owner.
+// Every consumer learns how often its queue handed the message out: codeQ
+// counts an attempt for each delivery, so the second delivery of a task
+// carries two. Each queue is read and settled as its owner.
 func TestDeliveryNumberOnEveryQueue(t *testing.T) {
 	for name, tc := range map[string]struct{ topic, owner string }{
 		"a tenant's topic": {"orders", "acme"},
@@ -759,7 +798,7 @@ func TestDeliveryNumberOnEveryQueue(t *testing.T) {
 					return messaging.Outcome{RetryAfter: time.Second}, nil
 				}
 				return messaging.Outcome{}, nil
-			}, claimed("again", messaging.EnvelopeSchema, body), claimedAgain("again", messaging.EnvelopeSchema, body, 3))
+			}, claimed("again", messaging.EnvelopeSchema, body), claimedAgain("again", messaging.EnvelopeSchema, body, 2))
 			if len(got) != 2 || got[0].Number != 1 || got[1].Number != 2 {
 				t.Fatalf("deliveries = %+v, want the numbers 1 and 2", got)
 			}
@@ -782,6 +821,80 @@ func TestDeliveryNumberOnEveryQueue(t *testing.T) {
 	}
 }
 
+// A message that goes back for want of room comes again as the same delivery:
+// codeQ did not count the one that was not used, and says how often the
+// message came back. Each queue is read and settled as its owner.
+func TestAMessageGivenBackUncountedKeepsItsNumber(t *testing.T) {
+	for name, tc := range map[string]struct{ topic, owner string }{
+		"a tenant's topic": {"orders", "acme"},
+		"a platform topic": {"cs.x", "sous-platform"},
+		"the schedules":    {"cs.schedule", "sous-platform"},
+		"the invocations":  {"cs.invoke", "sous-platform"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			peer, p := newPeer(t)
+			peer.on(settle("waits", "defer"), answer{200, `{"status":"deferred","delaySeconds":3,"deferrals":1}`})
+			peer.on(settle("waits", "result"), answer{200, `{}`})
+			const body = `{"request_id":"waits"}`
+			var got []messaging.Delivery
+			drain(t, peer, consumers(p)[name], func(_ context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+				got = append(got, d)
+				if d.Deferrals == 0 {
+					return messaging.Outcome{Defer: 3 * time.Second}, nil
+				}
+				return messaging.Outcome{}, nil
+			}, claimed("waits", messaging.EnvelopeSchema, body), claimedBack("waits", messaging.EnvelopeSchema, body, 1, 1))
+			if len(got) != 2 || got[0].Number != 1 || got[0].Deferrals != 0 || got[1].Number != 1 || got[1].Deferrals != 1 {
+				t.Fatalf("deliveries = %+v, want the first one twice, the second time after one return", got)
+			}
+			back, nacks, results := peer.seen(settle("waits", "defer")), peer.seen(settle("waits", "nack")), peer.seen(settle("waits", "result"))
+			if len(back) != 1 || len(nacks) != 0 || len(results) != 1 {
+				t.Fatalf("%d uncounted returns, %d counted ones and %d answers, want 1, 0 and 1", len(back), len(nacks), len(results))
+			}
+			wantJSON(t, "what gave the task back", back[0].body, `{"delaySeconds":3,"reason":"no room"}`)
+			for _, call := range append(back, results...) {
+				wantOwner(t, call, tc.owner)
+			}
+		})
+	}
+}
+
+// codeQ lets a task come back uncounted as often as its maxDeferrals says.
+// After that it counts the delivery, and may dead-letter the task: the log
+// says so. A codeQ older than v0.6.0 has no route for an uncounted return,
+// which is reported too, while a task that is gone needs nothing more.
+func TestGivingATaskBackThatCodeQDoesNotTakeBackUncounted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer answer
+		logged string // empty when nothing is to be said
+	}{
+		"deferred":                       {answer{200, `{"status":"deferred","delaySeconds":1,"deferrals":7}`}, ""},
+		"counted and queued again":       {answer{200, `{"status":"requeued","delaySeconds":1,"deferrals":1000}`}, "delivery 4 counted"},
+		"counted and dead-lettered":      {answer{200, `{"status":"dlq","delaySeconds":0,"deferrals":1000}`}, "delivery 4 counted"},
+		"the task is gone":               {answer{404, `{"error":"task_not_found","message":"no such task"}`}, ""},
+		"nobody holds the task any more": {answer{409, `{"error":"task_not_in_progress","message":"this task is not in progress"}`}, ""},
+		"a codeQ without the route":      {answer{404, `404 page not found`}, "cannot settle task t1 of topic cs.x: codeQ cannot take a task back uncounted, as it does from v0.6.0 on"},
+		"a codeQ that names no task":     {answer{404, `{"error":"not_found","message":"no such route"}`}, "as it does from v0.6.0 on"},
+		"the worker may not":             {answer{403, `{"error":"forbidden","message":"the token lacks the scope codeq:nack"}`}, "cannot settle task t1 of topic cs.x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			peer, p := newPeer(t)
+			var out strings.Builder
+			p.logger = observability.NewLoggerWithWriter("test", &out)
+			peer.on(settle("t1", "defer"), tc.answer)
+			drain(t, peer, consumers(p)["a platform topic"], func(context.Context, messaging.Delivery) (messaging.Outcome, error) {
+				return messaging.Outcome{Defer: time.Second}, nil
+			}, claimedBack("t1", messaging.EnvelopeSchema, `1`, 4, 999))
+			if n := len(peer.seen(settle("t1", "defer"))); n != 1 {
+				t.Fatalf("the task was given back %d times, want 1", n)
+			}
+			if log := out.String(); (tc.logged == "") != (log == "") || !strings.Contains(log, tc.logged) {
+				t.Fatalf("the log says %q, want %q", log, tc.logged)
+			}
+		})
+	}
+}
+
 // A task that codeQ no longer lets this worker settle needs nothing more. An
 // answer that did not arrive is repeated; one that codeQ refuses is reported,
 // and the task comes back when its lease runs out.
@@ -791,11 +904,11 @@ func TestSettlingATaskThatCodeQRefuses(t *testing.T) {
 		calls    int
 		reported bool
 	}{
-		"it already has a result": {[]answer{{409, `{"error":"not-in-progress"}`}}, 1, false},
-		"it was queued again":     {[]answer{{403, `{"error":"not-owner"}`}}, 1, false},
-		"it is gone":              {[]answer{{404, `{"error":"task not found"}`}}, 1, false},
-		"the worker may not":      {[]answer{{403, `{"error":"missing scope"}`}}, 1, true},
-		"the answer is not valid": {[]answer{{400, `{"error":"invalid request body"}`}}, 1, true},
+		"nobody holds it":         {[]answer{{409, `{"error":"task_not_in_progress","message":"this task is not in progress"}`}}, 1, false},
+		"another worker holds it": {[]answer{{403, `{"error":"not_lease_owner","message":"another worker holds the lease"}`}}, 1, false},
+		"it is gone":              {[]answer{{404, `{"error":"task_not_found","message":"no such task"}`}}, 1, false},
+		"the worker may not":      {[]answer{{403, `{"error":"forbidden","message":"the token lacks the scope codeq:result"}`}}, 1, true},
+		"the answer is not valid": {[]answer{{400, `{"error":"invalid_request","message":"invalid body"}`}}, 1, true},
 		"codeQ away, then back":   {[]answer{{503, ``}, {200, `{}`}}, 2, false},
 		"codeQ away":              {[]answer{{503, ``}}, callAttempts, true},
 	} {
@@ -860,7 +973,7 @@ func TestPutScheduleSendsTheEnvelopeOfItsTicks(t *testing.T) {
 		t.Fatalf("codeQ would refuse the spec %s: %v", calls[0].body, err)
 	}
 	if spec.Cron != "0 3 * * *" || spec.Timezone != "America/Sao_Paulo" || spec.Command != "cs.schedule" || !spec.Paused ||
-		spec.MaxAttempts != platformDeliveries*attemptsPerDelivery || spec.Priority != 0 || spec.Webhook != "" {
+		spec.MaxAttempts != platformDeliveries || spec.Priority != 0 || spec.Webhook != "" {
 		t.Fatalf("spec = %+v", spec)
 	}
 	var env messaging.Envelope
@@ -888,7 +1001,7 @@ func TestPutScheduleSendsTheEnvelopeOfItsTicks(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantJSON(t, "the spec of a plain schedule", peer.seen(route)[2].body,
-		`{"cron":"@every 30s","command":"cs.schedule","maxAttempts":100,"payload":{"schema":"cs.envelope.v1","id":"","ts_ms":0,"tenant":"acme","type":"ScheduleTick","body":null}}`)
+		`{"cron":"@every 30s","command":"cs.schedule","maxAttempts":20,"payload":{"schema":"cs.envelope.v1","id":"","ts_ms":0,"tenant":"acme","type":"ScheduleTick","body":null}}`)
 }
 
 func TestPutScheduleExplainsRefusals(t *testing.T) {
@@ -899,14 +1012,16 @@ func TestPutScheduleExplainsRefusals(t *testing.T) {
 		message string
 		calls   int // 0 when the token decides how often codeQ is asked
 	}{
-		"created":                   {[]answer{{201, `{}`}}, "", "", 1},
-		"changed or as it was":      {[]answer{{200, `{}`}}, "", "", 1},
-		"codeQ away, then back":     {[]answer{{503, `{"error":"leader_unavailable"}`}, {201, `{}`}}, "", "", 2},
-		"a rule codeQ cannot read":  {[]answer{{422, `{"error":"invalid cron: expected exactly 5 fields","field":"cron"}`}}, cserrors.CSValidationFailed, "invalid cron: expected exactly 5 fields", 1},
-		"a spec codeQ cannot read":  {[]answer{{400, `{"error":"invalid request body: unexpected EOF"}`}}, cserrors.CSValidationFailed, "invalid request body", 1},
-		"a token codeQ refuses":     {[]answer{{401, `{"error":"invalid token"}`}}, cserrors.CSCodeQUnavailable, "codeq:admin", 0},
-		"a credential that may not": {[]answer{{403, `{"error":"admin scope required"}`}}, cserrors.CSCodeQUnavailable, "codeq:admin", 1},
-		"codeQ away":                {[]answer{{503, `{"error":"schedules unavailable: cluster mode"}`}}, cserrors.CSCodeQUnavailable, "", callAttempts},
+		"created":               {[]answer{{201, `{}`}}, "", "", 1},
+		"changed or as it was":  {[]answer{{200, `{}`}}, "", "", 1},
+		"codeQ away, then back": {[]answer{{503, `{"error":"leader_unavailable"}`}, {201, `{}`}}, "", "", 2},
+		// codeQ names a refusal with a code and says it in words in "message".
+		"a rule codeQ cannot read":  {[]answer{{422, `{"error":"validation_failed","field":"cron","message":"invalid cron: expected exactly 5 fields"}`}}, cserrors.CSValidationFailed, "invalid cron: expected exactly 5 fields", 1},
+		"a spec codeQ cannot read":  {[]answer{{400, `{"error":"invalid_request","message":"invalid body: unexpected EOF"}`}}, cserrors.CSValidationFailed, "invalid body: unexpected EOF", 1},
+		"a refusal without words":   {[]answer{{422, `{"error":"validation_failed"}`}}, cserrors.CSValidationFailed, "validation_failed", 1},
+		"a token codeQ refuses":     {[]answer{{401, `{"error":"unauthorized","message":"invalid issuer"}`}}, cserrors.CSCodeQUnavailable, "does not accept the installation's credential", 0},
+		"a credential that may not": {[]answer{{403, `{"error":"forbidden","message":"the token lacks the scope codeq:schedules:manage"}`}}, cserrors.CSCodeQUnavailable, "its credential needs the scope codeq:schedules:manage", 1},
+		"codeQ away":                {[]answer{{503, `{"error":"leader_unavailable","message":"no leader"}`}}, cserrors.CSCodeQUnavailable, "", callAttempts},
 		"a failure of codeQ":        {[]answer{{409, `{"error":"conflict"}`}}, cserrors.CSCodeQPublishFailed, "set schedule nightly", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -955,10 +1070,10 @@ func TestDeleteSchedule(t *testing.T) {
 	}
 	wantOwner(t, calls[0], "sous-platform")
 
-	peer.on(route, answer{403, `{"error":"admin scope required"}`})
+	peer.on(route, answer{403, `{"error":"forbidden","message":"the token lacks the scope codeq:schedules:manage"}`})
 	err := p.DeleteSchedule(ctx, "nightly")
 	wantErrorCode(t, err, cserrors.CSCodeQUnavailable)
-	if !strings.Contains(err.Error(), "codeq:admin") {
+	if !strings.Contains(err.Error(), "codeq:schedules:manage") {
 		t.Fatalf("the error does not name the scope: %v", err)
 	}
 	peer.on(route, answer{422, `{"error":"invalid name: must be a DNS label with at most 63 characters","field":"name"}`})
@@ -974,18 +1089,28 @@ func TestListSchedulesKeepsThoseOfTheSchedulesTopic(t *testing.T) {
 	ctx := context.Background()
 	peer.on(schedulesRoute, answer{200, `{"schedules":[
 		{"scheduleId":"sous-platform.a","tenantId":"sous-platform","name":"a","version":1,"nextRunAt":"2026-10-08T10:08:00Z",
-		 "spec":{"cron":"@hourly","command":"cs.schedule","maxAttempts":40,
+		 "spec":{"cron":"@hourly","command":"cs.schedule","maxAttempts":20,
 		         "payload":{"schema":"cs.envelope.v1","tenant":"acme","type":"ScheduleTick","body":{"name":"a"}}}},
-		{"name":"reports","spec":{"cron":"* * * * *","command":"reports.daily"}},
-		{"name":"b","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"cs.schedule","paused":true}},
-		{"name":"near","spec":{"cron":"@daily","command":"cs.schedule.other"}}
+		{"name":"reports","spec":{"cron":"* * * * *","command":"reports.daily","maxAttempts":100}},
+		{"name":"b","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"cs.schedule","paused":true,"maxAttempts":20}},
+		{"name":"near","spec":{"cron":"@daily","command":"cs.schedule.other"}},
+		{"name":"old","spec":{"cron":"@hourly","command":"cs.schedule","maxAttempts":100}},
+		{"name":"left-to-codeq","spec":{"cron":"@hourly","command":"cs.schedule"}}
 	]}`})
 	got, err := p.ListSchedules(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A list does not carry the tenant and the message of a schedule.
-	want := []messaging.Schedule{{Name: "a", Rule: "@hourly"}, {Name: "b", Rule: "0 3 * * *", Timezone: "America/Sao_Paulo", Paused: true}}
+	// A list does not carry the tenant and the message of a schedule. It says
+	// of a schedule whose ticks codeQ delivers otherwise than Sous asks for
+	// now, as often as an older version asked for or as codeQ itself decides,
+	// that it is outdated: putting it again gives it the deliveries of now.
+	want := []messaging.Schedule{
+		{Name: "a", Rule: "@hourly"},
+		{Name: "b", Rule: "0 3 * * *", Timezone: "America/Sao_Paulo", Paused: true},
+		{Name: "old", Rule: "@hourly", Outdated: true},
+		{Name: "left-to-codeq", Rule: "@hourly", Outdated: true},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("schedules = %+v, want %+v", got, want)
 	}
@@ -1005,12 +1130,17 @@ func TestListSchedulesKeepsThoseOfTheSchedulesTopic(t *testing.T) {
 	if got, err := p.ListSchedules(ctx); err != nil || len(got) != 1 {
 		t.Fatalf("after codeQ came back: schedules = %+v, err = %v", got, err)
 	}
-	for status, body := range map[int]string{401: `{"error":"invalid token"}`, 403: `{"error":"admin scope required"}`} {
-		peer.on(schedulesRoute, answer{status, body})
+	// A token without the scope is 403, and names the scope. One that codeQ
+	// does not accept at all is 401, and no scope would help.
+	for status, tc := range map[int]struct{ body, says string }{
+		401: {`{"error":"unauthorized","message":"invalid audience"}`, "does not accept the installation's credential"},
+		403: {`{"error":"forbidden","message":"the token lacks the scope codeq:schedules:manage"}`, "codeq:schedules:manage"},
+	} {
+		peer.on(schedulesRoute, answer{status, tc.body})
 		_, err := p.ListSchedules(ctx)
 		wantErrorCode(t, err, cserrors.CSCodeQUnavailable)
-		if !strings.Contains(err.Error(), "codeq:admin") {
-			t.Fatalf("the error after %d does not name the scope: %v", status, err)
+		if !strings.Contains(err.Error(), tc.says) || strings.Contains(err.Error(), "codeq:admin") {
+			t.Fatalf("the error after %d does not say %q: %v", status, tc.says, err)
 		}
 	}
 	peer.on(schedulesRoute, answer{200, `not json`})

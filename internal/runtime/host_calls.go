@@ -102,10 +102,14 @@ var errActivityCanceled = &Error{
 // Cadence activity and when Cadence cannot be told, and fails with an Error
 // of type ErrorTypeActivityCanceled once the workflow requested the
 // activity's cancellation, so that a function that does not catch it ends
-// as canceled.
+// as canceled. In a local activity of a workflow it does nothing: Cadence
+// has no task to record the progress of, or to cancel.
 func (h *Host) Heartbeat(ctx context.Context, details any) error {
 	if err := HeartbeatCheck(h.request); err != nil {
 		return err
+	}
+	if h.request.LocalActivity() {
+		return nil
 	}
 	if h.services.Cadence == nil {
 		return cserrors.New(cserrors.CSCadenceHBFailed, "cadence heartbeat: this invoker does not reach Cadence (cs_cadence_poller.cadence.addr)")

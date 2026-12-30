@@ -1252,7 +1252,7 @@ The handler first registers the rule on codeQ and then stores the record. An
 interval schedule becomes the rule `@every <n>s`; a cron schedule passes its
 expression and its timezone through. A rule that codeQ refuses returns
 `400 CS_VALIDATION_FAILED` with codeQ's reason, and nothing is stored. When
-the installation's codeQ credential lacks the scope `codeq:admin`, the
+the installation's codeQ credential lacks the scope `codeq:schedules:manage`, the
 response is `503 CS_CODEQ_UNAVAILABLE` with a message that names the scope.
 The first tick of a new schedule comes at the first slot of its rule, not at
 creation. A name that is taken returns `409 CS_ALREADY_EXISTS` and leaves the

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -740,7 +741,8 @@ const fnTestWorkflowClient = `export default function (event) {
 // cs fn test --stack runs a function on this machine whose calls reach the
 // real Cadence the configuration of the stack names, on the domains it gives
 // the tenant: the run the function starts is in Cadence after the command,
-// and a domain of another tenant is refused, though the manifest lists it.
+// with the search attributes of its start, and a domain of another tenant is
+// refused, though the manifest lists it.
 func TestCadenceFnTestOnTheStackStartsWorkflows(t *testing.T) {
 	c := newCadenceTest(t)
 	tenant := stackEnv(t, "SOUS_STACK_TENANT")
@@ -767,6 +769,7 @@ func TestCadenceFnTestOnTheStackStartsWorkflows(t *testing.T) {
 		"start": map[string]any{
 			"domain": testDomain, "workflowId": workflowID, "workflowType": "LotCLocalFlow", "taskList": tasklist,
 			"input": map[string]any{"from": "cs fn test"}, "executionStartToCloseTimeoutSeconds": 300,
+			"searchAttributes": map[string]any{"CustomKeywordField": "cs fn test"},
 		},
 		"other": adminTestDomain,
 	})
@@ -776,8 +779,8 @@ func TestCadenceFnTestOnTheStackStartsWorkflows(t *testing.T) {
 		t.Fatalf("cs fn test --stack exited %d and printed %q: %v\n%s", r.code, r.stdout, err, strings.TrimSpace(r.stderr))
 	}
 	var saw struct {
-		Run       workflowRun         `json:"run"`
-		Described workflowDescription `json:"described"`
+		Run       workflowRun       `json:"run"`
+		Described taggedDescription `json:"described"`
 		Refused   *struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
@@ -791,6 +794,9 @@ func TestCadenceFnTestOnTheStackStartsWorkflows(t *testing.T) {
 	}
 	if saw.Described.RunID != saw.Run.RunID || saw.Described.WorkflowType != "LotCLocalFlow" || saw.Described.TaskList != tasklist || saw.Described.Status != "OPEN" {
 		t.Fatalf("the description is %+v", saw.Described)
+	}
+	if want := map[string]any{"CustomKeywordField": "cs fn test"}; !reflect.DeepEqual(saw.Described.SearchAttributes, want) {
+		t.Fatalf("the description has the search attributes %v, want %v", saw.Described.SearchAttributes, want)
 	}
 	if saw.Refused == nil || saw.Refused.Code != "CS_RUNTIME_CAPABILITY_DENIED" || !strings.Contains(saw.Refused.Message, "is not one of the domains of tenant "+tenant) {
 		t.Fatalf("a description in the domain of another tenant answered %+v", saw.Refused)

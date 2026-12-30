@@ -818,6 +818,42 @@ func TestReconcileOncePutsWhatIsOffAndDeletesOrphans(t *testing.T) {
 	}
 }
 
+// The queue holds the rule of a schedule as an older version put it: the
+// same rule, in the same time zone, with deliveries that Sous no longer asks
+// for. The reconciliation puts the rule again, by the record, and once: the
+// rule the queue then holds is in line.
+func TestReconcileOncePutsAgainARuleTheQueueHoldsOutdated(t *testing.T) {
+	f := newFixture()
+	ctx := t.Context()
+	for _, name := range []string{"old", "current"} {
+		rec := domain.Schedule{Tenant: "acme", Namespace: "default", Name: name, EverySeconds: 60, Enabled: true}
+		f.store.records[name] = rec
+		f.queue.rules[scheduler.RuleOf(rec).Name] = scheduler.RuleOf(rec)
+	}
+	old := scheduler.QueueName("acme", "default", "old")
+	outdated := f.queue.rules[old]
+	outdated.Outdated = true
+	f.queue.rules[old] = outdated
+	// A rule that is not Sous's is not Sous's to bring up to date.
+	f.queue.rules["others"] = scheduler.Rule{Name: "others", Rule: "@daily", Outdated: true}
+
+	if err := f.svc.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.queue.took(), []string{"put old"}; !slices.Equal(got, want) {
+		t.Fatalf("the queue was asked %v, want %v", got, want)
+	}
+	if f.queue.rules[old].Outdated {
+		t.Fatal("the rule is still outdated after it was put again")
+	}
+	if err := f.svc.ReconcileOnce(ctx); err != nil || len(f.queue.took()) != 0 {
+		t.Fatalf("a second reconciliation asked the queue again: %v", err)
+	}
+	if !f.queue.rules["others"].Outdated {
+		t.Fatal("a rule that is not Sous's was put again")
+	}
+}
+
 // A request changes a schedule while the reconciliation is at work. The
 // reconciliation acts on the schedule as it is by then: it does not give the
 // queue the rule of the schedule as it was back, and it puts no rule for a

@@ -143,11 +143,15 @@ jobs:
         run: make stack-up
       - name: Test against Cadence
         run: make test-cadence
+      # Cadence first: when it is Cadence that did not start, the stack was
+      # never started and has no logs, and that must not hide those of
+      # Cadence.
       - name: Service logs
         if: failure()
         run: |
-          tail -n 100 .stack/run/*.log
+          docker compose -f deploy/compose/cadence.yaml ps --all
           docker compose -f deploy/compose/cadence.yaml logs --tail 200
+          if ls .stack/run/*.log >/dev/null 2>&1; then tail -n 100 .stack/run/*.log; fi
 
   # The same services and Sous itself as containers, built from the same
   # pinned releases.

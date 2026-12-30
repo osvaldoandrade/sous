@@ -69,7 +69,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 ## Rate and Concurrency Limits (HTTP 429)
 
-The two concurrency codes are answered to a caller that waits (HTTP, a synchronous API call) at once and with `Retry-After: 1`. The function did not run, so the request may be repeated. Queued work is never refused this way. Work from the installation's queues that finds no room goes back to the queue for a while, without using an attempt of its retry policy, so that one tenant at its limit does not hold up the work of the others; work from a subscription waits for room in its own consumer.
+The two concurrency codes are answered to a caller that waits (HTTP, a synchronous API call) at once and with `Retry-After: 1`. The function did not run, so the request may be repeated. Queued work is never refused this way. Work from the installation's queues that finds no room goes back to the queue for a while, without using an attempt of its retry policy or a delivery of its message, so that one tenant at its limit does not hold up the work of the others; work from a subscription waits for room in its own consumer.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
@@ -106,7 +106,7 @@ These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB
 |------|------|-------------|----------|
 | `CS_CODEQ_UNAVAILABLE` | 503 | codeQ could not be reached or is not ready. | Check the codeQ service; Sous reconnects without a restart. |
 | `CS_CODEQ_NOT_CONNECTED` | 409 | The codeQ credential of a tenant, or of the installation, is missing or was refused by Tikti. | Store a valid Tikti API key in the tenant's secret `codeq/credential`, or in the installation's configuration. |
-| `CS_CODEQ_PUBLISH_FAILED` | 500 | codeQ refused a message, or its topic is reserved for the platform. | Read the message; check the topic name and the credential's scopes. |
+| `CS_CODEQ_PUBLISH_FAILED` | 500 | codeQ refused a message, or its topic is reserved for the platform. | Read the message, which carries codeQ's own reason after `codeQ refused it:`, such as a body over its limit or a topic name it does not take; check the topic name and the size of the message. |
 | `CS_CODEQ_SUBSCRIBE_FAILED` | 500 | A topic cannot be consumed, or codeQ refused to return a result. | Check the topic name and the credential's scopes. |
 | `CS_CODEQ_CORRELATION_TIMEOUT` | 504 | Not returned any more. Before synchronous invocations went straight to an invoker, the gateway and the control plane answered it when the result of a queued invocation did not arrive in time. The code is still defined. | None. A function that reaches its timeout ends with status `timeout`. |
 
@@ -139,7 +139,7 @@ The `error.type` of a failed activation says what happened. It is what the [retr
 | `MemoryLimitExceeded` | `error` | `500 CS_RUNTIME_MEMORY_LIMIT` | The function held more than its version's `memory_mb`. Message: `the function used more memory than its limit of N MB`. |
 | `CPULimitExceeded` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process, or its Python interpreter, used up its processor time. Message: `the function used more than N seconds of processor time`. |
 | `StackOverflow` | `error` | `500 CS_RUNTIME_EXCEPTION` | A cs-js function nested more than 10,000 calls, or the stack of a function process was full. |
-| `RuntimeCrashed` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process ended without an answer for another reason. Message: `the process that ran the function ended unexpectedly`. |
+| `RuntimeCrashed` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process ended without an answer for another reason. Message: `the process that ran the function ended unexpectedly`. On a system other than Linux, also a cs-python interpreter that ended itself as though the process that started it were gone, with a message that says so (see [Python](Creating-Functions-Python#error-propagation)). |
 | `RuntimePanic` | `error` | `500 CS_RUNTIME_EXCEPTION` | The runtime itself failed while it ran the function, for example a host function such as `cs.http.fetch`. The message says only that; what failed goes to the log of the process (`the runtime of a function panicked`), which goes on serving, and `cs fn test` prints the outcome as for any other failure. |
 
 The runtimes report further types for failures of their own, such as `ValidationError` for an invalid result, `CapabilityDenied` for a cs-python audit-hook denial that ended the function, `EgressDenied` and `ImportError` for a cs-js function, and `ForbiddenImport` for a cs-wasm module; see the pages of [JavaScript](Creating-Functions-JavaScript), [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly). Where each limit applies is in [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).

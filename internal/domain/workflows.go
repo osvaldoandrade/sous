@@ -92,6 +92,11 @@ type WorkflowStart struct {
 	// Memo are fields Cadence keeps with the run, each a JSON value, which a
 	// description of the run shows.
 	Memo map[string]json.RawMessage `json:"memo,omitempty"`
+	// SearchAttributes are the search attributes the run starts with, by
+	// name, each a JSON value. Cadence takes the names its cluster has
+	// registered, each with a value of the type of the attribute, and
+	// refuses a start that names another.
+	SearchAttributes map[string]json.RawMessage `json:"searchAttributes,omitempty"`
 }
 
 // DefaultWorkflowTaskTimeoutSeconds is how long a decision task of a run
@@ -101,9 +106,10 @@ const DefaultWorkflowTaskTimeoutSeconds = 10
 
 // Validate refuses a start without a domain, an ID, a type, a task list or a
 // timeout of the run, with a timeout or a retry policy out of range, a
-// policy of reuse Cadence does not have, a memo field without a name, or an
-// input or a memo that is not JSON. The error has the code
-// CS_VALIDATION_FAILED and names the member at fault.
+// policy of reuse Cadence does not have, a memo field or a search attribute
+// without a name, or an input, a memo or a search attribute that is not
+// JSON. The error has the code CS_VALIDATION_FAILED and names the member at
+// fault.
 func (s WorkflowStart) Validate() error {
 	for _, required := range []struct{ name, value string }{
 		{"domain", s.Domain}, {"workflowId", s.WorkflowID}, {"workflowType", s.WorkflowType}, {"taskList", s.TaskList},
@@ -135,6 +141,14 @@ func (s WorkflowStart) Validate() error {
 			return invalidWorkflowCall("a field of the memo has no name")
 		}
 		if err := jsonValue("the memo field "+name, value); err != nil {
+			return err
+		}
+	}
+	for name, value := range s.SearchAttributes {
+		if strings.TrimSpace(name) == "" {
+			return invalidWorkflowCall("a search attribute has no name")
+		}
+		if err := jsonValue("the search attribute "+name, value); err != nil {
 			return err
 		}
 	}
@@ -253,7 +267,7 @@ func (t WorkflowTerminate) Validate() error {
 
 // WorkflowDescription is what Cadence says of a run: its workflow, its task
 // list, whether it is open and how it closed, when it started and closed,
-// in Unix milliseconds, and its memo.
+// in Unix milliseconds, its memo and its search attributes.
 type WorkflowDescription struct {
 	WorkflowID   string `json:"workflowId"`
 	RunID        string `json:"runId"`
@@ -269,6 +283,9 @@ type WorkflowDescription struct {
 	CloseTimeMS *int64 `json:"closeTimeMs"`
 	// Memo are the fields the start kept with the run, each a JSON value.
 	Memo map[string]json.RawMessage `json:"memo"`
+	// SearchAttributes are the search attributes of the run, by name, each a
+	// JSON value: those of its start, with what its workflow set since.
+	SearchAttributes map[string]json.RawMessage `json:"searchAttributes"`
 }
 
 // invalidWorkflowCall is the failure of a call to the workflow API whose
