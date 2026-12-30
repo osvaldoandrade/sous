@@ -131,7 +131,7 @@ Sous has no scheduler of its own. The ticks of a schedule are produced by codeQ'
 - An interval schedule becomes the rule `@every <n>s`. A cron schedule passes its five-field expression and its timezone through.
 - The name of a rule on codeQ is `cs-` followed by a digest of the tenant, the namespace and the schedule's name. Rules with other names are not Sous's and are left alone.
 - At every slot codeQ puts one message on `cs.schedule`. The message names the schedule and nothing else; the invoker reads the schedule's record when it takes the tick, so a schedule that changed in between runs as it is now.
-- The control plane compares the rules on codeQ with the schedule records once a minute. It creates or corrects the rule of every record and removes the rules that have no record. This is also what gives the schedules of an installation that had the old scheduler their rules on codeQ.
+- The control plane compares the rules on codeQ with the schedule records once a minute. It creates or corrects the rule of every record and removes the rules that have no record. A rule that is registered with other deliveries for its ticks than the 20 of now counts as one to correct. This is also what gives the schedules of an installation that had the old scheduler their rules on codeQ.
 
 Ticks produced while Sous is down wait on the queue and run when it is back. [Schedule](Event-Sources-Schedule) describes what this means for a function.
 
