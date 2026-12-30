@@ -70,6 +70,14 @@ type Plugins struct {
 		Driver string `yaml:"driver"`
 		CodeQ  struct {
 			BaseURL string `yaml:"base_url"`
+			// WorkerStreamAddr and ProducerStreamAddr are the gRPC
+			// streams of codeQ (its workerStreamAddr and
+			// producerStreamAddr), as host:port. The consumers take
+			// their tasks from the first, and the tasks of the
+			// installation's queues are created over the second.
+			// Without one, the HTTP API at BaseURL does its work.
+			WorkerStreamAddr   string `yaml:"worker_stream_addr"`
+			ProducerStreamAddr string `yaml:"producer_stream_addr"`
 			// TokenURL is Tikti's OAuth 2.0 token endpoint, where API
 			// keys are exchanged for the access tokens codeQ accepts.
 			// It defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token.

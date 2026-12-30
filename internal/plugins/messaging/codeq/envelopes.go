@@ -5,20 +5,23 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/pkg/workerclient"
+
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
-// delivery is a task in hand as a consumer receives it.
-func delivery(env messaging.Envelope, t task) messaging.Delivery {
-	return messaging.Delivery{Envelope: env, Number: deliveryNumber(t), Deferrals: t.Deferrals}
+// delivery is a task in hand as a consumer receives it. codeQ counts the
+// deliveries of a task, and apart from them those that went back unused.
+func delivery(env messaging.Envelope, t workerclient.Task) messaging.Delivery {
+	return messaging.Delivery{Envelope: env, Number: t.Attempts, Deferrals: t.Deferrals}
 }
 
 // tenantEnvelope adapts a task from a tenant's queue. The queue belongs to
 // the tenant, so any of its producers can write to it, with or without the
 // Sous envelope. Identity never comes from the payload.
-func tenantEnvelope(tenant string, t task) messaging.Envelope {
+func tenantEnvelope(tenant string, t workerclient.Task) messaging.Envelope {
 	var env messaging.Envelope
-	if err := json.Unmarshal([]byte(t.Payload), &env); err != nil || env.Schema != messaging.EnvelopeSchema {
+	if err := json.Unmarshal(t.Payload, &env); err != nil || env.Schema != messaging.EnvelopeSchema {
 		env = messaging.Envelope{Schema: messaging.EnvelopeSchema, TSMS: time.Now().UnixMilli(), Type: foreignTaskType, Body: json.RawMessage(t.Payload)}
 	}
 	env.ID, env.Tenant = t.ID, tenant
@@ -27,13 +30,13 @@ func tenantEnvelope(tenant string, t task) messaging.Envelope {
 
 // platformEnvelope reads the envelope of a task from the installation's
 // queues, where only Sous publishes.
-func platformEnvelope(t task) (messaging.Envelope, error) {
+func platformEnvelope(t workerclient.Task) (messaging.Envelope, error) {
 	var env messaging.Envelope
-	if err := json.Unmarshal([]byte(t.Payload), &env); err != nil {
-		return env, fmt.Errorf("decode the envelope in task %s: %w", t.ID, err)
+	if err := json.Unmarshal(t.Payload, &env); err != nil {
+		return env, &unreadableError{fmt.Errorf("decode the envelope in task %s: %w", t.ID, err)}
 	}
 	if env.Schema != messaging.EnvelopeSchema {
-		return env, fmt.Errorf("task %s has the unknown schema %q", t.ID, env.Schema)
+		return env, &unreadableError{fmt.Errorf("task %s has the unknown schema %q", t.ID, env.Schema)}
 	}
 	env.ID = t.ID
 	return env, nil

@@ -82,7 +82,7 @@ CI runs the same suite as a separate guardrail.
 `make test-parity` runs the cross-runtime parity matrix in `internal/runtime/parity`.
 A new runtime adapter, a new fixture, or a new host API change should be re-run against this target.
 
-`make test-stack` runs the tests under `test/stack/` and the stack tests of the CefasDB and codeQ drivers against the real services, which `make stack-up` starts first.
+`make test-stack` runs the tests under `test/stack/` and the stack tests of the CefasDB driver against the real services, which `make stack-up` starts first, and the tests of the codeQ driver, which bring a codeQ of their own.
 These tests fail, rather than skip, when the stack is not up.
 They cover what the unit tests cannot: the roles of the server in separate processes, retries through codeQ, a codeQ task answered with a function's result, and a schedule that ticks across a restart.
 A change to the invocation path, to retries, to schedules or to subscriptions should be run against this target.

@@ -19,6 +19,9 @@
 # configuration of Tikti and codeQ, `identities` creates the tenants and their
 # API keys and writes the configuration of Sous, and `credential` prints the
 # API key that `cs auth login` takes.
+#
+# The ports are those of SOUS_STACK_*_PORT, and the state is in
+# SOUS_STACK_DIR: a second stack on the same machine takes others.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -32,10 +35,16 @@ TIKTI_PORT="${SOUS_STACK_TIKTI_PORT:-18081}"
 CODEQ_PORT="${SOUS_STACK_CODEQ_PORT:-18082}"
 CEFASDB_PORT="${SOUS_STACK_CEFASDB_PORT:-18083}"
 CEFASDB_HTTP_PORT="${SOUS_STACK_CEFASDB_HTTP_PORT:-18084}"
+CODEQ_WORKER_PORT="${SOUS_STACK_CODEQ_WORKER_PORT:-18085}"
+CODEQ_PRODUCER_PORT="${SOUS_STACK_CODEQ_PRODUCER_PORT:-18086}"
 # Where the services are reached, and where they listen.
 REDIS_ADDR="127.0.0.1:$REDIS_PORT"
 TIKTI_URL="http://127.0.0.1:$TIKTI_PORT"; TIKTI_LISTEN="$TIKTI_PORT"
 CODEQ_URL="http://127.0.0.1:$CODEQ_PORT"; CODEQ_LISTEN="$CODEQ_PORT"
+# The gRPC streams of codeQ: where its consumers and its producers reach them,
+# and where it listens for them.
+CODEQ_WORKER_ADDR="127.0.0.1:$CODEQ_WORKER_PORT"; CODEQ_WORKER_LISTEN="$CODEQ_WORKER_ADDR"
+CODEQ_PRODUCER_ADDR="127.0.0.1:$CODEQ_PRODUCER_PORT"; CODEQ_PRODUCER_LISTEN="$CODEQ_PRODUCER_ADDR"
 CEFASDB_ADDR="127.0.0.1:$CEFASDB_PORT"
 CEFASDB_READY="http://127.0.0.1:$CEFASDB_HTTP_PORT/readyz"
 # ISSUER is the name Tikti gives itself in its tokens. Whoever checks a token
@@ -51,6 +60,8 @@ if [ "$MODE" = compose ]; then
   REDIS_ADDR=redis:6379
   TIKTI_URL=http://tikti:8080; TIKTI_LISTEN=8080
   CODEQ_URL=http://codeq:8080; CODEQ_LISTEN=8080
+  CODEQ_WORKER_ADDR=codeq:9091; CODEQ_WORKER_LISTEN=:9091
+  CODEQ_PRODUCER_ADDR=codeq:9092; CODEQ_PRODUCER_LISTEN=:9092
   CEFASDB_ADDR=cefasdb:9090
   CEFASDB_READY=http://cefasdb:8080/readyz
   TIKTI_CONFIG=/etc/sous-stack/tikti.yaml
@@ -149,8 +160,15 @@ build() { # build <name> <repo> <ref> <package>...: clone and build a pinned rel
   need git "to fetch $name"; need go "to build $name"
   echo "stack: building $name $ref"
   rm -rf "${SRC:?}/$name"; mkdir -p "$SRC" "$BIN"
-  git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" "$repo" "$SRC/$name"
-  (cd "$SRC/$name" && for pkg in "$@"; do GOFLAGS=-mod=mod go build -o "$BIN/${pkg##*=}" "${pkg%%=*}"; done)
+  # A ref is a tag or a whole commit: a fetch takes either, a clone only a tag.
+  git init -q "$SRC/$name"
+  git -C "$SRC/$name" fetch -q --depth 1 "$repo" "$ref"
+  git -C "$SRC/$name" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  local commit; commit="$(git -C "$SRC/$name" rev-parse HEAD)"
+  # codeQ answers GET /version with what it was built from.
+  (cd "$SRC/$name" && for pkg in "$@"; do
+    GOFLAGS=-mod=mod go build -ldflags "-X main.version=$ref -X main.commit=$commit" -o "$BIN/${pkg##*=}" "${pkg%%=*}"
+  done)
   echo "$ref" > "$BIN/$name.ref"
 }
 
@@ -249,13 +267,10 @@ tikti_files() {
   { sed "s/^port: .*/port: $TIKTI_LISTEN/" "$TIKTI_CONFIG"; printf 'iam:\n  apiKeys:\n    enabled: true\n    rateLimit:\n      requests: 600\n      windowSeconds: 60\n'; } > "$RUN/tikti.yaml"
 }
 
-# codeQ trusts this Tikti for both roles. A token of a Tikti API key is a
-# producer's: Tikti issues none for codeQ's worker audience, and none that
-# names the commands its holder may claim (the claim eventTypes), which codeQ
-# asks of every token that works on tasks. So producers act as workers on the
-# queues of their own tenant, by allowProducerAsWorker. codeQ v0.6 warns that
-# the setting is deprecated, and v0.7.0 removes it: Sous cannot consume from
-# a codeQ later than v0.6 until Tikti issues API keys with that claim.
+# codeQ trusts this Tikti for both roles, and opens both gRPC streams. A token
+# of a Tikti API key is a producer's, and codeQ lets it work on tasks too when
+# it names a worker scope, as the keys of this stack do: it claims the
+# commands that Sous names in each claim.
 codeq_files() {
   (umask 077; cat > "$RUN/codeq.yaml" <<YAML
 port: $CODEQ_LISTEN
@@ -269,7 +284,8 @@ identityAudience: $CODEQ_AUDIENCE
 workerJwksUrl: $TIKTI_URL/v1/.well-known/jwks.json
 workerIssuer: $ISSUER
 workerAudience: codeq-worker
-allowProducerAsWorker: true
+workerStreamAddr: "$CODEQ_WORKER_LISTEN"
+producerStreamAddr: "$CODEQ_PRODUCER_LISTEN"
 webhookHmacSecret: "$(secret codeq-webhook 16)"
 limits:
   maxBodyBytes: $CODEQ_MAX_BODY_BYTES
@@ -289,6 +305,8 @@ start_tikti() {
 start_codeq() {
   alive codeq && return
   free_port "$CODEQ_PORT" codeq
+  free_port "$CODEQ_WORKER_PORT" codeq
+  free_port "$CODEQ_PRODUCER_PORT" codeq
   mkdir -p "$RUN/codeq"
   codeq_files
   PERSISTENCE_CONFIG="{\"path\":\"$RUN/codeq\",\"fsyncOnCommit\":true}" \
@@ -376,10 +394,11 @@ conformance_config() {
 }
 
 write_config() { # write_config <file> <tenant-rps, or empty for the example's>: prints the path
-  (umask 077; python3 - "$ROOT/config.example.yaml" "$RUN" "$ISSUER" "$TIKTI_URL" "$CEFASDB_ADDR" "$CODEQ_URL" "$2" "$ADMIN_TENANT" "$TENANT" "$OTHER_TENANT" <<'PY' > "$RUN/$1"
+  (umask 077; python3 - "$ROOT/config.example.yaml" "$RUN" "$ISSUER" "$TIKTI_URL" "$CEFASDB_ADDR" "$CODEQ_URL" "$2" "$ADMIN_TENANT" \
+    "$CODEQ_WORKER_ADDR" "$CODEQ_PRODUCER_ADDR" "$TENANT" "$OTHER_TENANT" <<'PY' > "$RUN/$1"
 import sys
-example, run, issuer, tikti, cefasdb, codeq, tenant_rps, admin_tenant = sys.argv[1:9]
-tenants = sys.argv[9:]
+example, run, issuer, tikti, cefasdb, codeq, tenant_rps, admin_tenant, worker_stream, producer_stream = sys.argv[1:11]
+tenants = sys.argv[11:]
 text = open(example).read()
 
 def swap(old, new):
@@ -397,6 +416,8 @@ swap(".stack/run/", run + "/")
 swap("      issuer_url: http://127.0.0.1:18081\n", "      issuer_url: %s\n%s" % (issuer, jwks))
 swap("      addr: 127.0.0.1:18083\n", "      addr: %s\n%s" % (cefasdb, token))
 swap("      base_url: http://127.0.0.1:18082\n", "      base_url: %s\n%s" % (codeq, token))
+swap("      worker_stream_addr: 127.0.0.1:18085\n", "      worker_stream_addr: %s\n" % worker_stream)
+swap("      producer_stream_addr: 127.0.0.1:18086\n", "      producer_stream_addr: %s\n" % producer_stream)
 seed = "".join('\n        %s/codeq/credential: "%s"' % (t, open("%s/codeq-%s.credential" % (run, t)).read().strip()) for t in tenants)
 swap("      seed: {}\n", "      seed:" + seed + "\n")
 if tenant_rps:

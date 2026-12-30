@@ -100,9 +100,14 @@ config: |
     messaging:
       driver: codeq
       codeq:
-        # codeQ v0.6. Must trust the Tikti above and set
-        # allowProducerAsWorker.
+        # The codeQ whose Go clients this version of Sous is built with.
+        # Must trust the Tikti above.
         base_url: "http://codeq.default.svc.cluster.local:80"
+        # The gRPC streams of that codeQ (its workerStreamAddr and
+        # producerStreamAddr). Left out, the HTTP API at base_url does the
+        # work of both.
+        worker_stream_addr: "codeq.default.svc.cluster.local:9091"
+        producer_stream_addr: "codeq.default.svc.cluster.local:9092"
         # The credential comes from the Secret named in codeqCredentialSecret.
   cs_control:
     http:

@@ -35,7 +35,7 @@ func BenchmarkAdmitAndEnter(b *testing.B) {
 				for pb.Next() {
 					req := reqs[i%uint64(len(reqs))]
 					i++
-					release, err := gate.Admit(ctx, req)
+					release, err := gate.Admit(req)
 					if err != nil {
 						b.Error(err)
 						return

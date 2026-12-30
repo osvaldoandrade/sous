@@ -52,11 +52,12 @@ func (f *FakeMessaging) Publish(ctx context.Context, topic, tenant, typ string, 
 	return nil
 }
 
-// ConsumeTopic calls ConsumeTopicFn; without it, it waits until ctx ends, as
-// a consumer of an empty queue does.
-func (f *FakeMessaging) ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error {
+// ConsumeTopic calls ConsumeTopicFn once for each of the workers, at the
+// same time; without it, it waits until ctx ends, as a consumer of an empty
+// queue does.
+func (f *FakeMessaging) ConsumeTopic(ctx context.Context, tenant, topic string, workers int, handler messaging.Handler) error {
 	if f.ConsumeTopicFn != nil {
-		return f.ConsumeTopicFn(ctx, tenant, topic, handler)
+		return each(workers, func() error { return f.ConsumeTopicFn(ctx, tenant, topic, handler) })
 	}
 	<-ctx.Done()
 	return nil
@@ -70,11 +71,12 @@ func (f *FakeMessaging) PublishPlatform(ctx context.Context, topic, tenant, typ 
 	return nil
 }
 
-// ConsumePlatform calls ConsumePlatformFn; without it, it waits until ctx
-// ends, as a consumer of an empty queue does.
-func (f *FakeMessaging) ConsumePlatform(ctx context.Context, topic string, handler messaging.Handler) error {
+// ConsumePlatform calls ConsumePlatformFn once for each of the workers, at
+// the same time; without it, it waits until ctx ends, as a consumer of an
+// empty queue does.
+func (f *FakeMessaging) ConsumePlatform(ctx context.Context, topic string, workers int, handler messaging.Handler) error {
 	if f.ConsumePlatformFn != nil {
-		return f.ConsumePlatformFn(ctx, topic, handler)
+		return each(workers, func() error { return f.ConsumePlatformFn(ctx, topic, handler) })
 	}
 	<-ctx.Done()
 	return nil
@@ -88,11 +90,12 @@ func (f *FakeMessaging) PublishInvocation(ctx context.Context, req domain.Invoca
 	return nil
 }
 
-// ConsumeInvocations calls ConsumeInvocationsFn; without it, it waits until
-// ctx ends, as a consumer of an empty queue does.
-func (f *FakeMessaging) ConsumeInvocations(ctx context.Context, handler messaging.InvocationHandler) error {
+// ConsumeInvocations calls ConsumeInvocationsFn once for each of the
+// workers, at the same time; without it, it waits until ctx ends, as a
+// consumer of an empty queue does.
+func (f *FakeMessaging) ConsumeInvocations(ctx context.Context, workers int, handler messaging.InvocationHandler) error {
 	if f.ConsumeInvocationsFn != nil {
-		return f.ConsumeInvocationsFn(ctx, handler)
+		return each(workers, func() error { return f.ConsumeInvocationsFn(ctx, handler) })
 	}
 	<-ctx.Done()
 	return nil
@@ -130,12 +133,29 @@ func (f *FakeMessaging) ListSchedules(ctx context.Context) ([]messaging.Schedule
 	return nil, nil
 }
 
-// ConsumeSchedules calls ConsumeSchedulesFn; without it, it waits until ctx
-// ends, as a consumer of an empty queue does.
-func (f *FakeMessaging) ConsumeSchedules(ctx context.Context, handler messaging.Handler) error {
+// ConsumeSchedules calls ConsumeSchedulesFn once for each of the workers, at
+// the same time; without it, it waits until ctx ends, as a consumer of an
+// empty queue does.
+func (f *FakeMessaging) ConsumeSchedules(ctx context.Context, workers int, handler messaging.Handler) error {
 	if f.ConsumeSchedulesFn != nil {
-		return f.ConsumeSchedulesFn(ctx, handler)
+		return each(workers, func() error { return f.ConsumeSchedulesFn(ctx, handler) })
 	}
 	<-ctx.Done()
 	return nil
+}
+
+// each runs consume once for each of the workers of a consumer, at the same
+// time, and returns the first error when all have returned.
+func each(workers int, consume func() error) error {
+	errs := make(chan error, max(workers, 1))
+	for range max(workers, 1) {
+		go func() { errs <- consume() }()
+	}
+	var first error
+	for range max(workers, 1) {
+		if err := <-errs; err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }

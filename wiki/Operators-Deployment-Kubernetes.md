@@ -131,7 +131,7 @@ The chart does not render Kubernetes Secrets, but it requires two. Both hold a T
 | `cs-cefasdb`, key `credential` | `.Values.cefasdbCredentialSecret` | `CS_CEFASDB_CREDENTIAL` | The installation's tables in CefasDB |
 | `cs-codeq`, key `credential` | `.Values.codeqCredentialSecret` | `CS_CODEQ_CREDENTIAL` | The installation's codeQ queues |
 
-Every Deployment reads both. The codeQ key needs the scope `codeq:schedules:manage` besides the worker scopes `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`, because Sous keeps the schedules of all tenants on the installation's queues; without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE`. A key that has `codeq:admin` instead, as earlier versions of Sous asked for, keeps working. A token of the same key is how the Deployments recognize each other on the invoker's internal endpoint, so no further secret is needed for that. Create the Secrets in the chart's namespace; the pods do not start until they exist:
+Every Deployment reads both. The codeQ key needs the scope `codeq:schedules:manage` besides the worker scopes `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`, because Sous keeps the schedules of all tenants on the installation's queues; without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE`. A key that has `codeq:admin` in place of `codeq:schedules:manage`, as earlier versions of Sous asked for, keeps working. The four worker scopes have to be in the key by name: they are what lets the invoker consume, and `codeq:admin` does not stand in for them ([codeQ](Enabled-Services-codeQ#what-the-scopes-open)). A token of the same key is how the Deployments recognize each other on the invoker's internal endpoint, so no further secret is needed for that. Create the Secrets in the chart's namespace; the pods do not start until they exist:
 
 ```bash
 kubectl create secret generic cs-cefasdb -n code-sous-system --from-file=credential=./cefasdb.credential
@@ -166,7 +166,7 @@ A production-grade NetworkPolicy for Sous should:
 - Allow ingress to `cs-http-gateway` from the Ingress controller's namespace only.
 - Deny ingress to `cs-control`, `cs-cadence-poller`, and `cs-invoker-pool` from outside the platform namespace.
 - Allow ingress to `cs-invoker-pool` on port 8082 from `cs-control`, `cs-http-gateway` and `cs-cadence-poller`, which send it the invocations whose callers wait.
-- Allow egress from every Deployment to CefasDB's gRPC port and to codeQ.
+- Allow egress from every Deployment to CefasDB's gRPC port and to codeQ: its HTTP port and, where the configuration names them, its gRPC streams for workers and for producers.
 - Allow egress from every Deployment to Tikti, which issues the access tokens for CefasDB and codeQ and the tokens the Deployments show each other. `cs-control`, `cs-http-gateway` and `cs-invoker-pool` also fetch its signing keys, to verify the tokens they are shown.
 - Allow egress from `cs-invoker-pool` to Vault. It reads the functions' secrets and the tenants' codeQ credentials from it.
 - Allow egress from `cs-cadence-poller` to the Cadence frontend.
@@ -197,9 +197,9 @@ When a pod is told to stop, the server stops accepting requests and lets the req
 The chart does not ship CefasDB or codeQ. These are platform dependencies that the operator provisions separately. Recommended approaches:
 
 - **CefasDB**: deploy the release pinned in `hack/stack/versions.env` as a StatefulSet with one replica and a PersistentVolume. It must run with `-fsync`, trust the same Tikti as Sous, and have the TTL reaper on. More replicas are not supported, so its pod's restart time is the time Sous is down; protect the pod from eviction, and back up its data. See [CefasDB](Enabled-Services-CefasDB) for the options, the credential and capacity.
-- **codeQ**: deploy the release pinned in `hack/stack/versions.env`, v0.6.0, which is the one Sous is tested with, from the [codeQ repository](https://github.com/osvaldoandrade/codeq). Sous needs v0.6, and does not run on v0.7.0 or later yet (see [codeQ](Enabled-Services-codeQ#setting-up-codeq)). It needs persistent storage, must trust the same Tikti as Sous, and must set `allowProducerAsWorker`. Topics need no provisioning. See [codeQ](Enabled-Services-codeQ) for the settings and credentials.
+- **codeQ**: deploy the version that `hack/stack/versions.env` names as `CODEQ_REF`, which is the one in `go.mod` and the one whose Go clients Sous is built with, from the [codeQ repository](https://github.com/osvaldoandrade/codeq). An older codeQ is not supported (see [codeQ](Enabled-Services-codeQ#which-codeq)). It needs persistent storage and must trust the same Tikti as Sous. Its configuration must not have `allowProducerAsWorker`: codeQ does not start with it. The default values name its gRPC streams (`plugins.messaging.codeq.worker_stream_addr` and `producer_stream_addr` in `.Values.config`), so codeQ has to open them (`workerStreamAddr`, `producerStreamAddr`) and its Service has to expose their ports; for a codeQ without streams, take the two settings out, and Sous uses the HTTP API. Topics need no provisioning. See [codeQ](Enabled-Services-codeQ) for the settings and credentials.
 
-Both dependencies should live in their own namespace (e.g., `cefasdb-system`, `codeq-system`) and expose Services that the Sous pods reach by DNS. The `.Values.config` block references them by hostname (`cefasdb.default.svc.cluster.local:9090` with TLS, and `codeq.default.svc.cluster.local:80`, in the default values); operators adjust these to match their actual cluster topology.
+Both dependencies should live in their own namespace (e.g., `cefasdb-system`, `codeq-system`) and expose Services that the Sous pods reach by DNS. The `.Values.config` block references them by hostname (`cefasdb.default.svc.cluster.local:9090` with TLS, and `codeq.default.svc.cluster.local:80`, with its streams on the ports `9091` and `9092`, in the default values); operators adjust these to match their actual cluster topology.
 
 ## Observability
 
@@ -219,10 +219,11 @@ After `helm install` (or `helm upgrade`) succeeds, the operator should verify:
 4. `cs-control` responds to a tenant-scoped read (`curl http://cs-control:8080/v1/tenants/{tenant}/...` from inside the cluster, with a valid bearer token).
 5. `cs-http-gateway` responds to an invoke request for a published function. A `503 CS_INVOKER_UNAVAILABLE` here means that the gateway cannot reach the invoker at `cs_invoker_pool.url`, or that the invoker refuses its token.
 6. A schedule can be created. A `503 CS_CODEQ_UNAVAILABLE` whose message names `codeq:schedules:manage` means that the codeQ key lacks that scope.
-7. `cs_schedule_ticks_total` on an invoker pod grows once the schedule's first slot has passed.
-8. On an invoker image with `python3`, `/readyz` of an invoker pod ends with `cs-python: isolated in Linux namespaces`, and `cs_python_isolation_available` is 1 (see [cs-python and its namespaces](#cs-python-and-its-namespaces)).
+7. The log of an invoker pod has no line `cannot consume topic`. With `forbidden` it is codeQ refusing the consumers, as it does when the key names no worker scope ([codeQ](Enabled-Services-codeQ#what-the-scopes-open)); `/readyz` does not show it.
+8. `cs_schedule_ticks_total` on an invoker pod grows once the schedule's first slot has passed.
+9. On an invoker image with `python3`, `/readyz` of an invoker pod ends with `cs-python: isolated in Linux namespaces`, and `cs_python_isolation_available` is 1 (see [cs-python and its namespaces](#cs-python-and-its-namespaces)).
 
-The fastest end-to-end check is to publish a small function via `cs-control` and invoke it via `cs-http-gateway`; that single test exercises Tikti, CefasDB reads and writes, the call from the gateway to the invoker, and the invoker's full execution path. An invocation with `"mode":"async"` adds the codeQ publish and consume.
+The fastest end-to-end check is to publish a small function via `cs-control` and invoke it via `cs-http-gateway`; that single test exercises Tikti, CefasDB reads and writes, the call from the gateway to the invoker, and the invoker's full execution path. An invocation with `"mode":"async"` adds the codeQ publish and, once codeQ lets the consumers work, the consume.
 
 ## Configuration overlays
 

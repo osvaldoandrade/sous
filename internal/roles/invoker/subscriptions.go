@@ -221,8 +221,8 @@ func (e *Executor) runOneSubscription(ctx context.Context, b domain.Subscription
 // topic: it runs the function for each message and answers the message with
 // the outcome of the function, which whoever queued the message reads from
 // codeQ. A failure that the retry policy repeats returns the message to the
-// queue instead. A message that finds no room in the invoker waits for it in
-// the binding's consumer.
+// queue instead, and so does a message that finds no room in the invoker,
+// without a delivery counted against it.
 //
 // The activation and request IDs derive from the binding and the message, so
 // a message delivered again continues the same invocation instead of
@@ -236,7 +236,7 @@ func (e *Executor) subscriptionHandler(b domain.Subscription) codeq.Subscription
 		if err := json.Unmarshal(d.Body, &event); err != nil {
 			event = string(d.Body)
 		}
-		return e.runWhenRoom(ctx, domain.InvocationRequest{
+		return e.runOrRequeue(ctx, d, domain.InvocationRequest{
 			ActivationID: id,
 			RequestID:    "req_" + strings.ReplaceAll(id, "-", ""),
 			Tenant:       b.Tenant,

@@ -69,7 +69,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 ## Rate and Concurrency Limits (HTTP 429)
 
-The two concurrency codes are answered to a caller that waits (HTTP, a synchronous API call) at once and with `Retry-After: 1`. The function did not run, so the request may be repeated. Queued work is never refused this way. Work from the installation's queues that finds no room goes back to the queue for a while, without using an attempt of its retry policy or a delivery of its message, so that one tenant at its limit does not hold up the work of the others; work from a subscription waits for room in its own consumer.
+The two concurrency codes are answered to a caller that waits (HTTP, a synchronous API call) at once and with `Retry-After: 1`. The function did not run, so the request may be repeated. Queued work is never refused this way. Queued work that finds no room goes back to its queue for a while, without using an attempt of its retry policy or a delivery of its message, so that one tenant at its limit does not hold up the work of the others. That holds for the installation's queues and for the topic of a subscription.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|

@@ -206,8 +206,14 @@ func TestAChangedSubscriptionRestartsItsConsumer(t *testing.T) {
 		consumers.Add(1)
 		defer consumers.Add(-1)
 		// Each consumer takes one message, then waits for the next that
-		// never comes.
-		outcome, err := handle(ctx, message(fmt.Sprintf("m%d", messages.Add(1)), `{}`, 1))
+		// never comes. A message that goes back unused, for want of room,
+		// is delivered again.
+		delivery := message(fmt.Sprintf("m%d", messages.Add(1)), `{}`, 1)
+		outcome, err := handle(ctx, delivery)
+		for ; err == nil && outcome.Defer > 0; delivery.Deferrals++ {
+			time.Sleep(10 * time.Millisecond)
+			outcome, err = handle(ctx, delivery)
+		}
 		result, ok := outcome.Result.(domain.InvocationResult)
 		switch {
 		case err != nil:

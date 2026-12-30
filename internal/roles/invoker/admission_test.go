@@ -3,6 +3,7 @@ package invoker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,26 @@ var noRoom = map[string]func(b *bench) (free func()){
 	"the function runs max_concurrency times": func(b *bench) func() {
 		return b.holdVersion("job", 1)
 	},
+}
+
+// fillInvoker has callers of other tenants take every place of the invoker,
+// until the returned function, which may be called more than once, gives
+// them back.
+func (b *bench) fillInvoker() (free func()) {
+	b.t.Helper()
+	var held []func()
+	for i := range b.exec.cfg.CSInvokerPool.Workers.MaxInflight {
+		release, err := b.exec.gate.AdmitCaller(fmt.Sprintf("caller-%d", i))
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		held = append(held, release)
+	}
+	return sync.OnceFunc(func() {
+		for _, release := range held {
+			release()
+		}
+	})
 }
 
 func newAdmissionBench(t *testing.T) *bench {
@@ -162,11 +183,12 @@ func TestTheWaitForRoomGrowsWithEveryReturn(t *testing.T) {
 	}
 }
 
-// The consumers of a subscription serve it alone. Work from a subscription
-// that finds no room waits for it in its consumer, holding no place in the
-// invoker meanwhile, and runs once there is room: the consumer has no other
-// work to take, and the message runs as soon as its place is free.
-func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
+// Work from a subscription that finds no room goes back to its queue like
+// the other queued work: its consumer does not wait for room, holding the
+// lease of a message that it cannot run. The queue does not count the
+// delivery, so waiting uses up none of those a message of the tenant's queue
+// is allowed, and the wait grows with the times the message went back.
+func TestSubscriptionWorkWithoutRoomGoesBackToTheQueue(t *testing.T) {
 	for name, take := range noRoom {
 		t.Run(name, func(t *testing.T) {
 			b := newAdmissionBench(t)
@@ -176,42 +198,91 @@ func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
 				Tenant: testTenant, Namespace: "default", Name: "jobs", Topic: "jobs",
 				Ref: domain.Ref{Function: "job", Alias: "prod"},
 			})
-			done := make(chan handled, 1)
-			go func() {
-				outcome, err := handle(context.Background(), message("m1", `{}`, 1))
-				done <- handled{outcome, err}
-			}()
-			// The work looks for room again and again, 50 ms after the first
-			// look and then at twice the wait each time. A look takes a place
-			// of the invoker for as long as it takes to find the function
-			// full, so one glance may catch it there: the places are watched
-			// over several looks, and work that waits holds none for nearly
-			// all of that time.
-			const glances = 300
-			held := 0
-			for range glances {
-				time.Sleep(time.Millisecond)
-				if b.exec.gate.Running() != 0 {
-					held++
-				}
+			got, ok := within(2*time.Second, func() (messaging.Outcome, error) {
+				return handle(context.Background(), message("m1", `{}`, 1))
+			})
+			if !ok {
+				t.Fatal("work of a subscription without room waited for it, holding its message")
 			}
-			select {
-			case got := <-done:
-				t.Fatalf("work of a subscription returned without room: %+v, %v", got.outcome, got.err)
-			default:
+			if got.err != nil || got.outcome.Failed || got.outcome.Result != nil || got.outcome.RetryAfter != 0 || got.outcome.Defer < time.Second/2 {
+				t.Fatalf("the outcome without room = %+v, %v; want the message back unused in about a second", got.outcome, got.err)
 			}
-			if held > glances/4 {
-				t.Fatalf("work of a subscription waiting for room held a place of the invoker at %d of %d glances", held, glances)
+			if n, held := b.runs("ctr:job"), b.exec.gate.Running(); n != 0 || held != 0 {
+				t.Fatalf("after going back: %d runs, %d places held", n, held)
 			}
+			again := message("m1", `{}`, 1)
+			again.Deferrals = 6
+			later, ok := within(2*time.Second, func() (messaging.Outcome, error) { return handle(context.Background(), again) })
+			if !ok || later.outcome.Defer < 30*time.Second {
+				t.Fatalf("the outcome without room for the seventh time = %+v; want a longer wait", later.outcome)
+			}
+
 			free()
-			select {
-			case got := <-done:
-				if result, ok := got.outcome.Result.(domain.InvocationResult); got.err != nil || !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
-					t.Fatalf("work of a subscription once there was room = %+v, %v", got.outcome, got.err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("work of a subscription did not run once there was room")
+			outcome, err := handle(context.Background(), again)
+			if result, ok := outcome.Result.(domain.InvocationResult); err != nil || !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
+				t.Fatalf("work of a subscription once there was room = %+v, %v", outcome, err)
 			}
 		})
+	}
+}
+
+// At a full invoker, queued work of every kind goes back to its queue at
+// once, for a wait that grows with the times it went back, and holds nothing
+// meanwhile: not a place, not its tenant's share, and not its message, whose
+// lease would keep it from an invoker that has room. The queue does not count
+// the delivery, and the work runs as its first attempt when it comes again.
+func TestQueuedWorkAtAFullInvokerGoesBackToTheQueue(t *testing.T) {
+	b := newAdmissionBench(t)
+	tick := b.schedule("nightly", "job", nil)
+	subscribed := b.exec.subscriptionHandler(domain.Subscription{
+		Tenant: testTenant, Namespace: "default", Name: "jobs", Topic: "jobs",
+		Ref: domain.Ref{Function: "job", Alias: "prod"},
+	})
+	req := queued("job")
+	deliveries := map[string]func(deferrals int) (messaging.Outcome, error){
+		"an invocation": func(deferrals int) (messaging.Outcome, error) {
+			return b.exec.handleQueued(context.Background(), messaging.Delivery{Number: 1, Deferrals: deferrals}, req)
+		},
+		"a tick": func(deferrals int) (messaging.Outcome, error) {
+			d := tick("tick-1", 1)
+			d.Deferrals = deferrals
+			return b.exec.handleScheduleTick(context.Background(), d)
+		},
+		"a message of a subscription": func(deferrals int) (messaging.Outcome, error) {
+			d := message("m1", `{}`, 1)
+			d.Deferrals = deferrals
+			return subscribed(context.Background(), d)
+		},
+	}
+	free := b.fillInvoker()
+	defer free()
+	full := b.exec.gate.Running()
+	for name, deliver := range deliveries {
+		got, ok := within(2*time.Second, func() (messaging.Outcome, error) { return deliver(0) })
+		if !ok {
+			t.Fatalf("%s waited for a place in a full invoker, holding its message", name)
+		}
+		if got.err != nil || got.outcome.Failed || got.outcome.Result != nil || got.outcome.RetryAfter != 0 || got.outcome.Defer < time.Second/2 || got.outcome.Defer > 2*time.Second {
+			t.Fatalf("%s at a full invoker = %+v, %v; want it back unused in about a second", name, got.outcome, got.err)
+		}
+		later, ok := within(2*time.Second, func() (messaging.Outcome, error) { return deliver(6) })
+		if !ok || later.outcome.Defer < 30*time.Second {
+			t.Fatalf("%s at a full invoker for the seventh time = %+v; want a longer wait", name, later.outcome)
+		}
+	}
+	if n, held := b.runs("ctr:job"), b.exec.gate.Running(); n != 0 || held != full {
+		t.Fatalf("after going back: %d runs, %d places held where %d were", n, held, full)
+	}
+	// The tenant's share is not held either: with room in the invoker, the
+	// work runs.
+	free()
+	for name, deliver := range deliveries {
+		outcome, err := deliver(1)
+		if result, ok := outcome.Result.(domain.InvocationResult); err != nil || !ok || result.Status != "success" {
+			t.Fatalf("%s once the invoker had room = %+v, %v", name, outcome, err)
+		}
+	}
+	if n, held := b.runs("ctr:job"), b.exec.gate.Running(); n != 3 || held != 0 {
+		t.Fatalf("with room: %d runs, %d places held", n, held)
 	}
 }

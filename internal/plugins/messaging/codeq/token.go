@@ -51,20 +51,30 @@ type tokenSource struct {
 	keys map[owner]*tikti.APIKey
 }
 
-// Token returns an access token for the owner's queues.
-func (s *tokenSource) Token(ctx context.Context, o owner) (string, error) {
-	token, err := s.key(o).Token(ctx)
-	var refused *tikti.RefusedError
-	if errors.As(err, &refused) {
-		return "", cserrors.New(cserrors.CSCodeQNotConnected,
-			fmt.Sprintf("Tikti refused the codeQ credential of %s: %s", o, refused.Reason))
-	}
-	return token, err
-}
+// clientTokens is how a client of codeQ asks for its token: again, with the
+// token that codeQ refused, when it did.
+type clientTokens = func(ctx context.Context, refused string) (string, error)
 
-// Replace reports whether a call that codeQ refused is worth repeating with
-// another token.
-func (s *tokenSource) Replace(o owner, refused string) bool { return s.key(o).Replace(refused) }
+// of returns the tokens with which the owner's queues are reached: its
+// tasks are created and worked on with them and, for the installation, its
+// schedules are kept. A refused token is replaced: Tikti may have rotated
+// its signing key or revoked the credential since it was cached.
+func (s *tokenSource) of(o owner) clientTokens {
+	return func(ctx context.Context, refused string) (string, error) {
+		key := s.key(o)
+		if refused != "" && !key.Replace(refused) {
+			return "", cserrors.New(cserrors.CSCodeQNotConnected,
+				fmt.Sprintf("codeQ refuses the token that Tikti has just issued for the codeQ credential of %s", o))
+		}
+		token, err := key.Token(ctx)
+		var refusedKey *tikti.RefusedError
+		if errors.As(err, &refusedKey) {
+			return "", cserrors.New(cserrors.CSCodeQNotConnected,
+				fmt.Sprintf("Tikti refused the codeQ credential of %s: %s", o, refusedKey.Reason))
+		}
+		return token, err
+	}
+}
 
 func (s *tokenSource) key(o owner) *tikti.APIKey {
 	s.mu.Lock()

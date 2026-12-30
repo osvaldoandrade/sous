@@ -57,7 +57,7 @@ func (e *Executor) activationTTL() time.Duration {
 // admit takes a place in the invoker and in the tenant's share of it, and
 // counts a refusal by the limit that refused.
 func (e *Executor) admit(ctx context.Context, req domain.InvocationRequest) (release func(), err error) {
-	release, err = e.gate.Admit(ctx, req)
+	release, err = e.gate.Admit(req)
 	if code := errorCode(err); code == cserrors.CSConcurrencyLimit {
 		e.metrics.Refused("invoker")
 	} else if code == cserrors.CSTenantInflightLim {

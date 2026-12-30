@@ -52,7 +52,7 @@ func TestPlacesAreForgottenOnceFree(t *testing.T) {
 	gate := NewGate(4, shares)
 	for i := range 1000 {
 		req := requestOf(fmt.Sprintf("tenant-%d", i), fmt.Sprintf("fn-%d", i%7), int64(i), i%2 == 0)
-		release, err := gate.Admit(t.Context(), req)
+		release, err := gate.Admit(req)
 		if err != nil {
 			t.Fatalf("admit %d: %v", i, err)
 		}
@@ -65,7 +65,7 @@ func TestPlacesAreForgottenOnceFree(t *testing.T) {
 		if _, err := gate.AdmitCaller(req.Tenant); err == nil {
 			t.Fatalf("a second caller of tenant %d got in", i)
 		}
-		if _, err := gate.AdmitQueued(t.Context(), req.Tenant); !errors.Is(err, ErrNoRoom) {
+		if _, err := gate.AdmitQueued(req.Tenant); !errors.Is(err, ErrNoRoom) {
 			t.Fatalf("second queued work of tenant %d: %v", i, err)
 		}
 		if _, err := gate.EnterVersion(t.Context(), requestOf(req.Tenant, req.Ref.Function, req.Ref.Version, false), 1); !errors.Is(err, ErrNoRoom) {

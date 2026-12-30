@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
@@ -18,10 +17,11 @@ import (
 type Envelope = messaging.Envelope
 
 // SubscriptionConsumer is the part of messaging.Provider that drives a
-// subscription. It reads only the tenant's own queues. A handler that returns
-// nil completes the message; an error returns it to the queue.
+// subscription. It reads only the tenant's own queues, with up to workers
+// handlers at a time. A handler that returns nil completes the message; an
+// error returns it to the queue.
 type SubscriptionConsumer interface {
-	ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error
+	ConsumeTopic(ctx context.Context, tenant, topic string, workers int, handler messaging.Handler) error
 }
 
 // Filter parses the minimal subscription expression grammar:
@@ -197,33 +197,12 @@ func RunSubscription(
 	if concurrency < 1 {
 		concurrency = 1
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	errs := make(chan error, concurrency)
-	var wg sync.WaitGroup
-	for range concurrency {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs <- consumer.ConsumeTopic(ctx, tenant, topic, func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
-				if !filter.Matches(d.Envelope) {
-					// The message is not for this subscription. It is answered,
-					// so that it does not come back.
-					return messaging.Outcome{Result: map[string]any{"skipped": "filter"}}, nil
-				}
-				return handler(ctx, d)
-			})
-			// One consumer that cannot go on ends the subscription, which
-			// the caller restarts as a whole.
-			cancel()
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			return err
+	return consumer.ConsumeTopic(ctx, tenant, topic, concurrency, func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+		if !filter.Matches(d.Envelope) {
+			// The message is not for this subscription. It is answered,
+			// so that it does not come back.
+			return messaging.Outcome{Result: map[string]any{"skipped": "filter"}}, nil
 		}
-	}
-	return nil
+		return handler(ctx, d)
+	})
 }
