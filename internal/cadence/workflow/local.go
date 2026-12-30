@@ -171,6 +171,7 @@ func (a *activation) executeLocalActivity(call goja.FunctionCall) goja.Value {
 	activityType := a.requiredString("executeLocalActivity", "the activity type", call.Argument(0))
 	input := a.jsonArgument("executeLocalActivity", call.Argument(1))
 	opts := optionsArgument[localActivityOptions](a, "executeLocalActivity", call.Argument(2))
+	a.refuseActivityOptions(call.Argument(2))
 	id := fmt.Sprintf("local-%d", a.locals)
 	a.locals++
 	if rec, ok := a.log.locals[id]; ok {
@@ -184,6 +185,29 @@ func (a *activation) executeLocalActivity(call goja.FunctionCall) goja.Value {
 		Input: input, StartToCloseTimeout: seconds(opts.StartToCloseTimeoutSeconds),
 	})
 	return a.await(id)
+}
+
+// activityOnlyOptions are the options of scheduleActivity that a local
+// activity does not take.
+var activityOnlyOptions = []string{
+	"retryPolicy", "heartbeatTimeoutSeconds", "scheduleToCloseTimeoutSeconds", "scheduleToStartTimeoutSeconds", "waitForCancellation",
+}
+
+// refuseActivityOptions throws when options, those of a call of
+// executeLocalActivity, name an option that only an activity has. The other
+// calls ignore an option they do not know; here that would leave a workflow
+// counting on retries, or on a heartbeat, that a local activity does not
+// have.
+func (a *activation) refuseActivityOptions(options goja.Value) {
+	obj, ok := options.(*goja.Object)
+	if !ok {
+		return
+	}
+	for _, name := range activityOnlyOptions {
+		if set := obj.Get(name); set != nil && !goja.IsUndefined(set) && !goja.IsNull(set) {
+			panic(a.rt.NewTypeError("executeLocalActivity: a local activity takes no " + name))
+		}
+	}
 }
 
 // localEnd is a local activity that ended, and how.

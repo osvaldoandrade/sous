@@ -391,6 +391,36 @@ func TestWithoutAHookThereAreNoLocalActivities(t *testing.T) {
 	}
 }
 
+// A local activity takes none of the options that only an activity has. One
+// that named such an option and had it ignored would count on retries, say,
+// that it does not have: the call throws instead, and nothing runs.
+func TestALocalActivityRefusesTheOptionsOfAnActivity(t *testing.T) {
+	for option, value := range map[string]string{
+		"retryPolicy":                   `{ maximumAttempts: 3 }`,
+		"heartbeatTimeoutSeconds":       `5`,
+		"scheduleToCloseTimeoutSeconds": `30`,
+		"scheduleToStartTimeoutSeconds": `30`,
+		"waitForCancellation":           `true`,
+	} {
+		src := `export default async function() {
+			try { await cs.workflow.executeLocalActivity("Lookup", {}, { ` + option + `: ` + value + ` }) } catch (e) { return { name: e.name, message: e.message } }
+		}`
+		caught := mustLocally(t, neverRun(t), src, runStarted(`{}`), decisionStarted())
+		want := map[string]any{"name": "TypeError", "message": "executeLocalActivity: a local activity takes no " + option}
+		if got := completion(t, caught); !reflect.DeepEqual(got, want) || len(caught) != 1 {
+			t.Errorf("with %s the workflow caught %v, want %v (decisions %+v)", option, got, want, caught)
+		}
+	}
+	// The options it does take, and one of them left undefined, are no error.
+	hook := answering(LocalActivityOutcome{Result: []byte(`1`)})
+	decisions := mustLocally(t, hook, `export default async function() {
+		return await cs.workflow.executeLocalActivity("Lookup", {}, { taskList: "other", startToCloseTimeoutSeconds: 2, retryPolicy: undefined })
+	}`, runStarted(`{}`), decisionStarted())
+	if got := completion(t, decisions); !reflect.DeepEqual(got, int64(1)) && !reflect.DeepEqual(got, float64(1)) {
+		t.Fatalf("with its own options the workflow completed with %v (%T), want 1", got, got)
+	}
+}
+
 // A query runs no local activity: one the history has no marker of stays
 // pending, which __stack_trace says, and a handler that asks for one fails
 // its query.

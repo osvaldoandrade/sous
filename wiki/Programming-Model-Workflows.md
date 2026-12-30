@@ -109,6 +109,8 @@ What a local activity does not have:
 - **No heartbeat.** `cs.cadence.heartbeat` does nothing in a function that runs as a local activity, and nothing extends the decision task.
 - **No waiting for a worker.** A scheduled activity waits until a worker takes it. A local activity fails at once when the poller polls no activity binding of its task list, or when that binding does not map the type. A binding created or changed counts from the poller's next refresh on (`cs_cadence_poller.refresh_seconds`).
 
+The options of `scheduleActivity` that stand for these (`retryPolicy`, `heartbeatTimeoutSeconds`, `scheduleToCloseTimeoutSeconds`, `scheduleToStartTimeoutSeconds` and `waitForCancellation`) are refused: `executeLocalActivity` throws a `TypeError` that names the option, and nothing runs.
+
 A function that returns, fails the run or continues it as new leaves behind the local activities it asked for and did not await: those not started are not run, and one that runs goes on to its end with nobody to take its outcome. A query runs none.
 
 When a decision task fails or times out after a local activity ended, nothing of it is in the history, and the next attempt asks for the local activity again. The invoker then answers from the record of the activation, which the run, the ID, the activity type, the task list and the input name, and does not run the function a second time. A function whose activation did not finish, because its process died, does run again: write it, like any activity, so that running it twice does no harm.
