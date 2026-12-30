@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/sous/internal/scheduler"
 )
 
 // subscriptionRefresh is how often the invoker of refreshingSubscriptions
@@ -389,5 +391,66 @@ func TestARequeuedDeadLetterIsAnsweredFromItsRecord(t *testing.T) {
 	}
 	if n := in.count(name); n != 1 {
 		t.Fatalf("the function ran %d times, want 1: a requeued dead letter runs nothing again", n)
+	}
+}
+
+// A schedule that the version of Sous before codeQ v0.6 registered may have
+// each of its ticks delivered 100 times, which is what that version asked
+// for. The reconciliation of the control plane, which runs when it starts and
+// then every minute, brings such a schedule to the deliveries Sous asks for
+// now, and leaves its next slot where it was.
+func TestTheReconciliationBringsAScheduleToTheCurrentDeliveries(t *testing.T) {
+	in := install(t)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	function, name := "daily_"+suffix, "old_"+suffix
+	in.create(function, ticking("e2e:"+function))
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/schedules", map[string]any{
+		"name": name, "every_seconds": 86400, "overlap_policy": "skip", "ref": map[string]any{"function": function, "alias": "prod"},
+	}, nil)
+	in.deleteLater("/namespaces/default/schedules/" + name)
+
+	// The schedule as codeQ holds it, read and written with the installation's
+	// own key, under the name Sous gave it there.
+	platform := codeqTokenOf(t, "SOUS_STACK_PLATFORM_CREDENTIAL")
+	rule := "/admin/schedules/" + scheduler.QueueName(in.tenant, "default", name)
+	type held struct {
+		Spec      map[string]any `json:"spec"`
+		NextRunAt string         `json:"nextRunAt"`
+	}
+	read := func() held {
+		t.Helper()
+		status, answer := codeq(t, platform, http.MethodGet, rule, nil)
+		var h held
+		if err := json.Unmarshal(answer, &h); err != nil || status != http.StatusOK {
+			t.Fatalf("codeQ answered the read of the schedule with %d %s", status, answer)
+		}
+		return h
+	}
+	registered := read()
+	current, _ := registered.Spec["maxAttempts"].(float64)
+	if current < 1 || current >= 100 {
+		t.Fatalf("Sous registered the schedule as %+v, want it with the deliveries it asks for now", registered.Spec)
+	}
+
+	// As the older version registered it.
+	registered.Spec["maxAttempts"] = 100
+	if status, answer := codeq(t, platform, http.MethodPut, rule, registered.Spec); status != http.StatusOK {
+		t.Fatalf("codeQ did not take the schedule with 100 attempts: %d %s", status, answer)
+	}
+	old := read()
+	if old.Spec["maxAttempts"] != float64(100) {
+		t.Fatalf("codeQ holds the schedule as %+v, want it with 100 attempts", old.Spec)
+	}
+
+	in.kill()
+	in.start()
+	in.eventually("brought to the current deliveries", func() error {
+		if now := read(); now.Spec["maxAttempts"] != current {
+			return fmt.Errorf("codeQ holds the schedule with %v attempts, want %v", now.Spec["maxAttempts"], current)
+		}
+		return nil
+	})
+	if now := read(); now.NextRunAt != old.NextRunAt || now.Spec["cron"] != old.Spec["cron"] {
+		t.Fatalf("the schedule was moved: it is %+v and was %+v", now, old)
 	}
 }
