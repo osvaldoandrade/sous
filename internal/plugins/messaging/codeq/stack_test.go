@@ -607,7 +607,9 @@ func TestStackScheduleTicks(t *testing.T) {
 			t.Fatalf("PutSchedule: %v", err)
 		}
 	}
-	if listed, ok := scheduled(t, p, schedule.Name); !ok || listed.Rule != "@every 1s" || listed.Paused {
+	// codeQ lists the schedule as it was put, deliveries included: a schedule
+	// that is listed as outdated is put again at every reconciliation.
+	if listed, ok := scheduled(t, p, schedule.Name); !ok || listed.Rule != "@every 1s" || listed.Paused || listed.Outdated {
 		t.Fatalf("the schedule is listed as %+v (found %v)", listed, ok)
 	}
 

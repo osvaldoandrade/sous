@@ -45,7 +45,9 @@ func (p *Provider) DeleteSchedule(ctx context.Context, name string) error {
 }
 
 // ListSchedules returns the schedules of the installation that tick on its
-// schedules topic, without their messages.
+// schedules topic, without their messages. One whose ticks codeQ may deliver
+// otherwise than PutSchedule asks for now is outdated: an older version put
+// it with more deliveries, to leave room for what no longer uses them.
 func (p *Provider) ListSchedules(ctx context.Context) ([]messaging.Schedule, error) {
 	var entries []scheduleEntry
 	err := p.retry(ctx, func() (err error) {
@@ -58,7 +60,10 @@ func (p *Provider) ListSchedules(ctx context.Context) ([]messaging.Schedule, err
 	out := make([]messaging.Schedule, 0, len(entries))
 	for _, e := range entries {
 		if e.Spec.Command == p.scheduleTopic {
-			out = append(out, messaging.Schedule{Name: e.Name, Rule: e.Spec.Cron, Timezone: e.Spec.Timezone, Paused: e.Spec.Paused})
+			out = append(out, messaging.Schedule{
+				Name: e.Name, Rule: e.Spec.Cron, Timezone: e.Spec.Timezone, Paused: e.Spec.Paused,
+				Outdated: e.Spec.MaxAttempts != platformDeliveries,
+			})
 		}
 	}
 	return out, nil

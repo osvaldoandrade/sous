@@ -92,6 +92,11 @@ type Schedule struct {
 	// does not carry them.
 	Tenant string
 	Body   any
+	// Outdated, in a list of schedules, says that the queue holds the
+	// schedule otherwise than PutSchedule would store it now, in something a
+	// list does not carry, such as how often a message of it may be
+	// delivered. Putting the schedule again brings it up to date.
+	Outdated bool
 }
 
 // Provider is the asynchronous side of Sous: the work that nobody waits for.

@@ -36,6 +36,9 @@ func TestSameRuleOfListedSchedules(t *testing.T) {
 		"another rule":     {Rule: "@every 61s", Timezone: "UTC"},
 		"another timezone": {Rule: "@every 60s"},
 		"paused":           {Rule: "@every 60s", Timezone: "UTC", Paused: true},
+		// The broker says that it holds the schedule otherwise than it would
+		// store it now, in something its list does not carry.
+		"outdated on the broker": {Rule: "@every 60s", Timezone: "UTC", Outdated: true},
 	} {
 		if cronpkg.SameRule(listedRule(have), listedRule(want)) {
 			t.Errorf("%s counts as the same", name)

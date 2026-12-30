@@ -1089,18 +1089,28 @@ func TestListSchedulesKeepsThoseOfTheSchedulesTopic(t *testing.T) {
 	ctx := context.Background()
 	peer.on(schedulesRoute, answer{200, `{"schedules":[
 		{"scheduleId":"sous-platform.a","tenantId":"sous-platform","name":"a","version":1,"nextRunAt":"2026-10-08T10:08:00Z",
-		 "spec":{"cron":"@hourly","command":"cs.schedule","maxAttempts":40,
+		 "spec":{"cron":"@hourly","command":"cs.schedule","maxAttempts":20,
 		         "payload":{"schema":"cs.envelope.v1","tenant":"acme","type":"ScheduleTick","body":{"name":"a"}}}},
-		{"name":"reports","spec":{"cron":"* * * * *","command":"reports.daily"}},
-		{"name":"b","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"cs.schedule","paused":true}},
-		{"name":"near","spec":{"cron":"@daily","command":"cs.schedule.other"}}
+		{"name":"reports","spec":{"cron":"* * * * *","command":"reports.daily","maxAttempts":100}},
+		{"name":"b","spec":{"cron":"0 3 * * *","timezone":"America/Sao_Paulo","command":"cs.schedule","paused":true,"maxAttempts":20}},
+		{"name":"near","spec":{"cron":"@daily","command":"cs.schedule.other"}},
+		{"name":"old","spec":{"cron":"@hourly","command":"cs.schedule","maxAttempts":100}},
+		{"name":"left-to-codeq","spec":{"cron":"@hourly","command":"cs.schedule"}}
 	]}`})
 	got, err := p.ListSchedules(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A list does not carry the tenant and the message of a schedule.
-	want := []messaging.Schedule{{Name: "a", Rule: "@hourly"}, {Name: "b", Rule: "0 3 * * *", Timezone: "America/Sao_Paulo", Paused: true}}
+	// A list does not carry the tenant and the message of a schedule. It says
+	// of a schedule whose ticks codeQ delivers otherwise than Sous asks for
+	// now, as often as an older version asked for or as codeQ itself decides,
+	// that it is outdated: putting it again gives it the deliveries of now.
+	want := []messaging.Schedule{
+		{Name: "a", Rule: "@hourly"},
+		{Name: "b", Rule: "0 3 * * *", Timezone: "America/Sao_Paulo", Paused: true},
+		{Name: "old", Rule: "@hourly", Outdated: true},
+		{Name: "left-to-codeq", Rule: "@hourly", Outdated: true},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("schedules = %+v, want %+v", got, want)
 	}

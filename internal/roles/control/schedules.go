@@ -72,5 +72,5 @@ func brokerSchedule(rec domain.Schedule) messaging.Schedule {
 
 // listedRule returns the rule of a schedule the broker lists.
 func listedRule(s messaging.Schedule) cronpkg.Rule {
-	return cronpkg.Rule{Name: s.Name, Rule: s.Rule, Timezone: s.Timezone, Paused: s.Paused}
+	return cronpkg.Rule{Name: s.Name, Rule: s.Rule, Timezone: s.Timezone, Paused: s.Paused, Outdated: s.Outdated}
 }
