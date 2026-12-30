@@ -9,6 +9,11 @@ plugins:
       issuer_url: http://127.0.0.1:18081
       # The Tikti client that access tokens for this installation are issued to.
       audience: sous
+      # The API key of the Tikti installation, which Tikti asks of whoever
+      # signs an account in. Only the processes that work on the queues need
+      # it, the invoker (see plugins.messaging.codeq.worker). `api_key` or the
+      # variable CS_TIKTI_API_KEY set it directly.
+      api_key_file: .stack/run/api-key
   persistence:
     driver: cefasdb
     cefasdb:
@@ -34,30 +39,46 @@ plugins:
     driver: codeq
     codeq:
       # The codeQ from `make stack-up`: the one whose Go clients Sous is built
-      # with (go.mod). It must trust the Tikti above.
+      # with (go.mod), or a later release of the same major version. It must
+      # trust the Tikti above, for the audiences of its producers and of its
+      # workers.
       base_url: http://127.0.0.1:18082
       # The gRPC streams of that codeQ (its workerStreamAddr and
       # producerStreamAddr). The consumers take their tasks from the first,
-      # and the tasks of the installation's queues are created over the
-      # second. Left out, the HTTP API at base_url does the work of both.
+      # and the invocations nobody waits for are created over the second.
+      # Left out, the HTTP API at base_url does the work of both.
       worker_stream_addr: 127.0.0.1:18085
       producer_stream_addr: 127.0.0.1:18086
       # A Tikti API key (client_credentials) of the tenant reserved for this
       # installation's own queues. Nobody else may belong to that tenant: its
       # members could enqueue invocations for every tenant. The key needs the
-      # scope codeq:schedules:manage besides the worker scopes (codeq:claim,
-      # codeq:heartbeat, codeq:nack, codeq:result), because the schedules of
-      # all tenants are kept on those queues; a key that has codeq:admin
-      # instead works too. A token of this key is also how the processes of
-      # the installation recognize each other. `credential` or the variable
-      # CS_CODEQ_CREDENTIAL set it directly.
+      # scope codeq:schedules:manage, because the schedules of all tenants are
+      # kept on those queues; a key that has codeq:admin instead works too.
+      # With its token Sous creates tasks and keeps the schedules. A token of
+      # this key is also how the processes of the installation recognize each
+      # other. `credential` or the variable CS_CODEQ_CREDENTIAL set it
+      # directly.
       credential_file: .stack/run/codeq-sous-platform.credential
-      # Functions use their own tenant's queues with the tenant's own API key,
-      # read from the tenant secret "codeq/credential" (see plugins.secrets).
+      worker:
+        # The account with which the consumers of the installation's queues
+        # sign in to Tikti: its e-mail address and its password, as
+        # address:password. codeQ lets a token work on tasks only when it
+        # lists their commands, and Tikti writes that list only into the
+        # token it exchanges for the sign-in of an account (audience
+        # codeq-worker, a client of the tenant). The account belongs to the
+        # tenant of the key above. Only the invoker needs it. `account` or the
+        # variable CS_CODEQ_WORKER_ACCOUNT set it directly.
+        account_file: .stack/run/codeq-sous-platform.worker
+      # Functions use their own tenant's queues with the tenant's own
+      # credentials, read from the tenant's secrets (see plugins.secrets):
+      # "codeq/credential" is the API key with which messages are published to
+      # its topics, and "codeq/worker" the account, as address:password, with
+      # which the subscriptions of its functions consume them.
       #
-      # token_url defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token
-      # and topics to cs.invoke (invocations nobody waits for), cs.schedule
-      # (ticks of schedules) and cs.dlq.invoke (work that failed for good).
+      # token_url defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token,
+      # worker.accounts_url to <issuer_url>/v1/accounts, and topics to
+      # cs.invoke (invocations nobody waits for), cs.schedule (ticks of
+      # schedules) and cs.dlq.invoke (work that failed for good).
   audit:
     # E6.03: control-plane audit log stream. Sink drivers:
     #   stdout  - one JSON line per event on the server's stdout (default).
@@ -80,8 +101,8 @@ plugins:
       # Map of <tenant>/<path> -> <value>. A VersionConfig.Secrets entry like
       # "STRIPE_KEY=payments/stripe_key" of a function of tenant acme looks up
       # seed["acme/payments/stripe_key"] and exposes the result to user code
-      # as cs.env.get("STRIPE_KEY"). "<tenant>/codeq/credential" connects a
-      # tenant's codeQ queues.
+      # as cs.env.get("STRIPE_KEY"). "<tenant>/codeq/credential" and
+      # "<tenant>/codeq/worker" connect a tenant's codeQ queues.
       seed: {}
     vault:
       # Base URL of the Vault cluster. Required when driver == "vault".

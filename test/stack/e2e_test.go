@@ -36,6 +36,9 @@ type installation struct {
 	running []*exec.Cmd
 	token   string
 	tenant  string
+	// consuming says that the consumers of the installation's queues were
+	// seen signed in since its processes started (see awaitConsumers).
+	consuming bool
 }
 
 // setup changes an installation before it starts.
@@ -122,6 +125,47 @@ func (in *installation) start() {
 		in.startProcess(i)
 	}
 	in.awaitReady()
+	in.consuming = false
+}
+
+// awaitConsumers waits until the consumers of the installation's queues are
+// signed in, which the readiness of the invoker says. Tikti signs in five
+// accounts a minute from one address, and every installation of these tests
+// signs its consumers in, so an installation that starts after five others
+// gets its sign-in when the minute is over. A test that queued work before
+// that would wait for it longer than the work takes, and would time what it
+// does not mean to: so the first request of an installation that queues
+// work waits here (see request).
+//
+// It waits for nothing when the invoker does not answer, as in a test that
+// stopped it, and goes on after eventualWait whatever the invoker says: what
+// the test expects of the queue is for the test to say.
+func (in *installation) awaitConsumers() {
+	in.t.Helper()
+	if in.consuming {
+		return
+	}
+	for deadline := time.Now().Add(eventualWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		resp, err := http.Get(in.invoker + "/readyz")
+		if err != nil {
+			return
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if strings.Contains(string(body), "queue consumers: signed in\n") {
+			in.consuming = true
+			return
+		}
+	}
+}
+
+// queues reports whether a request has the installation queue work for its
+// own consumers: an invocation that nobody waits for, or a schedule.
+func queues(method, url string, body []byte) bool {
+	if method != http.MethodPost && method != http.MethodPut {
+		return false
+	}
+	return strings.Contains(url, "/schedules") || strings.HasSuffix(url, ":invoke") && bytes.Contains(body, []byte(`"mode":"async"`))
 }
 
 // startProcess starts the process with the roles of entry i.
@@ -194,8 +238,15 @@ func (in *installation) killProcess(i int) {
 
 func (in *installation) eventually(what string, check func() error) {
 	in.t.Helper()
-	in.eventuallyWithin(30*time.Second, what, check)
+	in.eventuallyWithin(eventualWait, what, check)
 }
+
+// eventualWait is how long the stack is given to do what nobody waits for.
+// The work itself takes a second or two. Its consumer may have to sign in
+// first, the consumer of a subscription that a test has just created or of
+// a process it has just started again, and Tikti may make it wait for the
+// next minute (see awaitConsumers).
+const eventualWait = 100 * time.Second
 
 // eventuallyWithin runs check until it succeeds, for limit at the most.
 func (in *installation) eventuallyWithin(limit time.Duration, what string, check func() error) {
@@ -243,6 +294,9 @@ func (in *installation) request(method, url string, body any, headers map[string
 	raw, err := json.Marshal(body)
 	if err != nil {
 		in.t.Fatal(err)
+	}
+	if queues(method, url, raw) {
+		in.awaitConsumers()
 	}
 	req, err := http.NewRequest(method, url, bytes.NewReader(raw))
 	if err != nil {

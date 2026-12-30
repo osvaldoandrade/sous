@@ -113,8 +113,9 @@ services:
       tikti:
         condition: service_healthy
 
-  # Creates the tenants and their API keys in Tikti, writes the configuration
-  # of Sous, and waits for the database and the queue.
+  # Creates the tenants, their API keys and the accounts of their consumers
+  # in Tikti, writes the configuration of Sous, and waits for the database
+  # and the queue.
   setup:
     <<: *setup
     command: ["identities"]

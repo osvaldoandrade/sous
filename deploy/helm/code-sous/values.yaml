@@ -46,15 +46,31 @@ appArmorProfile:
 terminationGracePeriodSeconds: 40
 
 # Secret with the Tikti API key of the tenant reserved for this installation's
-# own codeQ queues. The services read it as CS_CODEQ_CREDENTIAL. The key
-# needs the scope codeq:schedules:manage besides the worker scopes
-# (codeq:claim, codeq:heartbeat, codeq:nack, codeq:result): the schedules of
-# all tenants are kept on those queues. A key that has codeq:admin instead
-# works too. A token of this key is also how the Deployments recognize each
-# other.
+# own codeQ queues. The services read it as CS_CODEQ_CREDENTIAL. With its
+# token they create tasks and keep the schedules: the key needs the scope
+# codeq:schedules:manage, because the schedules of all tenants are kept on
+# those queues. A key that has codeq:admin instead works too. A token of this
+# key is also how the Deployments recognize each other.
 codeqCredentialSecret:
   name: cs-codeq
   key: credential
+
+# Secret with the account that the consumers of the installation's queues sign
+# in to Tikti with: the e-mail address and the password of an account of the
+# tenant of the key above, as address:password. codeQ lets a token work on
+# tasks only when it lists their commands, and Tikti writes that list only
+# into the token it exchanges for a sign-in. Only the invoker consumes, so
+# only its Deployment reads it, as CS_CODEQ_WORKER_ACCOUNT.
+codeqWorkerAccountSecret:
+  name: cs-codeq-worker
+  key: account
+
+# Secret with the API key of the Tikti installation, which Tikti asks of
+# whoever signs an account in. Only the invoker's Deployment reads it, as
+# CS_TIKTI_API_KEY.
+tiktiApiKeySecret:
+  name: cs-tikti
+  key: api_key
 
 # Secret with the Tikti API key that opens this installation's tables in
 # CefasDB. The services read it as CS_CEFASDB_CREDENTIAL.
@@ -100,15 +116,18 @@ config: |
     messaging:
       driver: codeq
       codeq:
-        # The codeQ whose Go clients this version of Sous is built with.
-        # Must trust the Tikti above.
+        # The codeQ whose Go clients this version of Sous is built with, or a
+        # later release of the same major version. It must trust the Tikti
+        # above for the audiences of its producers and of its workers.
         base_url: "http://codeq.default.svc.cluster.local:80"
         # The gRPC streams of that codeQ (its workerStreamAddr and
         # producerStreamAddr). Left out, the HTTP API at base_url does the
         # work of both.
         worker_stream_addr: "codeq.default.svc.cluster.local:9091"
         producer_stream_addr: "codeq.default.svc.cluster.local:9092"
-        # The credential comes from the Secret named in codeqCredentialSecret.
+        # The credential comes from the Secret named in codeqCredentialSecret,
+        # and the account of the consumers from the one named in
+        # codeqWorkerAccountSecret.
   cs_control:
     http:
       addr: :8080

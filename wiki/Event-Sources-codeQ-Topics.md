@@ -16,7 +16,7 @@ The manifest lists the topics a function may publish to, literally or with a tra
 cs.codeq.publish("orders.created", { order: 42 });
 ```
 
-The message goes to the queue of the tenant the function runs for, with that tenant's codeQ credential. Any consumer of the tenant can read it there, inside or outside Sous. If the tenant has no credential the call throws `CS_CODEQ_NOT_CONNECTED`; [Enabled Services: codeQ](Enabled-Services-codeQ) explains how to connect a tenant.
+The message goes to the queue of the tenant the function runs for, with the token of that tenant's codeQ API key (its secret `codeq/credential`). Any consumer of the tenant can read it there, inside or outside Sous. If the tenant has no key the call throws `CS_CODEQ_NOT_CONNECTED`; [Enabled Services: codeQ](Enabled-Services-codeQ) explains how to connect a tenant.
 
 Topics starting with `cs.` belong to the platform and are refused.
 
@@ -36,7 +36,7 @@ The function receives the message as its event: the decoded JSON of the message 
 - **One subscription per topic.** Two would split the messages between them, so a second one on the same topic is refused with `409 CS_ALREADY_EXISTS`, also when both are created at the same time.
 - **Filter.** `<path> == "<value>"` or `<path> != "<value>"`, where the path looks into the body (`body.kind`, or just `kind`) or the envelope (`event.type`). A message that does not match is not handed to the function. Its task is answered with `{"skipped":"filter"}`, so that it does not come back. An empty filter matches everything.
 - **Mode.** `ordered` handles one message at a time in each invoker process. `unordered` handles up to `max_concurrency` in each. Neither guarantees a global order: several invoker processes consume at once, and a message that failed, or that found no room in the invoker, comes back later, after messages that were sent after it.
-- **This version.** The subscription is stored and its messages wait on the topic: the codeQ that Sous needs refuses the consumers of the invoker, which work with the token of the tenant's API key ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
+- **Credential.** The invoker consumes the topic as an account of the tenant, which it reads from the tenant's secret `codeq/worker`. A tenant without it has its subscriptions stored and nothing consumed; [Enabled Services: codeQ](Enabled-Services-codeQ#the-account-of-the-consumers) explains what to store.
 - **Answer.** Whoever created the task reads, as the result of the task on codeQ, an object with `activation_id`, `request_id`, `status`, `duration_ms`, `result` (`statusCode`, `headers`, `body`) and `error`. A task whose function succeeded is completed. A task whose function failed for good is marked failed, with the same object as its result.
 - **Delivery.** Delivery is at least once. The activation ID follows from the subscription and the ID of the task, so a message that is delivered again, for example because the invoker died before codeQ learned the answer, continues the same invocation: if it had finished, the stored outcome answers the task and the function does not run a second time. The lease of the message is renewed while the function runs, so a function that runs longer than the lease (60 seconds) still runs once.
 - **Failures.** A function that fails is run again only if the installation's retry policy says so. See "Retries and dead letters" below.

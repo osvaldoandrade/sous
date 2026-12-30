@@ -18,7 +18,7 @@ The Makefile target `make build` is the canonical way to produce the server and 
 
 ## Local dependencies
 
-Three services need to run alongside the server: CefasDB for storage, Tikti for identity, and codeQ for queued work. `make stack-up` builds them from what `hack/stack/versions.env` pins, a release of Tikti and of CefasDB and the codeQ whose Go clients Sous is built with, the one in `go.mod`, and runs them as local processes. No container runtime is needed.
+Three services need to run alongside the server: CefasDB for storage, Tikti for identity, and codeQ for queued work. `make stack-up` builds them from the releases pinned in `hack/stack/versions.env` and runs them as local processes. No container runtime is needed.
 
 Besides Go, `make stack-up` needs these tools on the `PATH`: `git`, `redis-server`, `openssl`, `curl` and `python3`.
 
@@ -28,9 +28,9 @@ CefasDB is the database of Sous. It holds functions, drafts, versions, aliases, 
 
 ### Tikti and codeQ
 
-codeQ is the task queue for the work that nobody waits for: API calls in async mode, the ticks of schedules, which codeQ's own cron produces, and the messages of the topics that functions subscribe to. The invoker leases this work, runs the function and answers the task. In this version that codeQ refuses the consumers of the invoker, so queued work is created and waits ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)). An invocation whose caller waits, such as an HTTP request, does not pass through codeQ. Tikti issues the access tokens that the CLI presents to Sous and that Sous presents to codeQ and CefasDB. The topics and messages are documented under [codeQ Topics](Event-Sources-codeQ-Topics).
+codeQ is the task queue for the work that nobody waits for: API calls in async mode, the ticks of schedules, which codeQ's own cron produces, and the messages of the topics that functions subscribe to. The invoker leases this work, runs the function and answers the task. An invocation whose caller waits, such as an HTTP request, does not pass through codeQ. Tikti issues the access tokens that the CLI presents to Sous and that Sous presents to codeQ and CefasDB. The topics and messages are documented under [codeQ Topics](Event-Sources-codeQ-Topics).
 
-Tikti listens on `127.0.0.1:18081` and codeQ on `127.0.0.1:18082`, with its gRPC streams for workers and producers on `18085` and `18086`. The stack also starts a Redis on port 16379, which is Tikti's own storage. Topics need no setup; a topic exists as soon as something publishes to it.
+Tikti listens on `127.0.0.1:18081` and codeQ on `127.0.0.1:18082`. The stack also starts a Redis on port 16379, which is Tikti's own storage. Topics need no setup; a topic exists as soon as something publishes to it.
 
 ## A Tikti tenant and bearer token
 
@@ -40,7 +40,7 @@ Every authenticated request that reaches the control plane or the HTTP gateway c
 
 `make stack-up` provides this for local development. It creates the tenant `acme-dev` and a user whose tokens carry the actions the developer plans to exercise — `cs:function:create`, `cs:function:publish`, `cs:function:invoke:http`, and so on, as described in [Tikti IAM](Enabled-Services-Tikti-IAM). `make stack-token` prints an access token for that user. `make stack-up` also writes an API key of the tenant, with the same actions, to `.stack/run/sous-acme-dev.credential`; the CLI logs in with that key.
 
-A team that already operates Tikti centrally can use it instead: set `plugins.authn.tikti.issuer_url` and `audience` to the team's installation, and have an administrator of a tenant there create an API key for that audience. CefasDB and codeQ must then trust the same Tikti.
+A team that already operates Tikti centrally can use it instead: set `plugins.authn.tikti.issuer_url` and `audience` to the team's installation, and have an administrator of a tenant there create an API key for that audience. CefasDB and codeQ must then trust the same Tikti, and the server needs its own credentials there, which [codeQ](Enabled-Services-codeQ#creating-the-credentials) and [CefasDB](Enabled-Services-CefasDB) describe.
 
 The CLI command `cs auth login --credential-file <file>` exchanges the key for an access token at Tikti, asks the control plane whether it accepts the token, and then stores the session in `auth.json` under the user's configuration directory (`$XDG_CONFIG_HOME/code-sous/` on Linux, `~/Library/Application Support/code-sous/` on macOS) for reuse by subsequent commands. The CLI replaces the token before it expires. The key and the token are held only on the developer's workstation, in a file that only the user can read; the key goes only to Tikti, and the server never persists the token.
 
@@ -83,8 +83,6 @@ Before starting the stack, a developer should confirm that nothing on the workst
 - `18082` — codeQ.
 - `18083` — CefasDB (gRPC).
 - `18084` — CefasDB (HTTP).
-- `18085` — codeQ's stream for workers.
-- `18086` — codeQ's stream for producers.
 - `8080` — the control plane's HTTP API.
 - `8081` — the HTTP gateway.
 - `8082` — the invoker: health, metrics, and the internal endpoint that the other roles call when the invoker runs in another process.
@@ -126,7 +124,7 @@ make stack-config
 
 `make stack-reset` stops the stack and removes `.stack/run`, which wipes the functions, versions and activations, the queues, the accounts and their keys. The API key of the CLI is one of those keys, so log in again with the new credential file afterwards. The Sous server itself keeps no on-disk state.
 
-A stack that was created by an older version of `hack/stack/stack.sh` must be reset once, because its `sous` client in Tikti does not accept API keys; `make stack-up` says so when that is the case. A stack that was created before Sous moved to codeQ v0.6 must be reset as well: the client of its API key for the installation's queues does not allow the scope `codeq:schedules:manage`, which the key now has in place of `codeq:admin`, and Tikti cannot change a client. `make stack-up` stops and says that Tikti gave no API key. A stack that was created before Sous moved to codeQ's Go clients must be reset too: the codeQ it builds now does not take the data of the one before.
+A stack that was created by an older version of `hack/stack/stack.sh` must be reset once, because its `sous` client in Tikti does not accept API keys; `make stack-up` says so when that is the case. A stack that was created before Sous moved to codeQ's Go clients must be reset as well: the codeQ it builds now does not take the data of the one before, and the clients of its codeQ keys in Tikti allow other scopes than the keys now have, which Tikti cannot change. `make stack-up` stops and says that Tikti gave no API key.
 
 After that, the workstation is ready for the server described in [Developers Getting Started](Developers-Getting-Started). The next page, [Developers Using Sous](Developers-Using-Sous), explains the mental model behind the addressing scheme and identity flow before the first function is published.
 

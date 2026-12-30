@@ -5,9 +5,7 @@ The local stack is what Sous runs against on a developer's machine: Tikti (ident
 - **As processes**, with `make stack-up`. Nothing here needs a container runtime. The Sous server (`cs-server`) is not part of this stack: it runs as a host process built from `cmd/cs-server`, so a change takes a `make build` and a restart. This is the stack the tests of `make test-stack` run against, and the one to use while changing Sous.
 - **As containers**, with `make compose-up`, which also builds and runs the Sous server. This is the shortest way to a running Sous; see [With containers](#with-containers).
 
-Both create the same tenants and keys with the same script, hack/stack/stack.sh. Production runs Sous as container images on Kubernetes; see [Operators: Deployment (Kubernetes)](Operators-Deployment-Kubernetes).
-
-On both, the calls whose callers wait work: publishing a function, `cs invoke`, the gateway. Queued work, which is an invocation with `--async`, the ticks of a schedule and the messages of a subscription, is created and not run in this version: the codeQ that Sous needs refuses the consumers of the invoker ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
+Both create the same tenants, keys and accounts with the same script, hack/stack/stack.sh. Production runs Sous as container images on Kubernetes; see [Operators: Deployment (Kubernetes)](Operators-Deployment-Kubernetes).
 
 Sous does not start without an identity provider, a database and a queue, and it has no in-memory substitute for any of them, so local development uses the real ones. The optional dependencies are left out: secrets come from the `memory` driver instead of Vault, audit events go to stdout, and Cadence is needed only for Cadence triggers.
 
@@ -24,7 +22,7 @@ Sous does not start without an identity provider, a database and a queue, and it
 
 CefasDB runs as it should in production, as one node with `-fsync`, and accepts only tokens of the local Tikti. See [CefasDB](Enabled-Services-CefasDB).
 
-The script also creates three tenants in Tikti: `sous-platform`, which holds the installation's credentials for CefasDB and codeQ (the codeQ key with the scope `codeq:schedules:manage`, which schedules need), and the development tenants `acme-dev` and `globex-dev`, each with a credential for its own codeQ queues. A development user belongs to `acme-dev` and holds the scopes Sous checks, except the one for rotating signing keys. An API key of `acme-dev` with the same scopes is written to `.stack/run/sous-acme-dev.credential`; it is what logs the CLI in:
+The script also creates three tenants in Tikti: `sous-platform`, which holds the installation's credentials for CefasDB and codeQ (the codeQ key with the scope `codeq:schedules:manage`, which schedules need), and the development tenants `acme-dev` and `globex-dev`, each with the credentials for its own codeQ queues. For codeQ each of the three has two: an API key, with which tasks are created, and the account its consumers sign in with, for which the script creates the client `codeq-worker` in the tenant. The account is the user of the tenant that the stack has, and is written, as `address:password`, to `.stack/run/codeq-<tenant>.worker`. [codeQ](Enabled-Services-codeQ#creating-the-credentials) says why there are two. A development user belongs to `acme-dev` and holds the scopes Sous checks, except the one for rotating signing keys. An API key of `acme-dev` with the same scopes is written to `.stack/run/sous-acme-dev.credential`; it is what logs the CLI in:
 
 ```sh
 ./bin/cs auth login --credential-file .stack/run/sous-acme-dev.credential
@@ -34,7 +32,7 @@ Everything the script generates (sources, binaries, data, logs, keys) is under `
 
 - `make stack-config`: writes a Sous configuration for the running stack and prints its path.
 - `make stack-token`: prints an access token of the development user for `acme-dev`, valid for an hour. Once the CLI is logged in, `./bin/cs auth token` prints one of the API key.
-- `make test-stack`: runs the tests that need the real services. They start Sous themselves, in one process and with the roles in separate processes, and fail, rather than skip, when the stack is not up. Those that queue work do not pass in this version, for the reason above.
+- `make test-stack`: runs the tests that need the real services. They start Sous themselves, in one process and with the roles in separate processes, and fail, rather than skip, when the stack is not up.
 - `make test-stack-long`: runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart of Sous in the middle.
 - `make bench-sync`: measures the latency of a synchronous web call through the gateway on the running stack, with functions in processes of their own, with functions inside the invoker, with the invoker apart from the gateway, and with a function whose durability is `async`, and the time of one durable write, and prints p50, p95 and p99. `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first layout, is above a limit, and `SOUS_BENCH_MAX_ASYNC_P95_MS` the same for the function whose durability is `async`.
 - `make stack-down`: stops the four processes and keeps their data.
@@ -76,11 +74,13 @@ A process without the `invoker` role refuses to start without `cs_invoker_pool.u
 `make stack-config` copies config.example.yaml, sets the addresses of the running stack and adds the codeQ credentials and the Cadence domains of the development tenants. The settings that tie the server to the stack are:
 
 - `plugins.authn.tikti.issuer_url: http://127.0.0.1:18081` and `audience: sous`
+- `plugins.authn.tikti.api_key_file`: the API key of the stack's Tikti itself, which the consumers of codeQ need to sign in
 - `plugins.persistence.cefasdb.addr: 127.0.0.1:18083`
 - `plugins.persistence.cefasdb.credential_file`: the API key of `sous-platform` for CefasDB
 - `plugins.messaging.codeq.base_url: http://127.0.0.1:18082`, `worker_stream_addr: 127.0.0.1:18085` and `producer_stream_addr: 127.0.0.1:18086`
 - `plugins.messaging.codeq.credential_file`: the API key of `sous-platform` for codeQ
-- `plugins.secrets.driver: memory`, with `acme-dev/codeq/credential` and `globex-dev/codeq/credential` in the seed
+- `plugins.messaging.codeq.worker.account_file`: the account of `sous-platform` that the consumers of the installation's queues sign in with
+- `plugins.secrets.driver: memory`, with the key (`codeq/credential`) and the account (`codeq/worker`) of `acme-dev` and of `globex-dev` in the seed
 - `cs_cadence_poller.tenant_domains`: `acme-dev` has `sous-test`, the domain that `make cadence-up` registers, and `admin-dev` has `sous-admin-test`
 - `plugins.audit.sink: stdout`
 
@@ -94,11 +94,11 @@ The same file lets the CLI run a function on the developer's machine against the
 ./bin/cs fn test examples/hello --stack .stack/run/sous.yaml --tenant acme-dev
 ```
 
-The function runs in the process of `cs`, as `acme-dev`: its `cs.kv` calls read and write the keys that the deployed functions of `acme-dev` see, and its `cs.codeq.publish` calls put messages on the topics of `acme-dev`, which a subscription of a running Sous then handles. `cs` reads from the file what the server reads: where CefasDB and codeQ are, the installation's credentials for them, and the codeQ credentials of the tenants. See [`cs fn test`](Developers-CLI#on-the-services-of-a-stack---stack). This works with the stack as processes. The Compose stack does not publish its CefasDB and its codeQ to the host, and keeps its configuration in a volume, so a function is tested there deployed.
+The function runs in the process of `cs`, as `acme-dev`: its `cs.kv` calls read and write the keys that the deployed functions of `acme-dev` see, and its `cs.codeq.publish` calls put messages on the topics of `acme-dev`, which a subscription of a running Sous then handles. `cs` reads from the file what the server reads: where CefasDB and codeQ are, the installation's API keys for them, and the codeQ keys of the tenants. It consumes nothing, so it does not sign in as the account of any consumer. See [`cs fn test`](Developers-CLI#on-the-services-of-a-stack---stack). This works with the stack as processes. The Compose stack does not publish its CefasDB and its codeQ to the host, and keeps its configuration in a volume, so a function is tested there deployed.
 
 ## Health checks
 
-`make stack-up` returns only when Tikti, CefasDB and codeQ answer. Once Sous runs, each role serves `/healthz`, `/readyz` and `/metrics` on its own port, and `/readyz` tells whether the role can use all three services. It returns 200 only when CefasDB and codeQ both accept the installation's credentials, which Tikti has to exchange for tokens:
+`make stack-up` returns only when Tikti, CefasDB and codeQ answer. Once Sous runs, each role serves `/healthz`, `/readyz` and `/metrics` on its own port, and `/readyz` tells whether the role can use all three services. It returns 200 only when CefasDB and codeQ both accept the tokens of the installation's API keys, which Tikti has to issue. It does not say whether the consumers of the invoker have signed in: that is in the log of the server (see [codeQ](Enabled-Services-codeQ#troubleshooting)).
 
 ```sh
 for port in 8080 8081 8082; do curl -s "http://localhost:$port/readyz"; echo; done
@@ -118,9 +118,7 @@ This removes the functions, activations, queues, schedules, accounts and generat
 
 A stack created before the CLI logged in with an API key has a `sous` client in Tikti that cannot have keys, and Tikti has no way to change a client. `make stack-up` says so and asks for this reset.
 
-A stack created before Sous moved to codeQ v0.6 has a codeQ client for `sous-platform` in Tikti that does not allow the scope `codeq:schedules:manage`, which the script now gives the installation's key in place of `codeq:admin`. Tikti cannot change a client, so the setup step stops and says that Tikti gave no API key. Such a stack needs the same reset.
-
-A stack created before Sous moved to codeQ's Go clients needs it too: the codeQ it builds now does not take the data of the one it built before.
+A stack created before Sous moved to codeQ's Go clients needs the same reset, for two reasons. The codeQ it builds now does not take the data of the one it built before. And its codeQ clients in Tikti allow other scopes than the script now gives the keys: Tikti cannot change a client, so the setup step stops and says that Tikti gave no API key.
 
 ## Troubleshooting
 
@@ -128,7 +126,7 @@ A stack created before Sous moved to codeQ's Go clients needs it too: the codeQ 
 
 **A second stack on the same machine**: give it ports of its own, as above, and a directory of its own with `SOUS_STACK_DIR`, which takes the place of `.stack`. The two then share nothing.
 
-**Queued work does not run**: the log of the server says `cannot consume topic ... retrying:` and ends with `forbidden: the token has no eventTypes`. This is the state of this version on the codeQ it needs, not a fault of the stack: see [codeQ](Enabled-Services-codeQ#the-consumers-are-refused).
+**Queued work does not start for a minute**: the log of the server says `Tikti allows no more sign-ins for now`. Tikti takes five sign-ins a minute from one address, and on a developer's machine everything has the same one: `make stack-up` signs in the users it creates, and every `cs-server` that starts signs in the account of its consumers, and that of each tenant with an enabled subscription. The server waits a minute and signs in again by itself; calls whose callers wait are not held up. See [What Tikti allows an account](Enabled-Services-codeQ#what-tikti-allows-an-account).
 
 **The first run fails while building**: `make stack-up` needs access to GitHub and to the Go module proxy until the binaries are built.
 
@@ -161,14 +159,14 @@ make compose-login    # log ./bin/cs in as acme-dev
 | --- | --- | --- |
 | `sous` | `127.0.0.1:8080` (control plane), `127.0.0.1:8081` (HTTP gateway) | this checkout |
 | `tikti` | `127.0.0.1:18081` | the pinned Tikti release |
-| `cefasdb`, `codeq`, `redis` | not published | the pinned CefasDB release and the codeQ of `go.mod`, which answers `GET /version` with what it was built from; Redis from its public image |
+| `cefasdb`, `codeq`, `redis` | not published | the pinned CefasDB release and the codeQ of `go.mod`; Redis from its public image |
 | `prepare`, `setup` | run once and exit | this checkout and the pinned Tikti release |
 
 The container `sous` runs the server with its default roles: control plane, HTTP gateway and invoker in one process. Its image, built from deploy/codecloud-local.Dockerfile, contains only `/app/cs-server`; the roles of a container are chosen by its arguments. The invoker's port 8082 is not published. The function processes are `/app/cs-server` started again by the invoker, in the same container, and they count against its memory; the container sets no memory limit. The image has no `python3`, so cs-python functions do not run in it.
 
-`prepare` and `setup` run hack/stack/stack.sh in a container. The first writes the secrets and the configuration of Tikti and codeQ before they start. The second creates the tenants and their API keys in Tikti, writes the configuration of Sous, and waits for CefasDB and codeQ, so that Sous starts with everything in place. What they write is in the volume `stack`, readable only by the user the services run as. Nothing secret is in the compose file or in an image. The `cadence` role is not started in this stack, since there is no Cadence in it.
+`prepare` and `setup` run hack/stack/stack.sh in a container. The first writes the secrets and the configuration of Tikti and codeQ before they start. The second creates the tenants, their API keys and the accounts of their consumers in Tikti, writes the configuration of Sous, and waits for CefasDB and codeQ, so that Sous starts with everything in place. What they write is in the volume `stack`, readable only by the user the services run as. Nothing secret is in the compose file or in an image. The `cadence` role is not started in this stack, since there is no Cadence in it.
 
-Tokens name Tikti by the address it has on the host, `http://127.0.0.1:18081`, because that is where the CLI reaches it. Inside the Compose network that address leads nowhere, so each service is told the issuer and, separately, where to fetch the keys: `plugins.authn.tikti.jwks_url` and the two `token_url` settings in the configuration of Sous, and the matching settings of CefasDB and codeQ. An installation whose Tikti has one address for everyone needs none of this.
+Tokens name Tikti by the address it has on the host, `http://127.0.0.1:18081`, because that is where the CLI reaches it. Inside the Compose network that address leads nowhere, so each service is told the issuer and, separately, where to reach Tikti: `plugins.authn.tikti.jwks_url`, the two `token_url` settings and `plugins.messaging.codeq.worker.accounts_url` in the configuration of Sous, and the matching settings of CefasDB and codeQ. An installation whose Tikti has one address for everyone needs none of this.
 
 The other targets are:
 

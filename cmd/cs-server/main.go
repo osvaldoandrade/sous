@@ -81,6 +81,13 @@ func run(configPath, rolesFlag string) error {
 	if err != nil {
 		return err
 	}
+	// Only the invoker works on the queues, and only it needs what a
+	// consumer signs in with.
+	if slices.Contains(wanted, roles.Invoker) {
+		if err := cfg.Plugins.ValidateConsumers(); err != nil {
+			return err
+		}
+	}
 	// The first signal asks the roles to stop: they take no new work and let
 	// what is in flight finish. A second one ends the process at once.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

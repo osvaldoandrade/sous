@@ -1,7 +1,6 @@
 package codeq
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +17,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 )
@@ -213,9 +211,10 @@ func TestATaskThatIsNoMessageFailsForGood(t *testing.T) {
 	}
 }
 
-// A tenant's queues are reached with the tenant's own API key. A message of
-// one tenant never reaches the consumer of another, and a consumer of a
-// tenant's topic takes what any producer of the tenant put there.
+// A tenant's queues are reached with the tenant's own credentials: its API
+// key to publish and its account to consume. A message of one tenant never
+// reaches the consumer of another, and a consumer of a tenant's topic takes
+// what any producer of the tenant put there.
 func TestTenantsStayApart(t *testing.T) {
 	platformTenant, acme, globex := tenantOf(t, "platform"), tenantOf(t, "acme"), tenantOf(t, "globex")
 	p := newProvider(t, platformTenant, []string{acme, globex})
@@ -258,24 +257,29 @@ func TestTenantsStayApart(t *testing.T) {
 		t.Fatalf("another message: %+v", g)
 	case <-time.After(300 * time.Millisecond):
 	}
+	// The tokens of the consumers are of their own tenants and list the
+	// command each of them claims, with what a consumer does.
+	for _, tenant := range []string{acme, globex} {
+		exchanged := world.identity.exchanged(tenant)
+		if len(exchanged) != 1 || exchanged[0].audience != workerAudience || !slices.Equal(exchanged[0].events, []string{"orders"}) || !slices.Equal(exchanged[0].scopes, workerScopes) {
+			t.Fatalf("the token exchanges of %s = %+v", tenant, exchanged)
+		}
+	}
 }
 
 // A tenant can store any credential in its secrets. One of another tenant is
-// refused before it is used, and so are a missing tenant, a tenant without a
-// credential and the topics of the platform.
+// refused before it is used, and so are a missing tenant, a tenant without
+// credentials and the topics of the platform.
 func TestTenantQueuesFailClosed(t *testing.T) {
 	platformTenant, acme, globex := tenantOf(t, "platform"), tenantOf(t, "acme"), tenantOf(t, "globex")
 	p := newProvider(t, platformTenant, []string{acme}, func(c *config.Config) {
 		c.Plugins.Secrets.Memory.Seed[globex+"/"+TenantCredentialPath] = "tk_" + acme
+		c.Plugins.Secrets.Memory.Seed[globex+"/"+TenantWorkerPath] = "worker@roaming:pw"
 	})
 	ctx := within(t, 30*time.Second)
 	for name, tenant := range map[string]string{"another tenant's key": globex, "no credential": "nobody", "no tenant": " "} {
 		if err := p.Publish(ctx, "orders", tenant, "T", 1); codeOf(err) != cserrors.CSCodeQNotConnected {
 			t.Errorf("%s: publishing = %v, want %s", name, err, cserrors.CSCodeQNotConnected)
-		}
-		// A consumer asks for its token the same way, and gets none.
-		if _, err := p.tokens.of(tenantOwner(tenant))(ctx, ""); codeOf(err) != cserrors.CSCodeQNotConnected {
-			t.Errorf("%s: the token of a consumer = %v, want %s", name, err, cserrors.CSCodeQNotConnected)
 		}
 	}
 	if err := p.Publish(ctx, "cs.invoke", acme, "T", 1); codeOf(err) != cserrors.CSCodeQPublishFailed {
@@ -287,62 +291,108 @@ func TestTenantQueuesFailClosed(t *testing.T) {
 	if err := p.ConsumeTopic(ctx, " ", "orders", 1, nil); codeOf(err) != cserrors.CSCodeQSubFailed {
 		t.Errorf("consuming without a tenant = %v", err)
 	}
+	// The account in the secret of globex is of another tenant: its consumer
+	// gets no token and no task, and says why.
+	tokens, done := p.tokens.consumer(tenantOwner(globex), "orders")
+	defer done()
+	if _, err := tokens(ctx, ""); codeOf(err) != cserrors.CSCodeQNotConnected || !strings.Contains(err.Error(), "belongs to another tenant") {
+		t.Fatalf("the token of an account of another tenant = %v", err)
+	}
+	tokens, done = p.tokens.consumer(tenantOwner("nobody"), "orders")
+	defer done()
+	if _, err := tokens(ctx, ""); codeOf(err) != cserrors.CSCodeQNotConnected || !strings.Contains(err.Error(), TenantWorkerPath) {
+		t.Fatalf("the token of a tenant without an account = %v", err)
+	}
 }
 
-// codeQ lets a token work on tasks only when it names their commands. A
-// consumer whose token names none is refused, and goes on asking after waits
-// that grow: its log says what codeQ refused, once, and its tasks wait.
-// Creating tasks is not refused to the same token.
-func TestCodeQRefusesAConsumerWhoseTokenNamesNoCommands(t *testing.T) {
+// The consumers of an owner share its account: one sign-in serves them, and
+// their token lists the commands of all of them. A consumer that ends takes
+// its command out of the next token.
+func TestConsumersOfAnOwnerShareItsSignIn(t *testing.T) {
 	tenant := tenantOf(t, "platform")
-	p := newProvider(t, tenant, nil, func(c *config.Config) { c.Plugins.Messaging.CodeQ.Credential = "tk_" + tenant + ":plain" })
-	var log bytes.Buffer
-	var writing sync.Mutex
-	p.logger = observability.NewLoggerWithWriter("codeq", lockedWriter{&writing, &log})
+	p := newProvider(t, tenant, nil)
 	ctx := within(t, 30*time.Second)
-	if err := p.Ping(ctx); err != nil {
+	first, doneFirst := p.tokens.consumer(platform, "cs.invoke")
+	one, err := first(ctx, "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.PublishPlatform(ctx, "cs.refused", "acme", "T", 1); err != nil {
-		t.Fatalf("creating a task with a token that names no commands = %v", err)
+	second, doneSecond := p.tokens.consumer(platform, "cs.schedule")
+	defer doneSecond()
+	two, err := second(ctx, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	stop := consuming(t, func(ctx context.Context) error {
-		return p.ConsumePlatform(ctx, "cs.refused", 1, func(context.Context, messaging.Delivery) (messaging.Outcome, error) {
-			t.Error("a consumer that codeQ refuses got a task")
-			return messaging.Outcome{}, nil
-		})
-	})
-	said := func() string {
-		writing.Lock()
-		defer writing.Unlock()
-		return log.String()
+	if again, err := first(ctx, ""); err != nil || again != two || one == two {
+		t.Fatalf("the consumers do not share the token that lists both commands: %v", err)
 	}
-	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(said(), "cannot consume topic cs.refused of this installation"); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the log does not say that the consumer is refused: %s", said())
+	exchanged := world.identity.exchanged(tenant)
+	if len(exchanged) != 2 || !slices.Equal(exchanged[0].events, []string{"cs.invoke"}) || !slices.Equal(exchanged[1].events, []string{"cs.invoke", "cs.schedule"}) {
+		t.Fatalf("the token exchanges = %+v", exchanged)
+	}
+	if n := world.identity.signedIn(tenant); n != 1 {
+		t.Fatalf("%d sign-ins, want 1", n)
+	}
+	doneFirst()
+	p.tokens.account(platform).Replace("")
+	third, doneThird := p.tokens.consumer(platform, "cs.other")
+	defer doneThird()
+	if _, err := third(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if last := world.identity.exchanged(tenant); len(last) != 3 || !slices.Equal(last[2].events, []string{"cs.other", "cs.schedule"}) {
+		t.Fatalf("the token exchanges after a consumer ended = %+v", last)
+	}
+}
+
+// Tikti allows an account a few sign-ins in a minute. A consumer that meets
+// the limit leaves Tikti alone for as long as it asks, and says so.
+func TestAConsumerWaitsOutTheLimitOfSignIns(t *testing.T) {
+	tenant := tenantOf(t, "platform")
+	p := newProvider(t, tenant, nil)
+	ctx := within(t, 30*time.Second)
+	world.identity.mu.Lock()
+	world.identity.limited = 1
+	world.identity.mu.Unlock()
+	if err := p.Consumers(); err == nil {
+		t.Fatal("the consumers count as signed in before they asked for a token")
+	}
+	tokens, done := p.tokens.consumer(platform, "cs.invoke")
+	defer done()
+	for range 3 {
+		if _, err := tokens(ctx, ""); err == nil || !strings.Contains(err.Error(), "no more sign-ins") {
+			t.Fatalf("the token under the limit = %v", err)
 		}
 	}
-	// A second refusal, for the same reason, is not logged again.
-	time.Sleep(time.Second)
-	stop()
-	got := said()
-	if !strings.Contains(got, "eventTypes") || strings.Count(got, "cannot consume topic cs.refused") != 1 {
-		t.Fatalf("the log of a refused consumer:\n%s", got)
+	// The readiness of the invoker says so meanwhile.
+	if err := p.Consumers(); err == nil || !strings.Contains(err.Error(), "no more sign-ins") {
+		t.Fatalf("the consumers under the limit = %v", err)
 	}
-	t.Logf("the log of a refused consumer:\n%s", got)
-}
-
-// lockedWriter writes under a lock, for a log that a test reads while it is
-// written.
-type lockedWriter struct {
-	mu *sync.Mutex
-	to *bytes.Buffer
-}
-
-func (w lockedWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.to.Write(p)
+	signed := newProvider(t, tenant+"-b", nil)
+	other, doneOther := signed.tokens.consumer(platform, "cs.invoke")
+	defer doneOther()
+	if _, err := other(ctx, ""); err != nil || signed.Consumers() != nil {
+		t.Fatalf("consumers that got their token = %v, %v", err, signed.Consumers())
+	}
+	world.identity.mu.Lock()
+	limited := world.identity.limited
+	world.identity.mu.Unlock()
+	if limited != 0 || world.identity.signedIn(tenant) != 0 {
+		t.Fatalf("Tikti was asked again while it limited the sign-ins")
+	}
+	// A process without the account, or without the key of the Tikti
+	// installation, says what it lacks.
+	for name, change := range map[string]setup{
+		"plugins.messaging.codeq.worker.account": func(c *config.Config) { c.Plugins.Messaging.CodeQ.Worker.Account = "" },
+		"plugins.authn.tikti.api_key":            func(c *config.Config) { c.Plugins.AuthN.Tikti.APIKey = "" },
+	} {
+		without := newProvider(t, tenant, nil, change)
+		tokens, done := without.tokens.consumer(platform, "cs.invoke")
+		if _, err := tokens(ctx, ""); codeOf(err) != cserrors.CSCodeQNotConnected || !strings.Contains(err.Error(), name) {
+			t.Errorf("without %s: %v", name, err)
+		}
+		done()
+	}
 }
 
 // A consumer that is stopped takes no more tasks, and the one in hand runs

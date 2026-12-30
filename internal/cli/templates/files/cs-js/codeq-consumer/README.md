@@ -3,7 +3,9 @@ codeQ consumer that processes subscribed messages with idempotent state.
 ## Subscribe
 
 Publish the function, then subscribe it to a topic of your tenant. The tenant
-needs a codeQ credential in its secret `codeq/credential`.
+needs two codeQ credentials in its secrets: in `codeq/worker` the account with
+which the subscription consumes, as `address:password`, and in
+`codeq/credential` the API key with which the function publishes.
 
 ```
 curl -X POST "$API/v1/tenants/$TENANT/namespaces/default/subscriptions" \

@@ -1252,7 +1252,7 @@ The handler first registers the rule on codeQ and then stores the record. An
 interval schedule becomes the rule `@every <n>s`; a cron schedule passes its
 expression and its timezone through. A rule that codeQ refuses returns
 `400 CS_VALIDATION_FAILED` with codeQ's reason, and nothing is stored. When
-the installation's codeQ credential lacks the scope `codeq:schedules:manage`, the
+the installation's codeQ API key lacks the scope `codeq:schedules:manage`, the
 response is `503 CS_CODEQ_UNAVAILABLE` with a message that names the scope.
 The first tick of a new schedule comes at the first slot of its rule, not at
 creation. A name that is taken returns `409 CS_ALREADY_EXISTS` and leaves the
@@ -1489,8 +1489,9 @@ the invoker. The invoker reconciles the set of enabled bindings on a refresh
 interval (`cs_control.subscriptions.refresh_seconds`, 10 s by default) and,
 for each binding, takes the messages of the topic and runs the bound function
 once per matching message. The topic belongs to the tenant's own codeQ
-queues, which are read with the tenant's credential (the secret
-`codeq/credential`).
+queues, which are read with the token of the tenant's account (the secret
+`codeq/worker`). A tenant without it has its subscriptions stored, and
+nothing consumed.
 
 The function is the worker of the topic: what it returns answers the codeQ
 task. Whoever created the task reads, as its result, an object with

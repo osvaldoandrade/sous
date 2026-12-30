@@ -80,6 +80,17 @@ for url in "http://$control/readyz" "http://$gateway/readyz"; do
   die "the Sous under test was not ready at $url after 30 s"
 done
 
+# The scenarios that queue work give it seconds. Its consumers take it once
+# they are signed in, and Tikti, which signs in five accounts a minute from
+# one address, may make them wait for the next minute.
+for _ in $(seq 1 1500); do
+  curl -fsS "http://$invoker/readyz" 2>/dev/null | grep -q '^queue consumers: signed in$' && break
+  kill -0 "$pid" 2>/dev/null || die "the Sous under test stopped before its consumers were signed in"
+  sleep 0.1
+done
+curl -fsS "http://$invoker/readyz" 2>/dev/null | grep -q '^queue consumers: signed in$' \
+  || die "the consumers of the Sous under test were not signed in after 150 s"
+
 export SOUS_CONFORMANCE_BASE_URL="http://$control"
 export SOUS_CONFORMANCE_GATEWAY_URL="http://$gateway"
 export SOUS_CONFORMANCE_SUITE="$ROOT/sdk/conformance/scenarios.json"

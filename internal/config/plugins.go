@@ -34,11 +34,17 @@ type Plugins struct {
 			JWKSURL string `yaml:"jwks_url"`
 			// JWKSCacheSeconds is how long the key set is cached.
 			JWKSCacheSeconds int `yaml:"jwks_cache_seconds"`
+			// APIKey is the API key of the Tikti installation, which
+			// Tikti asks of whoever signs an account in or exchanges a
+			// sign-in for a token. The consumers of codeQ need it (see
+			// plugins.messaging.codeq.worker). APIKeyFile reads it from
+			// a file instead.
+			APIKey     string `yaml:"api_key"`
+			APIKeyFile string `yaml:"api_key_file"`
 			// Deprecated: token introspection is no longer used. The
 			// fields are still parsed so older files load.
 			IntrospectionURL string `yaml:"introspection_url"`
 			CacheTTLSeconds  int    `yaml:"cache_ttl_seconds"`
-			APIKey           string `yaml:"api_key"`
 		} `yaml:"tikti"`
 	} `yaml:"authn"`
 	Persistence struct {
@@ -73,21 +79,38 @@ type Plugins struct {
 			// WorkerStreamAddr and ProducerStreamAddr are the gRPC
 			// streams of codeQ (its workerStreamAddr and
 			// producerStreamAddr), as host:port. The consumers take
-			// their tasks from the first, and the tasks of the
-			// installation's queues are created over the second.
-			// Without one, the HTTP API at BaseURL does its work.
+			// their tasks from the first, and the invocations nobody
+			// waits for are created over the second. Without one, the
+			// HTTP API at BaseURL does its work.
 			WorkerStreamAddr   string `yaml:"worker_stream_addr"`
 			ProducerStreamAddr string `yaml:"producer_stream_addr"`
 			// TokenURL is Tikti's OAuth 2.0 token endpoint, where API
-			// keys are exchanged for the access tokens codeQ accepts.
-			// It defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token.
+			// keys are exchanged for the access tokens with which
+			// codeQ lets a producer create tasks. It defaults to
+			// <plugins.authn.tikti.issuer_url>/v1/oauth2/token.
 			TokenURL string `yaml:"token_url"`
 			// Credential is a Tikti API key of the tenant reserved for
 			// this installation's own queues. CredentialFile reads it
 			// from a file instead.
 			Credential     string `yaml:"credential"`
 			CredentialFile string `yaml:"credential_file"`
-			Topics         struct {
+			// Worker is how the consumers get their tokens. codeQ lets a
+			// token work on tasks only when it lists their commands, in
+			// the claim eventTypes, and Tikti writes that claim only
+			// into the token it exchanges for the sign-in of an account.
+			Worker struct {
+				// AccountsURL is Tikti's accounts API, where an
+				// account signs in and exchanges the sign-in. It
+				// defaults to <plugins.authn.tikti.issuer_url>/v1/accounts.
+				AccountsURL string `yaml:"accounts_url"`
+				// Account is the e-mail address and the password, as
+				// address:password, of an account of the tenant
+				// reserved for this installation. AccountFile reads
+				// it from a file instead.
+				Account     string `yaml:"account"`
+				AccountFile string `yaml:"account_file"`
+			} `yaml:"worker"`
+			Topics struct {
 				Invoke    string `yaml:"invoke"`
 				DLQInvoke string `yaml:"dlq_invoke"`
 				// Schedule is where codeQ puts the ticks of schedules.
@@ -153,6 +176,9 @@ func syncPluginConfig(cfg *Config) {
 	codeq := &cfg.Plugins.Messaging.CodeQ
 	if codeq.TokenURL == "" {
 		codeq.TokenURL = tokenURL
+	}
+	if issuer := strings.TrimRight(cfg.Plugins.AuthN.Tikti.IssuerURL, "/"); codeq.Worker.AccountsURL == "" && issuer != "" {
+		codeq.Worker.AccountsURL = issuer + tikti.AccountsPath
 	}
 	if codeq.Topics.Invoke == "" {
 		codeq.Topics.Invoke = "cs.invoke"
@@ -291,6 +317,27 @@ func (p Plugins) validateMessaging() error {
 	default:
 		return fmt.Errorf("unsupported messaging plugin driver: %s", p.Messaging.Driver)
 	}
+}
+
+// ValidateConsumers checks what only a process that works on the queues
+// needs, the invoker: the account that its consumers sign in with, and the
+// API key of the Tikti installation, which the sign-in takes. The processes
+// that only create tasks start without them, and need not hold them.
+func (p Plugins) ValidateConsumers() error {
+	if p.Messaging.Driver != "codeq" {
+		return nil
+	}
+	worker := p.Messaging.CodeQ.Worker
+	if strings.TrimSpace(worker.AccountsURL) == "" {
+		return errors.New("plugins.messaging.codeq.worker.accounts_url is required")
+	}
+	if strings.TrimSpace(worker.Account) == "" && strings.TrimSpace(worker.AccountFile) == "" {
+		return errors.New("plugins.messaging.codeq.worker.account or account_file is required: the e-mail address and the password, as address:password, of an account of the tenant reserved for this installation")
+	}
+	if strings.TrimSpace(p.AuthN.Tikti.APIKey) == "" && strings.TrimSpace(p.AuthN.Tikti.APIKeyFile) == "" {
+		return errors.New("plugins.authn.tikti.api_key or api_key_file is required: the API key of the Tikti installation, with which the consumers of codeQ get their tokens")
+	}
+	return nil
 }
 
 func (p Plugins) validateSecrets() error {

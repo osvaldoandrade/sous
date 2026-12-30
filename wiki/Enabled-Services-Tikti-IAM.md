@@ -101,7 +101,7 @@ When the invoker runs in a process of its own (`cs-server --roles invoker`), the
 
 Every process of an installation is configured with the installation's API key for codeQ (`plugins.messaging.codeq.credential`), a key of the tenant that is reserved for the installation. The sender shows an access token of that key. The invoker accepts a bearer token when it is signed by the configured Tikti, has not expired, and carries the same tenant (`tid`) and the same audience as the invoker's own token of that key. The code is in `internal/invoke/installation.go`.
 
-A user's access token for Sous has another audience and another tenant, and a tenant's own codeQ key has another tenant, so both are refused. The check grants nothing new: whoever holds a token of the installation's key can already put invocations for any tenant on the installation's queue. See [codeQ](Enabled-Services-codeQ) for how that key is created.
+A user's access token for Sous has another audience and another tenant, a tenant's own codeQ key has another tenant, and the token with which the invoker's consumers work on codeQ has another audience, `codeq-worker`, so all three are refused. The check grants nothing new: whoever holds a token of the installation's key can already put invocations for any tenant on the installation's queue. See [codeQ](Enabled-Services-codeQ) for how that key is created.
 
 ## Local stack
 

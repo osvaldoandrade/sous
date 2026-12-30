@@ -99,6 +99,15 @@ type Schedule struct {
 	Outdated bool
 }
 
+// ConsumerReporter is a Provider whose consumers need a token of their own
+// to take work, and that says whether they have it.
+type ConsumerReporter interface {
+	// Consumers returns nil once the consumers of the installation's queues
+	// that run have the token they work with, and until then why they have
+	// none: they did not ask yet, or the identity provider gave them none.
+	Consumers() error
+}
+
 // Provider is the asynchronous side of Sous: the work that nobody waits for.
 // It distinguishes two kinds of queue, and no call can cross from one to the
 // other:
@@ -118,8 +127,8 @@ type Provider interface {
 	Close() error
 
 	// Ping reports whether the queue is reachable and accepts the
-	// installation's credential. Whether the queue lets the consumers work
-	// with it is theirs to find out: they say so in the log when it does not.
+	// installation's credential. It does not ask for the token of a consumer:
+	// the consumers do, and say so in the log when they get none.
 	Ping(ctx context.Context) error
 
 	Publish(ctx context.Context, topic, tenant, typ string, body any) error

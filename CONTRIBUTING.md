@@ -72,12 +72,6 @@ them as local processes, and `make test-stack` runs the tests that need
 them. See [Local Stack](wiki/Operators-Deployment-Docker-Compose.md) for
 both ways.
 
-On both, calls that wait for their answer work. Queued work (an invocation
-with `--async`, a schedule, a subscription) is created and not run in this
-version, and the tests of `make test-stack` that queue work fail: the codeQ
-that Sous needs refuses its consumers. See
-[codeQ](wiki/Enabled-Services-codeQ.md#the-consumers-are-refused).
-
 ## 3. Make the change
 
 - **Keep a pull request to one change**, and describe the problem it

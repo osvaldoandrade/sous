@@ -30,52 +30,110 @@ import (
 
 // The tests of this package run against a codeQ in the process of the test,
 // the server of the module that go.mod names, and against an identity
-// provider that issues tokens for API keys the way Tikti does.
+// provider that issues tokens the way Tikti does. What Tikti itself answers
+// is covered by stack_test.go.
 
-// identity plays Tikti. It gives a token to the API key tk_<tenant>, with
-// the scopes of a consumer and those after a colon, if there are any
-// (tk_<tenant>:<scope>,<scope>). It is also how codeQ learns whose a token
-// is and what it carries.
-//
-// codeQ lets a token work on tasks only when it names their commands, in the
-// claim eventTypes. The tokens of this identity provider name every command,
-// so that what the driver does with a task can be tested. The token of the
-// key tk_<tenant>:plain names none, as a token of a Tikti API key does: what
-// becomes of its consumer is a test of its own.
+// installationKey is the API key of the identity provider's installation.
+const installationKey = "installation-key"
+
+// identity plays Tikti. It gives the token of the audience of codeQ's
+// producers to the API key tk_<tenant>, with the scopes after its second
+// colon if there are any (tk_<tenant>:<scope>,<scope>). It signs the account
+// worker@<tenant> in with the password "pw", and exchanges the sign-in for a
+// token that lists event types. It is also how codeQ learns whose a token is.
 type identity struct {
 	url string
 
 	mu     sync.Mutex
 	issued map[string]*auth.Claims
+	// signIns and exchanges are the requests of accounts that were answered
+	// with a token, and limited makes the next sign-ins fail with a limit.
+	signIns   []string
+	exchanges []exchange
+	limited   int
 }
 
-// consumerScopes are what a consumer does with a task.
-var consumerScopes = []string{"codeq:claim", "codeq:heartbeat", "codeq:nack", "codeq:result"}
+// exchange is one token exchange that the identity provider answered.
+type exchange struct {
+	tenant, audience string
+	scopes, events   []string
+}
 
 func (i *identity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	if r.Method+" "+r.URL.Path != "POST /v1/oauth2/token" {
+	switch r.Method + " " + r.URL.Path {
+	case "POST /v1/oauth2/token":
+		form, _ := url.ParseQuery(string(body))
+		tenant, scopes, _ := strings.Cut(strings.TrimPrefix(form.Get("client_secret"), "tk_"), ":")
+		if !strings.HasPrefix(form.Get("client_secret"), "tk_") || tenant == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":"invalid_client"}`)
+			return
+		}
+		claims := &auth.Claims{Subject: "apikey:" + tenant, Audience: []string{"codeq-producer"}, Raw: map[string]any{"tid": tenant}}
+		if scopes != "" {
+			claims.Scopes = strings.Split(scopes, ",")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": i.issue(claims), "expires_in": 600})
+	case "POST /v1/accounts/signInWithPassword":
+		var in struct{ Email, Password string }
+		_ = json.Unmarshal(body, &in)
+		tenant, isWorker := strings.CutPrefix(in.Email, "worker@")
+		i.mu.Lock()
+		limited := i.limited > 0
+		if limited {
+			i.limited--
+		}
+		i.mu.Unlock()
+		switch {
+		case r.Header.Get("X-API-Key") != installationKey:
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":"Invalid or missing API key"}`)
+		case limited:
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":"too many attempts"}`)
+		case !isWorker || in.Password != "pw":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":"invalid credentials"}`)
+		default:
+			i.mu.Lock()
+			i.signIns = append(i.signIns, tenant)
+			i.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"idToken": "signed-in:" + tenant, "expiresIn": 3600})
+		}
+	case "POST /v1/accounts/token/exchange":
+		var in struct {
+			IDToken, Audience, TenantID string
+			Scopes, EventTypes          []string
+		}
+		_ = json.Unmarshal(body, &in)
+		home, signedIn := strings.CutPrefix(in.IDToken, "signed-in:")
+		switch {
+		case r.Header.Get("X-API-Key") != installationKey || !signedIn:
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":"invalid token"}`)
+		case in.TenantID != home && home != "roaming":
+			// An account gets tokens of its own tenant only. The account
+			// "roaming" gets one of its own tenant whatever it asks for,
+			// which Tikti does not do: a test of what Sous checks itself.
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"invalid tenant"}`)
+		case len(in.EventTypes) == 0:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"invalid argument"}`)
+		default:
+			i.mu.Lock()
+			i.exchanges = append(i.exchanges, exchange{tenant: home, audience: in.Audience, scopes: in.Scopes, events: in.EventTypes})
+			i.mu.Unlock()
+			claims := &auth.Claims{
+				Subject: "worker-of-" + home, Audience: []string{in.Audience}, Scopes: in.Scopes, EventTypes: in.EventTypes,
+				Raw: map[string]any{"tid": home},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"accessToken": i.issue(claims), "expiresIn": 3600})
+		}
+	default:
 		w.WriteHeader(http.StatusNotFound)
-		return
 	}
-	form, _ := url.ParseQuery(string(body))
-	tenant, scopes, _ := strings.Cut(strings.TrimPrefix(form.Get("client_secret"), "tk_"), ":")
-	if !strings.HasPrefix(form.Get("client_secret"), "tk_") || tenant == "" {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"error":"invalid_client"}`)
-		return
-	}
-	claims := &auth.Claims{
-		Subject: "apikey:" + tenant, Audience: []string{"codeq-producer"},
-		Scopes: slices.Clone(consumerScopes), EventTypes: []string{"*"}, Raw: map[string]any{"tid": tenant},
-	}
-	switch {
-	case scopes == "plain":
-		claims.EventTypes = nil
-	case scopes != "":
-		claims.Scopes = append(claims.Scopes, strings.Split(scopes, ",")...)
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": i.issue(claims), "expires_in": 600})
 }
 
 // issue returns a new token with the claims, in the form of a JWT, and
@@ -87,6 +145,32 @@ func (i *identity) issue(claims *auth.Claims) string {
 	token := "h." + base64.RawURLEncoding.EncodeToString(payload) + ".s"
 	i.issued[token] = claims
 	return token
+}
+
+// exchanged returns the token exchanges of the accounts of a tenant.
+func (i *identity) exchanged(tenant string) []exchange {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	var of []exchange
+	for _, e := range i.exchanges {
+		if e.tenant == tenant {
+			of = append(of, e)
+		}
+	}
+	return of
+}
+
+// signedIn returns how often an account of the tenant signed in.
+func (i *identity) signedIn(tenant string) int {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	n := 0
+	for _, t := range i.signIns {
+		if t == tenant {
+			n++
+		}
+	}
+	return n
 }
 
 // audience is how codeQ checks the tokens of one of its two audiences.
@@ -210,21 +294,26 @@ func overHTTP(cfg *config.Config) {
 }
 
 // newProvider returns a provider of an installation whose own tenant is
-// platformTenant, with the API keys of the tenants given in their secrets.
+// platformTenant, with the credentials of the tenants given: for each, the
+// API key and the account of its consumers.
 func newProvider(t *testing.T, platformTenant string, tenants []string, changes ...setup) *Provider {
 	t.Helper()
 	cfg := config.Config{}
 	cfg.Plugins.AuthN.Tikti.IssuerURL = world.identity.url
+	cfg.Plugins.AuthN.Tikti.APIKey = installationKey
 	queue := &cfg.Plugins.Messaging.CodeQ
 	queue.BaseURL = world.queue
 	queue.WorkerStreamAddr, queue.ProducerStreamAddr = world.workers, world.producers
 	queue.TokenURL = world.identity.url + "/v1/oauth2/token"
 	queue.Credential = "tk_" + platformTenant + ":codeq:schedules:manage"
+	queue.Worker.AccountsURL = world.identity.url + "/v1/accounts"
+	queue.Worker.Account = "worker@" + platformTenant + ":pw"
 	queue.Topics.Invoke, queue.Topics.DLQInvoke, queue.Topics.Schedule = "cs.invoke", "cs.dlq.invoke", "cs.schedule"
 	cfg.Plugins.Secrets.Driver = "memory"
 	cfg.Plugins.Secrets.Memory.Seed = map[string]string{}
 	for _, tenant := range tenants {
 		cfg.Plugins.Secrets.Memory.Seed[tenant+"/"+TenantCredentialPath] = "tk_" + tenant
+		cfg.Plugins.Secrets.Memory.Seed[tenant+"/"+TenantWorkerPath] = "worker@" + tenant + ":pw"
 	}
 	for _, change := range changes {
 		change(&cfg)

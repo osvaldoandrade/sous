@@ -16,9 +16,9 @@
 #
 # deploy/compose runs the same services, and Sous, as containers. It uses this
 # script for what is the same in both: `prepare` writes the secrets and the
-# configuration of Tikti and codeQ, `identities` creates the tenants and their
-# API keys and writes the configuration of Sous, and `credential` prints the
-# API key that `cs auth login` takes.
+# configuration of Tikti and codeQ, `identities` creates the tenants, their
+# API keys and the accounts of their consumers and writes the configuration
+# of Sous, and `credential` prints the API key that `cs auth login` takes.
 #
 # The ports are those of SOUS_STACK_*_PORT, and the state is in
 # SOUS_STACK_DIR: a second stack on the same machine takes others.
@@ -108,21 +108,31 @@ ADMIN_SCOPES="[\"${SCOPES//,/\",\"}\",\"cs:tenant:signing-key:rotate\",\"cs:tena
 # :invoke too): crossed in a few calls by the rate-limit scenario, and far
 # above what the other scenarios send. The stack tests keep the default.
 CONFORMANCE_TENANT_RPS=20
-# What Sous does on codeQ as a worker: it claims tasks, renews their leases,
-# answers them and gives them back, which codeq:nack opens with a delivery
-# that counts (nack) and with one that does not (defer).
-CODEQ_WORKER_SCOPES='"codeq:claim","codeq:heartbeat","codeq:nack","codeq:result"'
-CODEQ_SCOPES="[$CODEQ_WORKER_SCOPES]"
-# Sous also keeps the schedules of its tenants on its own queues.
-# codeq:schedules:manage opens the schedules of the key's tenant and no other
-# administrative route.
-CODEQ_PLATFORM_SCOPES="[$CODEQ_WORKER_SCOPES,\"codeq:schedules:manage\"]"
+# Sous reaches codeQ with two kinds of token, because Tikti has two ways to a
+# token and codeQ asks different things of them.
+#
+# It creates tasks and keeps schedules with the token of an API key, of the
+# audience of codeQ's producers. Creating a task takes no scope, and Tikti
+# issues no token without one: a tenant's key has the scope that reads the
+# queues of its tenant. The key of the installation has the scope of the
+# schedules, which Sous keeps for all tenants on its own queues, and no other
+# administrative one.
+CODEQ_SCOPES='["codeq:queues:read"]'
+CODEQ_PLATFORM_SCOPES='["codeq:schedules:manage"]'
 # A second key of the platform's tenant has codeq:admin: it is the key of an
-# operator, who may requeue a dead letter, and the kind of key Sous asked for
-# before codeQ had a scope for schedules alone. The stack tests use it as
-# both. The client allows what either key has.
-CODEQ_ADMIN_SCOPES="[$CODEQ_WORKER_SCOPES,\"codeq:admin\"]"
-CODEQ_PLATFORM_CLIENT_SCOPES="[$CODEQ_WORKER_SCOPES,\"codeq:schedules:manage\",\"codeq:admin\"]"
+# operator, who may requeue a dead letter. The stack tests use it for that.
+# The client allows what either key has.
+CODEQ_ADMIN_SCOPES='["codeq:admin"]'
+CODEQ_PLATFORM_CLIENT_SCOPES='["codeq:schedules:manage","codeq:admin"]'
+# It works on tasks with a token of the audience of codeQ's workers, which
+# lists the commands it may claim (the claim eventTypes). Tikti writes that
+# claim only into the token it exchanges for the sign-in of an account, so
+# every tenant that has queues has a client of that audience, with what a
+# consumer does: it claims tasks, renews their leases, answers them and gives
+# them back, which codeq:nack opens with a delivery that counts (nack) and
+# with one that does not (defer).
+CODEQ_WORKER_AUDIENCE="codeq-worker"
+CODEQ_WORKER_SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:result"]'
 # The largest body codeQ takes for a task, which it bounds at 1 MiB unless it
 # is told otherwise: the 32 MiB the control plane reads of a request, whose
 # event becomes the task of an asynchronous invocation, and one more for what
@@ -240,6 +250,23 @@ api_key() { # api_key <tenant> <email> <audience> <scopes> <file> [grants] [key-
   (umask 077; printf '%s' "$key_scopes" > "$file.scopes")
 }
 
+# worker_account gives the consumers of a tenant what they sign in with: a
+# client of the audience of codeQ's workers in the tenant, which the exchange
+# of a sign-in asks for, and the account, as address:password, in a file. The
+# account is the user of the tenant that this stack has, with its password.
+worker_account() { # worker_account <tenant> <email>
+  local file="$RUN/codeq-$1.worker"
+  [ -s "$file" ] && return
+  bootstrap "$1" "$2" tikti "code-admin:identity:write,$SCOPES"
+  local admin code
+  admin="$(access_token "$1" "$2" tikti)"
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$TIKTI_URL/v1/admin/tenants/$1/clients" \
+    -H "X-API-Key: $(cat "$RUN/api-key")" -H "Authorization: Bearer $admin" -H 'Content-Type: application/json' \
+    -d "{\"clientId\":\"$CODEQ_WORKER_AUDIENCE\",\"type\":\"SERVICE\",\"allowedGrantTypes\":[\"token_exchange\"],\"defaultScopes\":$CODEQ_WORKER_SCOPES}")"
+  [ "$code" = 201 ] || [ "$code" = 409 ] || die "could not create the $CODEQ_WORKER_AUDIENCE client of $1 (HTTP $code)"
+  (umask 077; printf '%s:%s' "$2" "$(cat "$RUN/dev-password")" > "$file")
+}
+
 start_redis() {
   alive redis && return
   free_port "$REDIS_PORT" redis
@@ -267,14 +294,9 @@ tikti_files() {
   { sed "s/^port: .*/port: $TIKTI_LISTEN/" "$TIKTI_CONFIG"; printf 'iam:\n  apiKeys:\n    enabled: true\n    rateLimit:\n      requests: 600\n      windowSeconds: 60\n'; } > "$RUN/tikti.yaml"
 }
 
-# codeQ trusts this Tikti for both roles, and opens both gRPC streams. A token
-# of a Tikti API key is a producer's: Tikti issues none for codeQ's worker
-# audience, and none that names the commands its holder may claim (the claim
-# eventTypes), which codeQ asks of every token that works on tasks. The codeQ
-# that this stack builds has no setting that lets a producer work without
-# that claim (allowProducerAsWorker, gone since v0.7.0), so it refuses the
-# consumers of Sous, which work with the tokens of its API keys: tasks are
-# created, and none is taken.
+# codeQ trusts this Tikti for both roles: the tokens of the audience of its
+# producers create tasks, and those of the audience of its workers work on
+# the commands they list. It opens both gRPC streams.
 codeq_files() {
   (umask 077; cat > "$RUN/codeq.yaml" <<YAML
 port: $CODEQ_LISTEN
@@ -287,7 +309,7 @@ identityIssuer: $ISSUER
 identityAudience: $CODEQ_AUDIENCE
 workerJwksUrl: $TIKTI_URL/v1/.well-known/jwks.json
 workerIssuer: $ISSUER
-workerAudience: codeq-worker
+workerAudience: $CODEQ_WORKER_AUDIENCE
 workerStreamAddr: "$CODEQ_WORKER_LISTEN"
 producerStreamAddr: "$CODEQ_PRODUCER_LISTEN"
 webhookHmacSecret: "$(secret codeq-webhook 16)"
@@ -335,13 +357,17 @@ start_cefasdb() {
 
 # identities creates what the services need in Tikti: the tenant reserved for
 # Sous with its keys for CefasDB and codeQ, and the development tenants with
-# their keys for codeQ and, for the first, the key that logs the CLI in.
+# their keys for codeQ and, for the first, the key that logs the CLI in. Each
+# of the three has the account of its consumers too.
 identities() {
   api_key "$PLATFORM_TENANT" platform@example.com "$CEFASDB_AUDIENCE" "$CEFASDB_SCOPES" cefasdb.credential
   api_key "$PLATFORM_TENANT" platform@example.com "$CODEQ_AUDIENCE" "$CODEQ_PLATFORM_CLIENT_SCOPES" "codeq-$PLATFORM_TENANT.credential" "" "$CODEQ_PLATFORM_SCOPES"
   api_key "$TENANT" "$EMAIL" "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$TENANT.credential"
   api_key "$OTHER_TENANT" other@example.com "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$OTHER_TENANT.credential"
   api_key "$TENANT" "$EMAIL" "$AUDIENCE" "$SOUS_SCOPES" "sous-$TENANT.credential" "$SOUS_GRANTS"
+  worker_account "$PLATFORM_TENANT" platform@example.com
+  worker_account "$TENANT" "$EMAIL"
+  worker_account "$OTHER_TENANT" other@example.com
 }
 
 # conformance_identities creates the keys of the principals "reader",
@@ -412,17 +438,22 @@ def swap(old, new):
 
 # Where Sous reaches Tikti by another address than the one in the tokens, it
 # is told both.
-jwks = token = ""
+jwks = token = accounts = ""
 if tikti != issuer:
     jwks = "      jwks_url: %s/v1/.well-known/jwks.json\n" % tikti
     token = "      token_url: %s/v1/oauth2/token\n" % tikti
+    accounts = "        accounts_url: %s/v1/accounts\n" % tikti
 swap(".stack/run/", run + "/")
 swap("      issuer_url: http://127.0.0.1:18081\n", "      issuer_url: %s\n%s" % (issuer, jwks))
 swap("      addr: 127.0.0.1:18083\n", "      addr: %s\n%s" % (cefasdb, token))
 swap("      base_url: http://127.0.0.1:18082\n", "      base_url: %s\n%s" % (codeq, token))
 swap("      worker_stream_addr: 127.0.0.1:18085\n", "      worker_stream_addr: %s\n" % worker_stream)
 swap("      producer_stream_addr: 127.0.0.1:18086\n", "      producer_stream_addr: %s\n" % producer_stream)
-seed = "".join('\n        %s/codeq/credential: "%s"' % (t, open("%s/codeq-%s.credential" % (run, t)).read().strip()) for t in tenants)
+swap("      worker:\n", "      worker:\n" + accounts)
+# The credentials of the tenants for codeQ: the API key that publishes to
+# their topics, and the account whose sign-in consumes them.
+secret = lambda t, kind: open("%s/codeq-%s.%s" % (run, t, kind)).read().strip()
+seed = "".join('\n        %s/codeq/credential: "%s"\n        %s/codeq/worker: "%s"' % (t, secret(t, "credential"), t, secret(t, "worker")) for t in tenants)
 swap("      seed: {}\n", "      seed:" + seed + "\n")
 if tenant_rps:
     swap("    tenant_rps: 200\n", "    tenant_rps: %s\n" % tenant_rps)
@@ -494,6 +525,8 @@ print_env() {
   fi
   echo "SOUS_STACK_TENANT_CREDENTIAL=$(cat "$RUN/codeq-$TENANT.credential")"
   echo "SOUS_STACK_OTHER_CREDENTIAL=$(cat "$RUN/codeq-$OTHER_TENANT.credential")"
+  echo "SOUS_STACK_CODEQ_WORKER_ADDR=$CODEQ_WORKER_ADDR"
+  echo "SOUS_STACK_CODEQ_PRODUCER_ADDR=$CODEQ_PRODUCER_ADDR"
   # What the runners of the SDK conformance suite read. Its keys exist once
   # 'up' has run with this version of the script; the stack tests go without.
   echo "SOUS_STACK_CONFORMANCE_CONFIG=$(conformance_config)"

@@ -167,7 +167,7 @@ Other packages under `internal/` follow the same one-concern rule.
 `internal/config` parses the YAML configuration.
 `internal/errors` defines the typed `CSError` and the canonical code table.
 `internal/scheduler` carries the cron parser that validates schedule expressions, and `queue.go`, which turns a schedule record into the rule by which codeQ produces its ticks; it depends on the domain alone, and the control plane turns the rule into a schedule of the broker. There is no scheduler loop in Sous.
-`internal/tikti` gets the access tokens with which Sous calls CefasDB and codeQ.
+`internal/tikti` gets the access tokens with which Sous calls CefasDB and codeQ: those of an API key, and those of an account that signs in, which the consumers of codeQ need.
 `internal/testutil` collects shared test helpers.
 
 ## `api/` — the public wire contract
@@ -229,9 +229,9 @@ The suite runs only under `-tags=integration`, so the default `go test ./...` st
 See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 `test/stack` holds the tests that need the real Tikti, CefasDB and codeQ.
-They run under `-tags stack` through `make test-stack`, together with the stack tests of the CefasDB driver, against the services that `make stack-up` builds and starts with `hack/stack/stack.sh`. The same command runs the tests of the codeQ driver, which bring a codeQ of their own and need no stack.
+They run under `-tags stack` through `make test-stack`, together with the tests of the CefasDB and codeQ drivers, against the services that `make stack-up` builds and starts with `hack/stack/stack.sh`.
 The tests start the server themselves.
-Besides the end-to-end path of a user, they cover the roles in separate processes (a refusal with 429 at once, a client that hangs up, 503 without an invoker), retries (a function that fails once with three attempts allowed runs twice and succeeds), a codeQ task created by another producer and answered with the function's result, and a schedule that keeps ticking across a restart. The tests that queue work do not pass in this version: the codeQ of `go.mod` refuses its consumers ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
+Besides the end-to-end path of a user, they cover the roles in separate processes (a refusal with 429 at once, a client that hangs up, 503 without an invoker), retries (a function that fails once with three attempts allowed runs twice and succeeds), a codeQ task created by another producer and answered with the function's result, and a schedule that keeps ticking across a restart.
 
 Two more targets use the same directory and the same running stack.
 `make test-stack-long` runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart in the middle.

@@ -96,7 +96,10 @@ type Provider struct {
 	failures map[string]string
 }
 
-var _ messaging.Provider = (*Provider)(nil)
+var (
+	_ messaging.Provider         = (*Provider)(nil)
+	_ messaging.ConsumerReporter = (*Provider)(nil)
+)
 
 // Tracer carries the W3C trace context of what queues a message onto the
 // message, and continues it where the message is consumed.
@@ -154,14 +157,7 @@ func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider, opts ...Op
 		workerStream:   strings.TrimSpace(settings.WorkerStreamAddr),
 		producerStream: strings.TrimSpace(settings.ProducerStreamAddr),
 		transport:      tikti.NewTransport(256),
-		tokens: &tokenSource{
-			tokenURL: tokenURL,
-			platform: credential,
-			secrets:  tenantSecrets,
-			client:   tikti.NewHTTPClient(8),
-			now:      time.Now,
-			keys:     map[owner]*tikti.APIKey{},
-		},
+		tokens:         newTokenSource(tokenURL, credential, workerSettingsOf(cfg), tenantSecrets),
 		logger:         observability.NewLogger("codeq"),
 		invokeTopic:    settings.Topics.Invoke,
 		dlqInvokeTopic: settings.Topics.DLQInvoke,
@@ -241,7 +237,7 @@ func (p *Provider) producer(o owner) (*producerclient.Client, error) {
 	}
 	settings := producerclient.Config{
 		HTTPBaseURL:   p.baseURL,
-		TokenSource:   p.tokens.of(o),
+		TokenSource:   p.tokens.producer(o),
 		HTTPTransport: p.transport,
 		Insecure:      !p.secure(),
 		Logger:        clientLog(p.logger),
@@ -271,7 +267,7 @@ func (p *Provider) administrator() (*adminclient.Client, error) {
 	}
 	client, err := adminclient.New(adminclient.Config{
 		HTTPBaseURL:   p.baseURL,
-		TokenSource:   p.tokens.of(platform),
+		TokenSource:   p.tokens.producer(platform),
 		HTTPTransport: p.transport,
 		Insecure:      !p.secure(),
 		Logger:        clientLog(p.logger),
@@ -318,6 +314,11 @@ func (p *Provider) Ping(ctx context.Context) error {
 		return asCSError(err, cserrors.CSCodeQUnavailable, "codeQ is not ready")
 	}
 }
+
+// Consumers says whether the consumers of the installation's queues have
+// the token that Tikti exchanges for the sign-in of their account. Tikti
+// allows few sign-ins in a minute, so a process may wait for its own.
+func (p *Provider) Consumers() error { return p.tokens.consumers(platform) }
 
 // normalizeBaseURL trims the base URL of codeQ and gives one without a
 // scheme http://.

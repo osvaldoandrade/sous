@@ -79,6 +79,19 @@ spec:
                 secretKeyRef:
                   name: {{ $.Values.cefasdbCredentialSecret.name }}
                   key: {{ $.Values.cefasdbCredentialSecret.key }}
+            {{- if eq $svc.role "invoker" }}
+            {{- /* Only the invoker works on the queues, and signs in for it. */}}
+            - name: CS_CODEQ_WORKER_ACCOUNT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.codeqWorkerAccountSecret.name }}
+                  key: {{ $.Values.codeqWorkerAccountSecret.key }}
+            - name: CS_TIKTI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.tiktiApiKeySecret.name }}
+                  key: {{ $.Values.tiktiApiKeySecret.key }}
+            {{- end }}
           ports:
             - containerPort: {{ $svc.port }}
           readinessProbe:

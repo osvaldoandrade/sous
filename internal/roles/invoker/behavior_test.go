@@ -17,6 +17,7 @@ import (
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -237,5 +238,32 @@ func TestTheRoleServesItsEndpoints(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the role did not stop")
+	}
+}
+
+// signingIn is a queue whose consumers sign in, and says how that went.
+type signingIn struct {
+	messaging.Provider
+	err error
+}
+
+func (s signingIn) Consumers() error { return s.err }
+
+// The readiness of the invoker says whether the consumers of the
+// installation's queues are signed in, for a queue whose consumers sign in.
+// It stays ready either way: the calls whose callers wait need no queue.
+func TestTheReadinessSaysWhetherTheConsumersAreSignedIn(t *testing.T) {
+	b := newBench(t, nil)
+	if line := b.exec.consumerReadiness(); line != "" {
+		t.Fatalf("a queue whose consumers do not sign in has the line %q", line)
+	}
+	queue := b.exec.broker
+	b.exec.broker = signingIn{Provider: queue}
+	if line := b.exec.consumerReadiness(); line != "queue consumers: signed in\n" {
+		t.Fatalf("signed in: %q", line)
+	}
+	b.exec.broker = signingIn{Provider: queue, err: errors.New("Tikti allows no more sign-ins for now")}
+	if line := b.exec.consumerReadiness(); line != "queue consumers: not signed in: Tikti allows no more sign-ins for now\n" {
+		t.Fatalf("not signed in: %q", line)
 	}
 }

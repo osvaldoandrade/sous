@@ -120,10 +120,11 @@ stack-config:
 
 # Tests against the running stack. They fail, rather than skip, when the
 # stack is not up: a stack test that did not run proves nothing. The suite
-# takes about seven minutes in CI, and more than ten, the default limit of go
-# test, on a machine busy with other builds.
+# takes about a quarter of an hour: Tikti signs in five accounts a minute
+# from one address, every installation of the tests signs its consumers in,
+# and a test that needs them waits for that.
 test-stack:
-	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 -timeout 20m ./test/stack/... ./internal/plugins/messaging/codeq/ ./internal/plugins/persistence/cefasdb/
+	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 -timeout 40m ./test/stack/... ./internal/plugins/messaging/codeq/ ./internal/plugins/persistence/cefasdb/
 
 # The two acceptance tests that take minutes: a function that runs for 400 s
 # and a schedule that ticks every minute for ten, with a restart in between.

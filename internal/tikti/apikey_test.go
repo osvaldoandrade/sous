@@ -158,7 +158,7 @@ func TestFailedRenewalIsPaused(t *testing.T) {
 			if token, err := key.Token(ctx); err != nil || token != "token-1" {
 				t.Fatalf("token = %q, err = %v", token, err)
 			}
-			eventually(t, "done asking", func() bool { key.mu.Lock(); defer key.mu.Unlock(); return key.request == nil })
+			eventually(t, "done asking", func() bool { key.tokens.mu.Lock(); defer key.tokens.mu.Unlock(); return key.tokens.request == nil })
 		}
 		if n := e.count(); n != want {
 			t.Fatalf("%d requests, want %d", n, want)

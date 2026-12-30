@@ -330,8 +330,10 @@ bound to a topic is the worker of that topic: what it returns is the
 result of the codeQ task, which whoever created the task reads there. The
 platform's topics, which start with `cs.`, live in a codeQ tenant
 reserved for the installation and cannot be reached from functions. A tenant connects its
-queues by storing a Tikti API key in its secret `codeq/credential`; a
-tenant that neither publishes nor subscribes needs none.
+queues with two secrets: a Tikti API key in `codeq/credential`, with
+which its functions publish, and an account of the tenant in
+`codeq/worker`, with which its subscriptions consume. A tenant that
+neither publishes nor subscribes needs none.
 
 ## How is local development kept in parity with the cluster?
 

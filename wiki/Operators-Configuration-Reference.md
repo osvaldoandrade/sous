@@ -73,15 +73,18 @@ plugins:
       issuer_url: https://tikti.example.com
       audience: sous
       jwks_cache_seconds: 300
+      api_key_file: /run/secrets/tikti-api-key
 ```
 
 `plugins.authn.driver` selects the authentication backend. The shipped driver is `tikti`, which verifies access tokens issued by a [Tikti IAM](Enabled-Services-Tikti-IAM) installation against its published signing keys. Sous does not start without it.
 
-- `tikti.issuer_url` — base URL of the Tikti installation. Required; it must equal the `iss` claim of the access tokens. The control plane gives it to clients in `GET /v1/auth/provider`, and `cs auth login` exchanges its API key at `<issuer_url>/v1/oauth2/token`, so it has to be an address that users reach. When Sous itself reaches Tikti by another address, set `tikti.jwks_url` and the two `token_url` settings below to that address.
+- `tikti.issuer_url` — base URL of the Tikti installation. Required; it must equal the `iss` claim of the access tokens. The control plane gives it to clients in `GET /v1/auth/provider`, and `cs auth login` exchanges its API key at `<issuer_url>/v1/oauth2/token`, so it has to be an address that users reach. When Sous itself reaches Tikti by another address, set `tikti.jwks_url`, the two `token_url` settings below and `plugins.messaging.codeq.worker.accounts_url` to that address.
 - `tikti.audience` — the Tikti client that tokens for this Sous installation are issued to. Required; it must appear in the `aud` claim.
 - `tikti.jwks_url` — where the signing keys are fetched. Default `<issuer_url>/v1/.well-known/jwks.json`.
 - `tikti.jwks_cache_seconds` — how long the key set is cached. Default `300`.
-- `tikti.introspection_url`, `tikti.cache_ttl_seconds`, `tikti.api_key` — ignored; they belonged to an earlier integration and are parsed only so older files load.
+- `tikti.api_key` — the API key of the Tikti installation, the one Tikti itself is configured with. Tikti asks it of whoever signs an account in or exchanges a sign-in for a token, which is how the consumers of codeQ get their tokens (see `codeq.worker` under [plugins.messaging](#pluginsmessaging)). Only a process with the `invoker` role uses it, and it does not start without it; the other roles need not have it. The variable `CS_TIKTI_API_KEY` sets it.
+- `tikti.api_key_file` — file that holds that key. It is read again at every sign-in. Set one of the two, not both: the consumers of a process that has both get no token.
+- `tikti.introspection_url`, `tikti.cache_ttl_seconds` — ignored; they belonged to an earlier integration and are parsed only so older files load.
 
 ## plugins.persistence
 
@@ -120,6 +123,8 @@ plugins:
       worker_stream_addr: codeq.example.com:9091
       producer_stream_addr: codeq.example.com:9092
       credential_file: /run/secrets/codeq
+      worker:
+        account_file: /run/secrets/codeq-worker
 ```
 
 `plugins.messaging.driver` selects the queue behind the work nobody waits for: API calls in `async` mode, the ticks of schedules and the messages of subscriptions. Calls whose caller waits do not use it. The shipped driver is `codeq`, which talks to codeQ with codeQ's own Go clients and needs the codeQ they are of, the version in `go.mod`. [Enabled Services: codeQ](Enabled-Services-codeQ) explains how to create the credentials and how tenants connect their own queues.
@@ -127,9 +132,12 @@ plugins:
 - `codeq.base_url`: address of the HTTP API of the codeQ installation. Required. An address without a scheme is taken as `http://`. The variable `CS_CODEQ_BASE_URL` overrides it.
 - `codeq.worker_stream_addr`: codeQ's gRPC stream for workers (its `workerStreamAddr`), as `host:port`. The consumers take their tasks from it. Left out, they use the HTTP API at `base_url`.
 - `codeq.producer_stream_addr`: codeQ's gRPC stream for producers (its `producerStreamAddr`), as `host:port`. The tasks of the installation's own queues are created over it. Left out, they are created over the HTTP API, as what functions publish to the topics of their tenant always is. Both streams are encrypted when `base_url` is an `https` URL, with the certificate authorities of the system, and in plaintext otherwise.
-- `codeq.credential`: Tikti API key of the tenant reserved for this installation's own queues. Required, here or through the next setting. The variable `CS_CODEQ_CREDENTIAL` overrides it. The key needs the scope `codeq:schedules:manage` besides `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`, because Sous keeps the schedules of all tenants on these queues; without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope. A key that has `codeq:admin` instead works too. Tenants' own codeQ keys need the four worker scopes only. A token of this key is also how the processes of an installation recognize each other when the invoker runs apart (see `cs_invoker_pool.url`).
+- `codeq.credential`: Tikti API key of the tenant reserved for this installation's own queues. Required, here or through the next setting. The variable `CS_CODEQ_CREDENTIAL` overrides it. With its token Sous creates tasks and keeps the schedules. The key needs the scope `codeq:schedules:manage`, because Sous keeps the schedules of all tenants on these queues; without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope. A key that has `codeq:admin` instead works too. A tenant's own codeQ key needs neither, only one scope of its client, whichever, because Tikti issues no token without one. A token of the installation's key is also how the processes of an installation recognize each other when the invoker runs apart (see `cs_invoker_pool.url`).
 - `codeq.credential_file`: file that holds that key. Read at start. Setting both `credential` and `credential_file` is an error.
 - `codeq.token_url`: Tikti's token endpoint, where API keys are exchanged for access tokens. Default `<plugins.authn.tikti.issuer_url>/v1/oauth2/token`.
+- `codeq.worker.account`: the account with which the consumers of the installation's queues sign in to Tikti: its e-mail address and its password, as `address:password`. codeQ lets a token work on tasks only when it lists their commands, and Tikti writes that list only into the token it exchanges for the sign-in of an account, for the audience `codeq-worker`. The account belongs to the tenant of the key above. Only a process with the `invoker` role uses it, and it does not start without it and without `plugins.authn.tikti.api_key`; the other roles need not have either. The variable `CS_CODEQ_WORKER_ACCOUNT` sets it. A tenant's own account is in its secret `codeq/worker`.
+- `codeq.worker.account_file`: file that holds that account. It is read again at every sign-in, so a changed password needs no restart. Set one of the two, not both: the consumers of a process that has both get no token.
+- `codeq.worker.accounts_url`: Tikti's accounts API, where an account signs in (`/signInWithPassword`) and exchanges the sign-in (`/token/exchange`). Default `<plugins.authn.tikti.issuer_url>/v1/accounts`.
 - `codeq.topics.invoke`: topic of the invocations nobody waits for (API calls in `async` mode). Default `cs.invoke`.
 - `codeq.topics.schedule`: topic where codeQ puts the ticks of schedules. Default `cs.schedule`.
 - `codeq.topics.dlq_invoke`: topic of the dead-letter envelopes of queued work that failed for good. Default `cs.dlq.invoke`.
@@ -156,7 +164,7 @@ plugins:
 - `memory` — reads from the seed map below. Suitable for local development and integration tests. Tenants in production are expected to switch to `vault`.
 - `vault` — speaks HashiCorp Vault KV v2 over plain HTTP through the standard library, with no Vault SDK dependency.
 
-`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")` in cs-js and `cs_env_get` in cs-wasm (cs-python functions do not receive secrets). The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
+`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")` in cs-js and `cs_env_get` in cs-wasm (cs-python functions do not receive secrets). The entries `<tenant>/codeq/credential` and `<tenant>/codeq/worker` connect the tenant's codeQ queues: the API key with which its functions publish, and the account, as `address:password`, with which its subscriptions consume.
 
 Vault-specific settings:
 
@@ -210,7 +218,7 @@ plugins:
 tikti: { ... }
 ```
 
-The top-level `tikti:` block belonged to an earlier integration. It is parsed so older files load, and nothing uses it. A top-level `kvrocks:` or `codeq:` block is ignored, and so is `cs_scheduler` (see [cs_scheduler](#cs_scheduler)).
+The top-level `tikti:` block belonged to an earlier integration. It is parsed so older files load. Its `api_key` is taken as `plugins.authn.tikti.api_key` when that is not set; nothing else of it is used. A top-level `kvrocks:` or `codeq:` block is ignored, and so is `cs_scheduler` (see [cs_scheduler](#cs_scheduler)).
 
 ## cs_control
 
@@ -327,7 +335,7 @@ cs_invoker_pool:
 - `http.addr` — listen address of the invoker. Required. Besides `/healthz`, `/readyz` and `/metrics` it serves `POST /internal/v1/invoke`, where the other processes of the installation send the invocations whose callers wait. Standard pattern `:8082`.
 - `url` — where the processes without the `invoker` role reach the ones that have it: `http://host:port` of the invoker's `http.addr`, or of a load balancer in front of several, for example `http://cs-invoker-pool:8082`. It must be an `http` or `https` URL. Not needed when every role runs in one process, which is the default of `cs-server`; required in a process without the `invoker` role, which refuses to start without it. The invoker accepts a call only with a Tikti token of the installation's own codeQ key (`plugins.messaging.codeq.credential`), so no further secret or setting is needed.
 - `parent_activation_hosts` — the host names under which functions reach this installation's HTTP gateway, for example `sous.example.com`: names only, without scheme, port or path, compared without regard to case. A `cs.http.fetch` (cs-js or cs-wasm) to one of them carries `X-CS-Parent-Activation` with the calling activation, which the gateway records as `parent_activation_id` and `GET /v1/tenants/{tenant}/activations/{id}/tree` follows. A request to any other host never carries the header, also after a redirect and also when the function set it itself, so that third parties do not learn the activations of a tenant. Empty, the default, sends the header nowhere. Another value fails the load of the file.
-- `workers.threads` — the number of handlers of the consumer of `cs.invoke` in one process. Each takes one message at a time. The ticks of schedules have a consumer of their own, with as many handlers as `threads` and at most 4. The example sets `32`; a missing value means `1`.
+- `workers.threads` — the number of consumers of `cs.invoke` in one process. Each takes one message at a time. The ticks of schedules have consumers of their own, as many as `threads` and at most 4. The example sets `32`; a missing value means `1`.
 - `workers.max_inflight` — how many invocations one process holds a place for at once, counting both the calls whose callers wait and the queued work. A caller that waits is refused at once with `429 CS_CONCURRENCY_LIMIT` when no place is free; queued work waits for one. The example sets `2048`; a missing value means `1`. The tenant's share is separate: 64 at once per tenant in one process (`internal/limits.DefaultTenantMaxInflight`), changed at process start with `CS_INVOKER_TENANT_INFLIGHT`. A waiting caller above it is refused with `429 CS_TENANT_INFLIGHT_LIMIT`. Both answers carry `Retry-After: 1`. With `isolation.mode: process`, every place in use is a function process: size `max_inflight` to the memory of the machine (see [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function)).
 - `isolation.mode` — where the code of functions runs. `process`: every function runs in a process of its own, which the invoker starts from its own program; nothing else has to be installed. A process runs one version of one function of one tenant and nothing else, it is held to the function's memory (`memory_mb`) and processor time as far as its runtime allows, and when it breaks or is ended only its invocation fails. `none`: functions run inside the invoker process; there is no hand-over to a process, a cs-js function has no memory limit, and a function that fills the memory of the process takes the invoker, and everything else it runs, with it. `none` is for installations that run only code they trust. A file without the setting means `process`, and `none` on Windows, where process isolation is not available. Any other value fails the load of the file. With `process`, the server does not start when it cannot start a function process, which is always the case on Windows.
 - `isolation.spare` — how many fresh function processes wait ready, at the most, for functions that have none of their own. The invoker keeps as many ready as invocations took fresh processes (spare or started on demand) in the busiest second of the last minute, from `spare_min` to `spare`: a burst of such functions finds the next burst like it ready, and a minute without one ends the spares beyond `spare_min`. An invocation that finds none ready starts one, which takes a few milliseconds more and is counted in `cs_invoker_function_processes_total{start="on_demand"}`. Default `4`; a missing value or one below `1` means the default; a value above `256` fails the load of the file. Used only with `mode: process`.
@@ -361,7 +369,7 @@ cs_scheduler:
     lease_name: cs-scheduler
 ```
 
-The `cs_scheduler` section is ignored. Sous has no scheduler of its own any more: codeQ's cron produces the ticks of schedules, the control plane registers and reconciles the rules, and the invoker runs the ticks. A file that still has `tick_ms`, `max_catchup_ticks` or `leader_election` loads, and the values change nothing; remove the section at the next edit. What schedules need instead is the scope `codeq:schedules:manage` on the installation's codeQ key and, if the default does not suit, `plugins.messaging.codeq.topics.schedule`. See [Schedule](Event-Sources-Schedule) and [Migrations](Operators-Migrations).
+The `cs_scheduler` section is ignored. Sous has no scheduler of its own any more: codeQ's cron produces the ticks of schedules, the control plane registers and reconciles the rules, and the invoker runs the ticks. A file that still has `tick_ms`, `max_catchup_ticks` or `leader_election` loads, and the values change nothing; remove the section at the next edit. What schedules need instead is the scope `codeq:schedules:manage` on the installation's codeQ API key and, if the default does not suit, `plugins.messaging.codeq.topics.schedule`. See [Schedule](Event-Sources-Schedule) and [Migrations](Operators-Migrations).
 
 ## cs_cadence_poller
 
@@ -417,6 +425,8 @@ Sous deliberately keeps the YAML as the main configuration surface. The environm
 - `CS_CLUSTER_NAME`, `CS_ENVIRONMENT` — override `cluster_name` and `environment`.
 - `CS_CEFASDB_ADDR`, `CS_CEFASDB_CREDENTIAL` — override `plugins.persistence.cefasdb.addr` and `credential`.
 - `CS_CODEQ_BASE_URL`, `CS_CODEQ_CREDENTIAL` — override `plugins.messaging.codeq.base_url` and `credential`.
+- `CS_CODEQ_WORKER_ACCOUNT` — overrides `plugins.messaging.codeq.worker.account`.
+- `CS_TIKTI_API_KEY` — overrides `plugins.authn.tikti.api_key`.
 - `CS_CADENCE_ADDR` — overrides `cs_cadence_poller.cadence.addr`.
 - `CS_INVOKER_TENANT_INFLIGHT` — how many invocations of one tenant an invoker process runs at once, instead of the default `64`. Read at the start of a process with the `invoker` role. There is no YAML key for it.
 - `VAULT_TOKEN` — read by the `vault` secrets driver when `plugins.secrets.vault.token` is blank.

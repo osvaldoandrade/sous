@@ -69,25 +69,21 @@ func (p *Provider) ConsumeSchedules(ctx context.Context, workers int, handler me
 // time, until ctx ends. The worker of codeQ's client claims the tasks, keeps
 // the lease of each while its handler runs, tells codeQ what the handler
 // decided, and waits out a codeQ that does not answer. It ends only when
-// codeQ refuses it for good, a token that it does not let work on the topic
-// for example: then the next worker begins after a wait, with the next
-// token, and the log says what codeQ refused.
+// codeQ refuses it for good, a token without the command for example: then
+// the next worker begins after a wait, with the next token.
 func (p *Provider) consume(ctx context.Context, o owner, topic string, workers int, handle taskHandler) error {
 	queue := fmt.Sprintf("topic %s of %s", topic, o)
-	tokens := p.tokens.of(o)
-	stopped := func() bool {
-		select {
-		case <-ctx.Done():
-			return true
-		default:
-			return false
+	tokens, done := p.tokens.consumer(o, topic)
+	defer done()
+	backoff := minBackoff
+	for ctx.Err() == nil {
+		err := p.work(ctx, queue, topic, workers, tokens, handle)
+		if ctx.Err() != nil {
+			break
 		}
-	}
-	for backoff := minBackoff; !stopped(); backoff = min(backoff*2, maxBackoff) {
-		if err := p.work(ctx, queue, topic, workers, tokens, handle); !stopped() {
-			p.reportConsumer(ctx, queue, err)
-			pause(ctx, backoff)
-		}
+		p.reportConsumer(ctx, queue, err)
+		pause(ctx, backoff)
+		backoff = min(backoff*2, maxBackoff)
 	}
 	return nil
 }

@@ -18,7 +18,7 @@ SOUS needs three services: CefasDB, its database; Tikti, which issues the tokens
 make stack-up
 ```
 
-Tikti listens on `127.0.0.1:18081`, codeQ on `127.0.0.1:18082` and CefasDB on `127.0.0.1:18083`. `make stack-up` also creates a development tenant, `acme-dev`, with a user, a codeQ credential and an API key for the CLI. It must end by reporting all three services ready. If it does not, do not continue: a missing dependency here surfaces later as errors in the gateway, and reading the log that the message names, for example `.stack/run/cefasdb.log`, once is cheaper than chasing those.
+Tikti listens on `127.0.0.1:18081`, codeQ on `127.0.0.1:18082` and CefasDB on `127.0.0.1:18083`. `make stack-up` also creates a development tenant, `acme-dev`, with a user, its codeQ credentials and an API key for the CLI. It must end by reporting all three services ready. If it does not, do not continue: a missing dependency here surfaces later as errors in the gateway, and reading the log that the message names, for example `.stack/run/cefasdb.log`, once is cheaper than chasing those.
 
 The command does not start SOUS itself. The SOUS server is run as a native process for local development so that the reader can attach a debugger to it, rebuild it without touching the state of its dependencies, and read its JSON log lines directly.
 

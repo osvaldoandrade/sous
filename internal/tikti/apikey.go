@@ -56,13 +56,8 @@ type APIKey struct {
 	// Accept, if set, checks a new token before it is used.
 	Accept func(token string) error
 
-	mu        sync.Mutex
-	token     string
-	issuedAt  time.Time
-	refreshAt time.Time
-	expiresAt time.Time
-	// request is the token request under way, shared by all who wait for it.
-	request *tokenRequest
+	once   sync.Once
+	tokens Tokens
 }
 
 // NewAPIKey returns the token source of one API key that does not change
@@ -76,79 +71,22 @@ func NewAPIKey(tokenURL, credential string) *APIKey {
 	}
 }
 
-type tokenRequest struct {
-	done  chan struct{}
-	token string
-	err   error
+// cache returns the tokens of the key, which it issues as its fields say.
+func (k *APIKey) cache() *Tokens {
+	k.once.Do(func() {
+		k.tokens.Now = func() time.Time { return k.Now() }
+		k.tokens.Issue = k.issue
+	})
+	return &k.tokens
 }
 
 // Token returns an access token that has not expired.
-func (k *APIKey) Token(ctx context.Context) (string, error) {
-	k.mu.Lock()
-	now := k.Now()
-	token := k.token
-	if token != "" && !now.Before(k.expiresAt) {
-		token = ""
-	}
-	if token != "" && now.Before(k.refreshAt) {
-		k.mu.Unlock()
-		return token, nil
-	}
-	request := k.request
-	if request == nil {
-		request = &tokenRequest{done: make(chan struct{})}
-		k.request = request
-		// Others may wait for the same token, so it is not bound to the
-		// call that happens to ask first.
-		go k.renew(context.WithoutCancel(ctx), request)
-	}
-	k.mu.Unlock()
-	if token != "" {
-		return token, nil
-	}
-	select {
-	case <-request.done:
-		return request.token, request.err
-	case <-ctx.Done():
-		return "", cserrors.Wrap(cserrors.CSIdentityUnavailable, "wait for an access token from Tikti", ctx.Err())
-	}
-}
-
-func (k *APIKey) renew(ctx context.Context, request *tokenRequest) {
-	ctx, cancel := context.WithTimeout(ctx, tokenRequestTimeout)
-	defer cancel()
-	token, lifetime, err := k.issue(ctx)
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	now := k.Now()
-	if err == nil {
-		k.token = token
-		k.issuedAt = now
-		k.refreshAt = now.Add(lifetime * 4 / 5)
-		k.expiresAt = now.Add(lifetime)
-	} else {
-		k.refreshAt = now.Add(renewalPause)
-	}
-	request.token, request.err = token, err
-	k.request = nil
-	close(request.done)
-}
+func (k *APIKey) Token(ctx context.Context) (string, error) { return k.cache().Token(ctx) }
 
 // Replace reports whether a call that was refused with this token is worth
 // repeating with another one: a token that a concurrent call already fetched,
 // or a new one when the refused token is old enough.
-func (k *APIKey) Replace(refused string) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.token != refused {
-		return true
-	}
-	if k.Now().Sub(k.issuedAt) < minTokenAge {
-		return false
-	}
-	k.token = ""
-	return true
-}
+func (k *APIKey) Replace(refused string) bool { return k.cache().Replace(refused) }
 
 func (k *APIKey) issue(ctx context.Context) (string, time.Duration, error) {
 	credential, err := k.Credential(ctx)
@@ -264,4 +202,25 @@ func NewHTTPClient(maxIdleConnsPerHost int) *http.Client {
 		Transport:     NewTransport(maxIdleConnsPerHost),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+// ReadSecret returns the secret a setting names, given directly or as a
+// file, which the setting with _file names. what says what the secret is,
+// for the message about one that is missing.
+func ReadSecret(setting, what, value, file string) (string, error) {
+	value, file = strings.TrimSpace(value), strings.TrimSpace(file)
+	if value != "" && file != "" {
+		return "", fmt.Errorf("set either %s or %s_file, not both", setting, setting)
+	}
+	if file != "" {
+		raw, err := os.ReadFile(filepath.Clean(file))
+		if err != nil {
+			return "", fmt.Errorf("read %s_file: %w", setting, err)
+		}
+		value = strings.TrimSpace(string(raw))
+	}
+	if value == "" {
+		return "", fmt.Errorf("%s (%s) is required", setting, what)
+	}
+	return value, nil
 }

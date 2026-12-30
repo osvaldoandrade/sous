@@ -29,7 +29,7 @@ The rotation replaces the active key; the earlier public keys stay in CefasDB fo
 
 Sous holds no credential for authenticating callers. The control plane and the gateway verify access tokens with the signing keys Tikti publishes, and fetch them again when a token names a key they do not know, so a rotation of Tikti's signing keys needs no action in Sous.
 
-The Tikti credentials that Sous does hold are the API keys for CefasDB and codeQ. See [CefasDB credential rotation](#cefasdb-credential-rotation) and [codeQ credential rotation](#codeq-credential-rotation).
+The Tikti credentials that Sous does hold are the API keys for CefasDB and codeQ and, in the invoker, what the consumers of codeQ sign in with: an account of the installation's tenant and the API key of the Tikti installation. See [CefasDB credential rotation](#cefasdb-credential-rotation) and [codeQ credential rotation](#codeq-credential-rotation).
 
 ## Vault token rotation
 
@@ -53,7 +53,7 @@ When to switch: production cutover, sink-provider change (new ledgerDB endpoint,
 
 **Procedure**:
 
-1. Provision the destination sink. For codeq, the topics `cs.audit.{tenant}` need no setup, but a consumer that holds the installation's codeQ credential must be ready to take the events off them. For webhook, provision the receiver and confirm it accepts and verifies the HMAC signature.
+1. Provision the destination sink. For codeq, the topics `cs.audit.{tenant}` need no setup, but a consumer must be ready to take the events off them, with a token of the installation's tenant that lists them, which an account of that tenant gets from Tikti. For webhook, provision the receiver and confirm it accepts and verifies the HMAC signature.
 2. Pause control-plane mutations for the switch. The recorder sends each event while its request is handled and does not try again, so nothing is left to drain, but an event that the sink does not take is only in the audit history in CefasDB.
 3. Update `plugins.audit.sink` in the config. Set `plugins.audit.topic_prefix` (codeq), `plugins.audit.webhook_url`, and `plugins.audit.hmac_secret` (webhook) as appropriate.
 4. Roll out the control plane: `kubectl rollout restart deployment/cs-control -n code-sous-system`.
@@ -115,9 +115,9 @@ When to rotate: before the key expires (its `ttlDays` is set when it is created)
 
 ## codeQ credential rotation
 
-Sous reaches its own codeQ queues with a Tikti API key of the tenant reserved for the installation, and a tenant's queues with that tenant's own key. [codeQ](Enabled-Services-codeQ) explains how the keys are created. The installation's key does two more things: it manages the schedule rules on codeQ, for which it needs the scope `codeq:schedules:manage`, and a token of it is how the processes of the installation recognize each other when the invoker runs apart from the other roles.
+Sous creates tasks on its own codeQ queues with a Tikti API key of the tenant reserved for the installation, and on a tenant's queues with that tenant's own key. Its consumers work on the tasks with the token of an account, which they sign in to Tikti: an account of the installation's tenant for the installation's queues, and one of the tenant for a tenant's. [codeQ](Enabled-Services-codeQ#creating-the-credentials) explains how the keys and the accounts are created. The installation's key does two more things: it manages the schedule rules on codeQ, for which it needs the scope `codeq:schedules:manage`, and a token of it is how the processes of the installation recognize each other when the invoker runs apart from the other roles.
 
-When to rotate: before a key expires (its `ttlDays` is set when it is created), on suspected compromise, or when someone who had access to a key leaves.
+When to rotate: before a key expires (its `ttlDays` is set when it is created), when the policy of Tikti asks for a new password, on suspected compromise, or when someone who had access to a key or a password leaves.
 
 **Procedure (the installation's key)**:
 
@@ -130,18 +130,34 @@ When to rotate: before a key expires (its `ttlDays` is set when it is created), 
 
 1. In Tikti, call `rotate` on the tenant's key and capture the new value.
 2. Store it in the tenant's secret `codeq/credential`. With the Vault driver that is `{kv_mount}/data/sous/{tenant}/codeq/credential`.
-3. No restart is needed with the Vault driver: the invoker reads the key again when it renews the tenant's access token. With the `memory` driver the value is part of the configuration, so the processes must be restarted.
-4. Verify with a function of the tenant that publishes to a topic, or with a message on a topic it subscribes to. A refused key fails with `CS_CODEQ_NOT_CONNECTED`.
+3. No restart is needed with the Vault driver: the key is read again when the tenant's access token is renewed. With the `memory` driver the value is part of the configuration, so the processes must be restarted.
+4. Verify with a function of the tenant that publishes to a topic. A refused key fails with `CS_CODEQ_NOT_CONNECTED`.
+
+**Procedure (the account of the installation's consumers)**:
+
+1. In Tikti, change the password of the account, or create another account of the installation's tenant with a role that allows `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`.
+2. Store the account, as `address:password`, where `plugins.messaging.codeq.worker.account_file` or the variable `CS_CODEQ_WORKER_ACCOUNT` takes it from. The Helm chart reads it from the Secret named in `codeqWorkerAccountSecret` (by default `cs-codeq-worker`, key `account`), which only the invoker's Deployment has.
+3. A file is read again at the next sign-in, within the hour. The variable is read at start, as the chart sets it, so roll out the invoker: `kubectl rollout restart deployment/cs-invoker-pool -n code-sous-system`. Tikti takes five sign-ins a minute for one account, so the pods of a large Deployment get their tokens over some minutes; the consumers of a pod that waits say `Tikti allows no more sign-ins for now` in its log, and the calls whose callers wait are not held up.
+4. Verify with an invocation in `async` mode: its activation ends. The log of an invoker whose sign-in Tikti refuses says `Tikti refused the codeQ worker account of this installation` with Tikti's reason, and tries again after five minutes.
+
+**Procedure (the account of a tenant's consumers)**:
+
+1. In Tikti, change the password of the tenant's account, or create another one of the same tenant.
+2. Store it, as `address:password`, in the tenant's secret `codeq/worker`. With the Vault driver that is `{kv_mount}/data/sous/{tenant}/codeq/worker`.
+3. No restart is needed with the Vault driver: the secret is read again at the next sign-in, within the hour. With the `memory` driver the value is part of the configuration, so the invokers must be restarted.
+4. Verify with a message on a topic the tenant subscribes to.
+
+**Procedure (the API key of the Tikti installation)**: when Tikti's own API key changes, store the new one where `plugins.authn.tikti.api_key_file` or the variable `CS_TIKTI_API_KEY` takes it from (the Secret named in `tiktiApiKeySecret` of the chart, by default `cs-tikti`, key `api_key`) and roll out the invoker, unless it reads the key from a file. Only the invoker has this key.
 
 ## Draining a codeQ backlog
 
 A codeQ topic is a single work queue. It has no partitions to add and nothing to rebalance, so scaling consumption is a change in Sous alone. Only the work nobody waits for is on the queue: asynchronous API calls on `cs.invoke`, the ticks of schedules on `cs.schedule`, and the messages of subscriptions on the tenants' topics. Calls whose callers wait never queue.
 
-When to act: `cs_invoker_queue_lag_seconds` keeps growing, or the number of tasks that wait on `cs.invoke` does. `GET /v1/codeq/admin/queues` on codeQ answers that number, to a token of the installation's tenant with the scope `codeq:queues:read` or `codeq:admin`; the installation's own key has neither. codeQ's metrics have the same number in the gauge `codeq_queue_tasks`: `sum by (command) (codeq_queue_tasks{state="ready"})`. In this version a queue that only grows is first of all the consumers that codeQ refuses: look for `cannot consume topic` in the log of an invoker ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)).
+When to act: `cs_invoker_queue_lag_seconds` keeps growing, or the number of tasks that wait on `cs.invoke` does. `GET /v1/codeq/admin/queues` on codeQ answers that number, to a token of the installation's tenant with the scope `codeq:queues:read` or `codeq:admin`; the installation's own key has neither. codeQ's metrics have the same number in the gauge `codeq_queue_tasks`: `sum by (command) (codeq_queue_tasks{state="ready"})`.
 
 **Procedure**:
 
-1. Add `cs-invoker-pool` replicas, or raise `cs_invoker_pool.workers.threads` and roll the Deployment out. Each of the `threads` handlers of the consumer of `cs.invoke` runs one invocation at a time, and new replicas start taking work as soon as they are ready. An invocation also needs a place under `workers.max_inflight` and the tenant's share, which the synchronous calls use too.
+1. Add `cs-invoker-pool` replicas, or raise `cs_invoker_pool.workers.threads` and roll the Deployment out. Each of the `threads` handlers of the consumer of `cs.invoke` runs one invocation at a time, and a new replica starts taking work as soon as its consumers have signed in to Tikti, which takes five sign-ins a minute for the installation's account: add replicas a few at a time. An invocation also needs a place under `workers.max_inflight` and the tenant's share, which the synchronous calls use too.
 2. Verify that the depth falls.
 3. If it does not, look for invocations that return to the queue: the invoker logs `returned to the queue` with the cause when the failure is not the function's, and `retry scheduled` when the retry policy repeats a failed function. A message whose handling keeps failing is in codeQ's own dead-letter queue of the topic after its 20th delivery; work whose function failed for good is there too, and leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)).
 

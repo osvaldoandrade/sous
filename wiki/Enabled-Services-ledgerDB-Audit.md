@@ -190,7 +190,7 @@ plugins:
 
 ### codeq
 
-Events are published to one codeQ topic per tenant, computed as `cs.audit.{tenant}`. The topics live on the installation's own queues, so only a consumer that holds the installation's codeQ credential can read them; tenants cannot. A codeQ topic is a work queue and each event goes to one consumer: to feed several pipelines (a SIEM, a compliance archive, a data lake), run one ingestor that copies the events.
+Events are published to one codeQ topic per tenant, computed as `cs.audit.{tenant}`. The topics live on the installation's own queues, so only a consumer with a token of the installation's tenant that lists them can read them, as an account of that tenant gets it from Tikti (see [codeQ](Enabled-Services-codeQ#the-account-of-the-consumers)); tenants cannot. A codeQ topic is a work queue and each event goes to one consumer: to feed several pipelines (a SIEM, a compliance archive, a data lake), run one ingestor that copies the events.
 
 ```yaml
 plugins:

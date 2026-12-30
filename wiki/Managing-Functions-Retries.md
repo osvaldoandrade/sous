@@ -218,7 +218,9 @@ its failure when it chose one, and its error type otherwise.
 The dead-letter topic belongs to the installation, so tenants can
 neither read nor write it. Sous does not consume it and has no command
 to replay it: an operator who needs the envelopes consumes the topic
-with the installation's codeQ credential.
+with a token of the installation's tenant that lists the topic, as an
+account of that tenant gets it from Tikti (see
+[codeQ](Enabled-Services-codeQ#the-account-of-the-consumers)).
 
 codeQ has a dead-letter queue of its own for every topic, and the
 failed message is there too: codeQ keeps every task that ended as

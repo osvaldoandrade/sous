@@ -59,7 +59,7 @@ graph TD
   CP -->|emit| LDG[ledgerDB sink]
 ```
 
-Not shown: every process also exchanges the installation's API keys at Tikti for the access tokens it presents to CefasDB and codeQ, and to the invoker when that is another process.
+Not shown: every process also exchanges the installation's API keys at Tikti for the access tokens it presents to CefasDB and codeQ, and to the invoker when that is another process. The invoker also signs in to Tikti as an account, for the tokens with which its consumers work on codeQ's tasks.
 
 The server reads its configuration from a file at startup and connects to CefasDB and codeQ. State lives in CefasDB. Routing, identity, and policy live in the configuration. Processes with the same roles are interchangeable replicas. On SIGINT or SIGTERM a process stops accepting requests and lets the requests in flight finish for up to 10 seconds; its queue consumers take no new messages and finish the one in hand. A second signal ends the process at once. If one role of a process fails, the process exits, so whatever supervises it restarts all its roles together.
 
@@ -189,7 +189,7 @@ With `mode: none` the runtimes run inside the invoker, and none of this applies.
 
 ## Queue: codeQ
 
-codeQ is the task queue that carries the work nobody waits for. Sous reaches it with codeQ's own Go clients, over its gRPC streams where the configuration names them and over its HTTP API otherwise, with access tokens that Tikti issues in exchange for an API key. In this version the codeQ that Sous needs lets those tokens create tasks and keep schedules and refuses them for the work of a consumer, so what is queued waits ([codeQ](Enabled-Services-codeQ#the-consumers-are-refused)). Sous's own work uses these topics, which live in a codeQ tenant reserved for the installation:
+codeQ is the task queue that carries the work nobody waits for. Sous reaches it with codeQ's own Go clients, over its gRPC streams where the configuration names them and over its HTTP API otherwise. It creates tasks with access tokens that Tikti issues in exchange for an API key, and works on them with tokens that Tikti issues to an account that signed in, which list the topics they may take. Sous's own work uses these topics, which live in a codeQ tenant reserved for the installation:
 
 - `cs.invoke`: API calls in `async` mode. The control plane publishes here; the invoker consumes.
 - `cs.schedule`: the ticks of schedules. codeQ's cron produces them; the invoker consumes.
@@ -198,11 +198,11 @@ codeQ is the task queue that carries the work nobody waits for. Sous reaches it 
 
 There is no topic for results. The invoker answers the codeQ task of the work it ran, and that answer is the task's result on codeQ. The task ID of an asynchronous API call is its `request_id`, so publishing it twice queues it once.
 
-The topics that functions publish to and subscribe to live in each tenant's own codeQ tenant and are reached with that tenant's credential. The function bound to a topic is the worker of that topic: the message is its event, and what the function returns answers the codeQ task, so whoever created the task reads the function's outcome as the task's result. The messages are documented in [codeQ Topics](Event-Sources-codeQ-Topics); credentials, delivery and capacity are documented in [codeQ](Enabled-Services-codeQ).
+The topics that functions publish to and subscribe to live in each tenant's own codeQ tenant and are reached with that tenant's credentials: its API key to publish, and its account to consume. The function bound to a topic is the worker of that topic: the message is its event, and what the function returns answers the codeQ task, so whoever created the task reads the function's outcome as the task's result. The messages are documented in [codeQ Topics](Event-Sources-codeQ-Topics); credentials, delivery and capacity are documented in [codeQ](Enabled-Services-codeQ).
 
 Each message is leased for 60 seconds, and the lease is renewed while the function runs, so a function that runs longer than the lease still runs once. If the process dies, the lease runs out and another one takes the message over, after a wait that codeQ adds for an expired lease (up to ten seconds after a first delivery with its defaults). A failed attempt that the retry policy repeats returns the message to codeQ for the wait the policy sets; the queue holds it meanwhile, not a worker. Work that fails for good is answered on codeQ as failed, and a dead-letter envelope goes to `cs.dlq.invoke`. A failure that is not the function's — storage or codeQ not answering — does not count as an attempt: the message goes back with a delay that grows (1 s, 4 s, 16 s, up to 5 minutes), and codeQ dead-letters it after 20 deliveries. The whole mechanism is described in [Retries and dead letters](Managing-Functions-Retries).
 
-codeQ also carries audit events for deployments that prefer a queue over webhook delivery. The audit sink driver `codeq` publishes each event to `cs.audit.{tenant}`, where an ingestor that holds the installation's credential consumes it. A message goes to one consumer, so an ingestor that feeds several destinations (compliance pipeline, ledgerDB, SIEM) copies the events itself.
+codeQ also carries audit events for deployments that prefer a queue over webhook delivery. The audit sink driver `codeq` publishes each event to `cs.audit.{tenant}`, where an ingestor that signs in as an account of the installation's tenant consumes it. A message goes to one consumer, so an ingestor that feeds several destinations (compliance pipeline, ledgerDB, SIEM) copies the events itself.
 
 Every role depends on the `messaging.Provider` interface; the driver in `internal/plugins/messaging/codeq`, which is built on codeQ's Go clients, is the only code that talks to codeQ. Delivery is at least once. There are no partitions, consumer groups or offsets: any number of replicas lease from the same queue, and changing that number needs nothing in codeQ.
 
@@ -413,7 +413,7 @@ Tenancy is enforced at every boundary, redundantly and on purpose.
 - **URL paths**: every authenticated endpoint encodes the tenant as a path parameter. The handler compares the URL tenant against the principal's tenant claim from Tikti and rejects mismatches with `CS_AUTHZ_RESOURCE_MISMATCH`.
 - **Principal checks**: actions are checked against the principal's role set via `authz.CheckAction`. The action namespace (`cs:function:create`, `cs:audit:read`, etc.) is the per-action capability surface.
 - **Stored records**: every record of a tenant is stored under a key that contains the tenant. The server takes the tenant from the checked request, not from the client's data, and names are encoded, so no name of a function or key reaches into another tenant. Functions see only their own tenant's `cs.kv` data.
-- **codeQ queues**: codeQ derives the tenant from the caller's token. A tenant's topics are reached only with that tenant's credential and the platform's topics only with the installation's. A message from a tenant's queue takes its tenant from the queue, whatever its body says, and the invoker stamps the tenant onto every activation it writes.
+- **codeQ queues**: codeQ derives the tenant from the caller's token. A tenant's topics are reached only with that tenant's credentials and the platform's topics only with the installation's. A message from a tenant's queue takes its tenant from the queue, whatever its body says, and the invoker stamps the tenant onto every activation it writes.
 - **The internal invoke endpoint**: `POST /internal/v1/invoke` on the invoker's listener accepts only tokens of the installation's own codeQ key. A tenant's token is refused there, whatever its scopes.
 - **Function processes**: with `isolation.mode: process` a function process runs one version of one function of one tenant and is never given to another. The invoker serves its `cs.kv` and `cs.codeq` calls as the tenant of the invocation, whatever the process sends.
 - **Secret paths**: Vault paths are namespaced as `{base}/{tenant}/...`; the secrets provider never crosses the prefix.
@@ -443,7 +443,7 @@ How far a failure reaches depends on how the roles are divided over processes. I
 
 **CefasDB down**: every role fails readiness probes, and calls fail with `503 CS_STORAGE_UNAVAILABLE`. Work that was already queued goes back to the queue each time an invoker fails to run it, with a pause that grows from 1 second to 5 minutes, and codeQ dead-letters it after 20 deliveries. Recovery: restart the node; the server resumes without a restart. There is no second node to fail over to, so this is the single hardest dependency. If its disk is lost, everything written since the last backup of the data directory is lost with it. See [CefasDB](Enabled-Services-CefasDB).
 
-**Tikti down**: callers' tokens are still accepted, because the signing keys are cached. Sous cannot obtain new access tokens for CefasDB and codeQ, or for the invoker in another process, so the platform stops when the current ones expire, with `CS_IDENTITY_UNAVAILABLE`, and readiness fails with them. Recovery: restore Tikti; no restart is needed.
+**Tikti down**: callers' tokens are still accepted, because the signing keys are cached. Sous cannot obtain new access tokens for CefasDB and codeQ, or for the invoker in another process, so the platform stops when the current ones expire, with `CS_IDENTITY_UNAVAILABLE`, and readiness fails with them. The consumers of codeQ go on for as long as the tokens of their accounts last, an hour at most, and an invoker that starts meanwhile consumes nothing. Recovery: restore Tikti; no restart is needed.
 
 **Vault down**: invocations that reference secrets fail before the function runs, with `CS_SECRET_UNAVAILABLE`. Invocations that do not reference secrets keep running. Recovery: restore Vault.
 
