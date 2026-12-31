@@ -91,7 +91,7 @@ cs-server --config <file> [--roles <list>]
 - The default roles are a whole installation in one process. `cadence` starts only when you name it.
 - The server does not start with a role name it does not know.
 - A process without the `invoker` role needs [`cs_invoker_pool.url`](#cs_invoker_pool) and does not start without it.
-- Each listener serves `/healthz`, `/readyz` and `/metrics`.
+- Each listener serves `/healthz`, `/readyz` and `/metrics`. With [`server.metrics.addr`](#server), `/metrics` moves to a listener of its own.
 
 ## Top-level identity
 
@@ -113,6 +113,7 @@ Both are free text and change no behaviour. Logs, metrics and audit events do no
 server:
   shutdown_grace_ms: 10000
   metrics:
+    addr: ""
     function_labels: false
   tracing:
     endpoint: ""
@@ -131,6 +132,7 @@ These settings apply to every role of a process.
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `shutdown_grace_ms` | integer | `10000` | How long requests in flight may take to finish after the process is told to stop. A negative value fails the load |
+| `metrics.addr` | string | empty | A listener that serves only `/metrics`, such as `:9090`. The listeners of the roles then answer `404` there. Empty: every listener serves it. Processes on one host need different addresses |
 | `metrics.function_labels` | boolean | `false` | Adds `namespace` and `function` to `cs_invocations_total` and `cs_invocation_duration_seconds`. The number of series then grows with your functions. See [Cardinality](Operators-Observability#cardinality) |
 
 ### Shutdown

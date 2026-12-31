@@ -163,7 +163,7 @@ None of these needs a token. Restrict them to the cluster network.
 |---|---|
 | `/healthz` | `200 {"status": "ok"}` while the process serves requests |
 | `/readyz` | `200 {"status": "ready"}` when CefasDB and codeQ accept the installation's credentials, or an error envelope |
-| `/metrics` | The measurements of the whole process, in the Prometheus format. Every port of a process serves the same ones, so scrape one port per process. See [Observability](Operators-Observability) |
+| `/metrics` | The measurements of the whole process, in the Prometheus format. Every port of a process serves the same ones, so scrape one port per process. With `server.metrics.addr`, only that listener does and this one answers `404`. See [Observability](Operators-Observability) |
 
 Errors of `/readyz`:
 

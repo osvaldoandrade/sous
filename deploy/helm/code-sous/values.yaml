@@ -23,6 +23,32 @@ service:
 
 resources: {}
 
+# The NetworkPolicies of the chart, on a cluster whose network enforces them.
+#   open        one policy that allows all traffic, in and out. The default.
+#   restricted  one policy per Deployment, that allows into its pods only what
+#               is named here. The invoker takes calls from the other Sous
+#               pods without being told. What leaves the pods is not
+#               restricted.
+#   none        no policy: apply your own.
+# Kubernetes adds policies together, so one of your own beside open restricts
+# nothing.
+networkPolicy:
+  mode: open
+  # With restricted: who reaches each port, as the peers of the `from` of a
+  # NetworkPolicy. An empty list lets nobody in.
+  from:
+    # The HTTP gateway: your Ingress controller, for example
+    # - namespaceSelector:
+    #     matchLabels:
+    #       kubernetes.io/metadata.name: ingress-nginx
+    httpGateway: []
+    # The control plane API: where cs and your CI call it from.
+    control: []
+    # The metrics of every pod: your Prometheus. They are on the port of
+    # config's server.metrics.addr, or, without one, on the port of each role,
+    # which these peers then reach whole.
+    metrics: []
+
 # The AppArmor profile of the invoker's container, on nodes that run AppArmor.
 # cs-python runs each interpreter in Linux namespaces of its own and mounts in
 # them (cs_invoker_pool.isolation.python: namespaces), which the default
@@ -69,6 +95,11 @@ config: |
     # Requests in flight get this long to finish when a pod stops; keep
     # terminationGracePeriodSeconds above it.
     shutdown_grace_ms: 30000
+    # A listener of its own for /metrics, which needs no token. Left out, the
+    # port of each role serves it, that of the HTTP gateway too. The chart
+    # reads the port from here and names it metrics on every pod.
+    # metrics:
+    #   addr: ":9090"
     # Traces of requests and invocations, exported over OTLP/gRPC to a
     # collector in the cluster. Left out, nothing is traced. tenant_topics:
     # true also puts the traceparent of an invocation on the messages it

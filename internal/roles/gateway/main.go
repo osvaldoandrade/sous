@@ -95,7 +95,9 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Get("/readyz", s.readyz)
 	r.Method(http.MethodGet, openapi.JSONPath, openapi.Handler())
 	r.Method(http.MethodGet, openapi.YAMLPath, openapi.Handler())
-	r.Handle("/metrics", s.metrics.Handler())
+	if s.cfg.MetricsAddr() == "" {
+		r.Handle("/metrics", s.metrics.Handler())
+	}
 
 	r.Group(func(pr chi.Router) {
 		pr.Use(authz.AuthnMiddleware(authnProvider))

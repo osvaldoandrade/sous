@@ -169,17 +169,23 @@ func run(configPath, rolesFlag string) error {
 		mu      sync.Mutex
 		failed  error
 	)
-	for _, name := range wanted {
+	start := func(what string, serve func(context.Context) error) {
 		running.Add(1)
 		go func() {
 			defer running.Done()
-			if err := run[name](ctx); err != nil && !errors.Is(err, context.Canceled) {
+			if err := serve(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				mu.Lock()
-				failed = errors.Join(failed, fmt.Errorf("role %s: %w", name, err))
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", what, err))
 				mu.Unlock()
 				cancel()
 			}
 		}()
+	}
+	if cfg.MetricsAddr() != "" {
+		start("server.metrics.addr", func(ctx context.Context) error { return roles.ServeMetrics(ctx, deps) })
+	}
+	for _, name := range wanted {
+		start("role "+name, run[name])
 	}
 	running.Wait()
 	return failed

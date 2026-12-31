@@ -16,6 +16,7 @@ The invoker's container may take an AppArmor profile of its own
 Kubernetes 1.30 and later, through the annotation of its pod before.
 */ -}}
 {{- $appArmorField := semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version }}
+{{- $metricsPort := include "code-sous.metricsPort" . }}
 {{- range $svc := $services }}
 {{- if gt (int $svc.replicas) 0 }}
 {{- $appArmor := "" }}
@@ -81,6 +82,10 @@ spec:
                   key: {{ $.Values.cefasdbCredentialSecret.key }}
           ports:
             - containerPort: {{ $svc.port }}
+            {{- if $metricsPort }}
+            - containerPort: {{ $metricsPort }}
+              name: metrics
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz

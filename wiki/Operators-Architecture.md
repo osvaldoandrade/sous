@@ -15,7 +15,7 @@ Sous is one server binary, `cs-server`. The flag `--roles` says which jobs a pro
 
 Without `--roles`, a process has the roles `control,gateway,invoker`, which is a whole installation. The `cadence` role starts only when you name it. The server refuses to start with a role name it does not know.
 
-Each role has its own listener, and each listener serves `/healthz`, `/readyz` and `/metrics`. There is no scheduler process, and nothing listens on `:8083`.
+Each role has its own listener, and each listener serves `/healthz`, `/readyz` and `/metrics`, unless `server.metrics.addr` gives `/metrics` a listener of its own. There is no scheduler process, and nothing listens on `:8083`.
 
 Sous depends on these services:
 

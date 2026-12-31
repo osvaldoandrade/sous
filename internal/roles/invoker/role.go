@@ -23,7 +23,9 @@ func (e *Executor) Run(ctx context.Context) error {
 	defer e.Close()
 	e.startPython(ctx)
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", e.metrics.Handler())
+	if e.cfg.MetricsAddr() == "" {
+		mux.Handle("/metrics", e.metrics.Handler())
+	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	// Ready is reaching the storage. The calls whose callers wait come here
 	// through the Service of the invoker and never touch the queue, so an

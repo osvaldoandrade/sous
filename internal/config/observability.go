@@ -7,15 +7,36 @@ import (
 	"strings"
 )
 
-// Metrics is what the metrics the processes serve at /metrics carry
+// Metrics is where the processes serve their metrics, and what they carry
 // (server.metrics).
 type Metrics struct {
+	// Addr is a listener of its own for /metrics, such as :9090. The
+	// listeners of the roles then do not serve it. Empty, the default, has
+	// every one of them serve it.
+	Addr string `yaml:"addr"`
 	// FunctionLabels has cs_invocations_total and
 	// cs_invocation_duration_seconds carry the namespace and the function of
 	// each invocation. Their series then grow with the functions of the
 	// installation, without bound; by default they are by tenant, trigger,
 	// runtime and outcome.
 	FunctionLabels bool `yaml:"function_labels"`
+}
+
+// MetricsAddr returns the address of the listener that serves only /metrics
+// (server.metrics.addr), or an empty string when the listeners of the roles
+// serve it.
+func (c Config) MetricsAddr() string { return strings.TrimSpace(c.Server.Metrics.Addr) }
+
+// validate checks server.metrics.
+func (m Metrics) validate() error {
+	addr := strings.TrimSpace(m.Addr)
+	if addr == "" {
+		return nil
+	}
+	if _, port, err := net.SplitHostPort(addr); err != nil || port == "" {
+		return fmt.Errorf("server.metrics.addr must be host:port or :port (got %q)", m.Addr)
+	}
+	return nil
 }
 
 // Tracing is how the processes trace invocations with OpenTelemetry and
