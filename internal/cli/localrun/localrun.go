@@ -12,7 +12,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,7 +183,11 @@ func (e *offlineError) Unwrap() error { return ErrOffline }
 
 // Run runs f with in.
 func (r *Runner) Run(ctx context.Context, f fundir.Function, in Input) (Result, error) {
-	bundleBytes, _, _, err := bundle.BuildCanonical(f.Files)
+	files, err := freezeImports(ctx, f)
+	if err != nil {
+		return Result{}, err
+	}
+	bundleBytes, _, _, err := bundle.BuildCanonical(files)
 	if err != nil {
 		return Result{}, failure.Wrap(err, "could not build the bundle of "+f.Dir, "")
 	}
@@ -216,6 +222,24 @@ func (r *Runner) Run(ctx context.Context, f fundir.Function, in Input) (Result, 
 		Event:        in.Event,
 	})
 	return Result{Invocation: invokeResult(id, out), Logs: out.Logs, Truncated: out.Truncated}, nil
+}
+
+// freezeImports returns the files of f with the imports its manifest names by
+// path resolved, as a publish resolves them. An import by url is downloaded
+// by the control plane, from the mirrors its operator allows: a run on this
+// machine downloads nothing, and fails.
+func freezeImports(ctx context.Context, f fundir.Function) (map[string][]byte, error) {
+	for _, name := range slices.Sorted(maps.Keys(f.Manifest.Imports)) {
+		if f.Manifest.Imports[name].URL != "" {
+			return nil, failure.Usage(fmt.Sprintf("cs fn test cannot run a function that imports %q by url: only a publish downloads it", name),
+				"keep the module in the directory of the function and import it by path, or test the function with cs fn deploy and cs invoke")
+		}
+	}
+	resolved, err := bundle.NewResolver(bundle.ResolverOptions{}).Resolve(ctx, f.Manifest, f.Files)
+	if err != nil {
+		return nil, failure.Wrap(err, "could not resolve the imports of "+f.Dir, "fix imports in the manifest")
+	}
+	return resolved.Files, nil
 }
 
 // CheckTrigger fails, as wrong usage, unless name is one of Triggers or

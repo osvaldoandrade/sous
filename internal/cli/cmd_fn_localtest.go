@@ -50,6 +50,8 @@ func (c *cli) fnTestCommand() *cobra.Command {
 			"(cs_cadence_poller.cadence.addr), on the domains it gives the tenant\n" +
 			"(cs_cadence_poller.tenant_domains); a file that names no Cadence fails them with\n" +
 			"CS_CADENCE_UNAVAILABLE.\n\n" +
+			"The imports the manifest names by path are resolved as a publish resolves them; a\n" +
+			"function that imports by url is tested with cs fn deploy and cs invoke.\n\n" +
 			"cs.invoke works in neither: cs fn test runs one function, and a function that\n" +
 			"calls others is tested with cs fn deploy and cs invoke. A cs-python function\n" +
 			"needs a python3 on the PATH.",

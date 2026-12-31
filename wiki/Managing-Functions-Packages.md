@@ -131,7 +131,7 @@ These settings of the control plane, under `cs_control.publish.imports`, control
 
 Limits:
 
-- `cs fn test` does not resolve imports. A function that imports a declared dependency fails there with `CS_IMPORT_NOT_FOUND`. Publish it to test it.
+- `cs fn test` resolves `path` imports only. It downloads nothing, so it refuses a function with a `url` import. Publish that function to test it.
 - The CLI and the SDKs cannot sign a function that declares imports. See [Signing and SBOM](Managing-Functions-Signing-and-SBOM#functions-with-imports).
 - The publish fails when an import's file in `deps/` would replace another file, whether you uploaded it or another import produced it.
 
