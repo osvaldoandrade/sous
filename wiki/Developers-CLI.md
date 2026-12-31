@@ -289,7 +289,7 @@ Both upload `manifest.json`, the runtime's entry file and the files that the man
 | `--invoke-http-roles`, `--invoke-schedule-roles`, `--invoke-cadence-roles` | Who may call the version through each kind of trigger. Without roles, nobody can |
 | `--timeout-ms`, `--memory-mb`, `--max-concurrency` | Limits. Default: the manifest's |
 | `--env NAME=VALUE` | A variable. Repeat it for more |
-| `--secret NAME=provider/path` | A secret. Also `NAME` alone, or `NAME=provider/path#field`. Repeat it for more |
+| `--secret NAME=provider/path` | A secret. Also `NAME` alone, or `NAME=provider/path#json-field:<key>`. Repeat it for more |
 | `--sign-key <file>` | Sign the publish with this key |
 
 Capabilities, `durability` and `sampling` have no flags: they come from the manifest. `cs fn versions` and `cs fn get` show a version's sampling as `always`, `head 10/min`, `tail errors,slow>=250ms` or `probabilistic 0.05`.

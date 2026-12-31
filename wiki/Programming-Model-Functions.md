@@ -233,7 +233,7 @@ Who changed a function, its versions or its aliases is in the audit history, not
 
 The last three are final. A final record never changes, and work that arrives again under the same activation ID gets the stored outcome instead of another run. See [Idempotency](Programming-Model-Triggers-and-Schedules#idempotency).
 
-A client that goes away stops a synchronous call; in `cs-js` the error type is then `Canceled`. It does not stop queued work, or a call through the gateway with an `Idempotency-Key`. Those can still end early, at the deadline or when the invoker stops.
+A client that goes away stops a synchronous call; the error type is then `Canceled`. It does not stop queued work, or a call through the gateway with an `Idempotency-Key`. Those can still end early, at the deadline or when the invoker stops.
 
 ### Retention
 
