@@ -1,415 +1,684 @@
 # Operators: Migrations
 
-Sous follows a strict versioning discipline so an operator can roll a cluster forward, roll it back, or run a mixed-version fleet during a release without losing data or breaking tenants. The discipline rests on three commitments: every public surface carries a version field, every breaking change ships behind an additive transition, and every release is testable against the parity harness before it goes out. This page covers what each surface guarantees, how additive changes coexist with the prior shape, what is reversible in a rollback, and what is not.
+Read this page before you upgrade or roll back a Sous installation. It says how releases are numbered, what you can undo, and what each past change asks of you and your users.
+
+## Find the sections you need
+
+1. Find the release you run now. Every row with a later release applies to you.
+2. Read those sections from the bottom of the table up, oldest first.
+3. Do what each one asks before you start the new release, unless the section gives another order.
+
+| First tagged release with the change | Change |
+|---|---|
+| v0.11.0 | [codeQ v1.0.0 and its Go clients](#codeq-v100-and-its-go-clients) |
+| v0.11.0 | [codeQ v0.6: a key for schedules, and waiting without deliveries](#codeq-v06-a-key-for-schedules-and-waiting-without-deliveries) |
+| v0.10.0 | [A tenant binds only its Cadence domains](#a-tenant-binds-only-its-cadence-domains) |
+| v0.10.0 | [A publish keeps the function's runtime](#a-publish-keeps-the-functions-runtime) |
+| v0.9.0 | [A deploy reads the function's name from the manifest](#a-deploy-reads-the-functions-name-from-the-manifest) |
+| v0.9.0 | [The cs-python scratch directory has a quota](#the-cs-python-scratch-directory-has-a-quota) |
+| v0.9.0 | [Changing a schedule takes a new action](#changing-a-schedule-takes-a-new-action) |
+| v0.7.2 | [The Helm chart has no Cadence by default](#the-helm-chart-has-no-cadence-by-default) |
+| v0.7.2 | [cs-python functions are handlers](#cs-python-functions-are-handlers) |
+| v0.7.2 | [Durations in seconds](#durations-in-seconds) |
+| v0.7.2 | [The CLI has new commands](#the-cli-has-new-commands) |
+| v0.7.2 | [The error model, idempotency and key revocation of API v1](#the-error-model-idempotency-and-key-revocation-of-api-v1) |
+| v0.7.2 | [Every list pages with a cursor](#every-list-pages-with-a-cursor) |
+| v0.3.0 | [Functions in their own processes, with memory and CPU limits](#functions-in-their-own-processes-with-memory-and-cpu-limits) |
+| v0.3.0 | [One server binary, direct invocation and schedules on codeQ](#one-server-binary-direct-invocation-and-schedules-on-codeq) |
+| v0.3.0 | [The CLI logs in with a Tikti API key](#the-cli-logs-in-with-a-tikti-api-key) |
+| v0.3.0 | [CefasDB replaces KVRocks](#cefasdb-replaces-kvrocks) |
+| v0.3.0 | [codeQ replaces the Kafka transport](#codeq-replaces-the-kafka-transport) |
+| v0.3.0 | [Tenant isolation hardening](#tenant-isolation-hardening) |
+
+Each section describes Sous as that change left it. Where a later change replaced something, the section says so.
 
 ## Release versioning
 
-Sous follows semantic versioning at the release level. The version applies to the server `cs-server` and the CLI `cs` jointly — they ship from the same monorepo and carry the same tag. Operators pin every process of an installation to the same release, whatever roles it runs; running mixed versions is supported only for the rollout window of a single minor release.
+Sous uses semantic versioning. The server `cs-server` and the CLI `cs` ship from one repository and carry the same tag.
 
-- **Major** (`v2.0.0`) — a breaking change is removed (a deprecated field disappears, a schema-version bump becomes mandatory, an error code is renamed). Operators upgrade only after every tenant has migrated off the deprecated surface.
-- **Minor** (`v1.4.0`) — additive features land. New configuration knobs are introduced with safe defaults; new error codes appear; new metric series are emitted. Existing tenants observe no change unless they opt in.
-- **Patch** (`v1.4.3`) — bug fixes only. The patch level never changes a schema, a wire format, or a metric label.
+| Level | Example | What it may contain |
+|---|---|---|
+| **Major** | `v2.0.0` | Breaking changes: a deprecated field goes, a new schema version becomes mandatory, an error code is renamed. Upgrade only after every tenant has left the deprecated surface. |
+| **Minor** | `v1.4.0` | Additions: settings with safe defaults, error codes, metric series. Existing tenants see no change unless they opt in. |
+| **Patch** | `v1.4.3` | Bug fixes only. A patch never changes a schema, a wire format or a metric label. |
 
-Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
+- **Pin one release.** Every process of an installation runs the same release, whatever its roles. Mixed versions are supported only while you roll out a single minor release.
+- **Deprecation.** A deprecated surface keeps working for at least one minor release after the release notes announce it. The notes name the replacement and the release that removes the old surface.
 
-## codeQ's Go clients, and the codeQ of today
+## What stays compatible during a rollout
 
-Sous now talks to codeQ with codeQ's own Go clients, where it had an HTTP driver of its own, and needs the codeQ those clients are of: the version of `github.com/osvaldoandrade/codeq` in `go.mod`, which `hack/stack/versions.env` repeats as `CODEQ_REF`. It ran on v0.6.0 until now. The credentials stay as they are: the installation and each tenant keep the Tikti API key they have. That codeQ has no `allowProducerAsWorker`: it lets a token work on tasks when the token names a worker scope, so the keys have to carry those scopes by name ([What the scopes open](Enabled-Services-codeQ#what-the-scopes-open)).
+**Upgrade the invokers first**, then the processes with the other roles. This order holds for both ways work reaches an invoker:
 
-1. Look at the scopes of the API keys before anything else. A tenant's key needs `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`, and the installation's key those four and `codeq:schedules:manage`. These are the scopes Sous has asked for, so a key issued as [codeQ](Enabled-Services-codeQ#creating-the-credentials) describes has them. `codeq:admin` does not stand in for a worker scope: a key that was issued with `codeq:admin` and without the four has to be issued again with them, or its consumers are refused on the new codeQ and the queued work of its owner waits.
-2. Move codeQ to the version in `go.mod`, as its `docs/upgrading.md` says. That codeQ opens no data of v0.6 and converts none: on a data directory of another release it stops at its start, with a message that names the data format. So let the invokers finish what is queued, stop the old codeQ, and install the new one with empty data directories. What the old one still holds stays behind: queued work, ticks, dead letters and the messages on the tenants' topics. The schedules need nothing done: the control plane registers them again when it reconciles, at its start and then once a minute. For a codeQ that serves Sous:
-   - Run `codeq-server --validate` of the new version with the file and the environment of your server first.
-   - Delete `allowProducerAsWorker`. codeQ does not start with a configuration that has it.
-   - Open the gRPC streams, `workerStreamAddr` and `producerStreamAddr`, if Sous is to use them. The invokers have to reach the worker stream, and every process of Sous the producer stream. Without the streams Sous uses the HTTP API.
+- **Through codeQ.** Processes with the `control` role queue the asynchronous API calls, and processes with the `invoker` role consume them.
+- **Directly.** When the invoker runs in its own process, the other roles send it an `InvocationRequest` as JSON and read back an `InvocationResult`.
+
+| Surface | Rule |
+|---|---|
+| **codeQ message envelopes** | They carry the `schema` field `cs.envelope.v1`. Within a major release, fields can appear but never disappear. Messages of two releases can share a topic. |
+| **Old producer, new consumer** | Works. Every field a newer release adds is optional. |
+| **New producer, old consumer** | The old consumer ignores fields it does not know. This is unsupported in production, but a partial rollback can cause it. Check first that the release added no required field; the release notes name the rare cases where it did. |
+| **Stored records** | JSON documents. A release that adds an optional field writes it at the record's next change, and readers ignore unknown fields. The release notes say when a change needs more. |
+| **Function manifests** | The only accepted `schema` is `cs.function.script.v1`. It is fixed in the code, not in the configuration, so a new schema needs a release that accepts it. |
+| **Triggers** | They have no schema version. |
+
+A manifest with another schema fails the publish with `400 CS_VALIDATION_MANIFEST_INVALID`. A stored bundle whose manifest is refused at run time fails its activation with error type `ManifestError` and the same code.
+
+`sampling` is an example of an additive change. It is optional in the trigger, the manifest and the version's configuration. A trigger without it uses the version's policy, and a version without one records every activation (`mode: always`). Older versions therefore keep every activation, and their signatures still verify. [Activation sampling](Operators-Observability#activation-sampling) lists the activations that are always kept in full.
+
+[codeQ Topics](Event-Sources-codeQ-Topics) shows the envelope.
+
+## Rollback rules
+
+**You can undo:**
+
+- **An alias update.** `PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}` moves the alias atomically. To roll back, send a second `PUT` with the previous version. Old versions never change and can still run.
+- **An image upgrade.** Set `image.tag` in `deploy/helm/code-sous/values.yaml` back to the previous release and apply it again. Two changes are exceptions: the one from [KVRocks to CefasDB](#cefasdb-replaces-kvrocks) cannot be rolled back this way, and the one to [one server binary](#one-server-binary-direct-invocation-and-schedules-on-codeq) leaves schedule rules on codeQ. [codeQ v1.0.0](#codeq-v100-and-its-go-clients) also needs an older codeQ.
+- **A configuration change.** Revert the ConfigMap and restart the affected Deployment. Sous stores nothing of the previous configuration.
+- **A schedule or worker binding change.** These change only through their create, update and delete calls. Make the opposite call; the audit history says who made each change.
+
+**You cannot undo, or only with effort:**
+
+- **Signing-key rotation.** The replaced key cannot become the active key again. Versions it signed keep running, because Sous keeps its public half.
+- **Signing-key revocation.** It is permanent. The versions the key signed stop running until you publish them again with a new key. See [Revoking a signing key](Operators-Security#revoking-a-signing-key).
+- **Function deletion.** It removes the function's aliases, versions, drafts and triggers. You can create a function with the same name, and its version numbers continue from the old ones, but you must publish the code again.
+- **Dead-letter queue drain.** Messages drained from a dead-letter topic without acknowledgement are gone. Copy them first if you may need to run them again.
+
+A rollback across a major release is not supported. To go back, restore a backup taken before the upgrade: see [CefasDB backup and restore](Operators-Administrative-Operations#cefasdb-backup-and-restore).
+
+## Test a release before you deploy it
+
+If you prepare your own build, run these suites in CI before a cluster gets the image:
+
+```bash
+make test-parity
+make test-contract
+go test ./internal/domain/... ./api/...
+make stack-up && make test-stack
+```
+
+| Suite | What it checks |
+|---|---|
+| **Parity harness** (`make test-parity`) | Runs the fixtures in `test/parity/fixtures/` on every runtime they have code for, and compares the outcomes. Every fixture has code for `cs-js` and `cs-python`; `kv-roundtrip` and `simple-echo` have none for `cs-wasm`. Without a `python3`, the `cs-python` cells are skipped. No fixture covers `cs.codeq.publish` or `cs.http.fetch`. |
+| **Contract tests** (`make test-contract` and the `go test` line) | The function lifecycle on the control plane, the shared types and the OpenAPI document. |
+| **Stack tests** (`make test-stack`) | Run the real `cs-server` against a real Tikti, CefasDB and codeQ. |
+
+The stack tests cover:
+
+- publishing, invoking, promoting and rolling back a function while each service is killed in between, with nothing stored or queued lost;
+- the storage driver, with the database killed while it writes;
+- roles in separate processes: a `429` at once at the limits, a client that hangs up, a `503` without an invoker;
+- a function that fails once and succeeds on its retry;
+- another producer's codeQ task, which gets the function's result;
+- a function at its memory or call-depth limit, which fails alone while others respond. The call depth is also tested with functions inside the invoker.
+
+`make test-stack-long` adds two tests that take minutes. In one, a function runs for 400 seconds and must run once. In the other, a schedule ticks every minute for ten minutes, with a restart in the middle.
+
+A clean run does not prove that a deploy is safe. Watch the burn-rate alerts after it: see [Observability](Operators-Observability).
+
+## codeQ v1.0.0 and its Go clients
+
+**Who is affected:** every installation. Sous now uses codeQ's own Go clients, which work only with a codeQ of their own release. That is the version of `github.com/osvaldoandrade/codeq` in `go.mod`, repeated as `CODEQ_REF` in `hack/stack/versions.env`.
+
+> **Warning:** The new codeQ cannot open the old one's data and does not convert it. Queued work, ticks, dead letters and messages on the tenants' topics that are still in the old codeQ stay behind.
+
+**What to do:**
+
+1. Check the scopes of the API keys. codeQ no longer has `allowProducerAsWorker`: a token can work on tasks only when its key names the worker scopes.
+   - A tenant's key needs `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`.
+   - The installation's key needs those four and `codeq:schedules:manage`.
+   - Keys issued as [codeQ](Enabled-Services-codeQ#creating-the-credentials) describes already have them, and you can keep those keys.
+   - `codeq:admin` does not replace a worker scope. Issue such a key again with the four scopes. Otherwise codeQ refuses its consumers and that owner's queued work waits. See [What the scopes open](Enabled-Services-codeQ#what-the-scopes-open).
+2. Prepare the new codeQ's configuration, following its `docs/upgrading.md`:
+   - Delete `allowProducerAsWorker`. codeQ does not start with it.
    - Keep `limits.maxBodyBytes`.
-3. Upgrade Sous right after codeQ, every process, and give its configuration the addresses of the streams, if codeQ has them: `plugins.messaging.codeq.worker_stream_addr` and `producer_stream_addr`. This version does not work against codeQ v0.6: codeQ's clients talk to a server of their own release. The version before this one was written for codeQ v0.6 and has not been tested against the new one. What is queued meanwhile waits on codeQ and runs when the new invokers consume.
+   - Open the gRPC streams `workerStreamAddr` and `producerStreamAddr` if you want Sous to use them. The invokers must reach the worker stream, and every Sous process the producer stream. Without the streams, Sous uses the HTTP API.
+   - Run the new version's `codeq-server --validate` with your server's file and environment.
+3. Let the invokers finish what is queued, then stop the old codeQ.
+4. Install the new codeQ with empty data directories. On another release's data, it stops at start with a message that names the data format.
+5. Upgrade every Sous process right after codeQ. If codeQ has the streams, set `plugins.messaging.codeq.worker_stream_addr` and `producer_stream_addr`. This Sous does not work against codeQ v0.6, and the previous one is not tested against the new codeQ. Work queued in between waits on codeQ until the new invokers consume it.
+6. Do nothing about the schedules. The control plane registers them again when it starts, and then checks them once a minute.
+7. On a local stack, run `make stack-reset` and `make stack-up` once. On the Compose stack, run `make compose-reset`.
 
-The local stack needs `make stack-reset` and `make stack-up` once: the codeQ it builds now does not take the data of the one before. The same holds for the Compose stack (`make compose-reset`).
+**What changes:**
 
-Going back takes the older Sous and a codeQ of v0.6 with `allowProducerAsWorker`, with empty data directories again: neither codeQ opens the data of the other. It has not been tested.
+- **A subscription's message that finds no room goes back to its topic.** The wait doubles from about a second up to five minutes, and codeQ counts no delivery. Before, the consumer held the message. A later message can now run before one that went back, and a message runs when its wait ends, not as soon as there is room.
+- **Queued work does not wait inside a full invoker.** At `cs_invoker_pool.workers.max_inflight`, it goes back to its queue with the same waits and no delivery counted, so another invoker can take it. A free place goes to whichever call asks next. While synchronous calls keep an invoker full, its queued work runs later than before.
+- **A requeued dead letter runs again.** If its function had failed permanently, Sous used to return the stored failure. It now runs the work with the whole retry policy, in new activations listed under the first one. A message is still answered from its record when the process died before it could answer codeQ. See [Retries](Managing-Functions-Retries#a-dead-letter-that-is-requeued-on-codeq).
+- **`/readyz` does not say whether consumers can consume.** On the control plane and the Cadence poller, it checks that codeQ responds and accepts the token of the installation's key. Look in the invoker's log for `cannot consume topic ... retrying:`, followed by codeQ's reason. It appears once for each cause, such as a key without a worker scope.
+- **A topic whose name starts with `cf-` is not consumed.** codeQ reserves those names. A subscription to one is stored, and its messages wait.
+- **A consumer uses one connection.** With the streams, the consumer of `cs.invoke` has one connection for all its handlers, instead of one open request each.
+- **A stopping consumer returns what it has not begun**, without a delivery counted. The message it is running finishes, as before.
+- **A task that is not a Sous message fails at its first delivery.** This applies to the installation's topics. Such a task used to come back until its deliveries ran out.
+- **A publish retries for fifteen seconds while codeQ does not respond**, then fails with `503 CS_CODEQ_UNAVAILABLE`. It used to fail after three tries.
+- **The log includes codeQ's clients**, under the service `codeq`. `workerclient: no tasks can be claimed, the worker keeps trying` means a consumer gets no response from codeQ. `workerclient: tasks can be claimed again` means that is over.
 
-What changes for operators and users:
+**Going back:** install the older Sous and a codeQ v0.6 with `allowProducerAsWorker`, again with empty data directories. This has not been tested.
 
-- **A subscription's message that finds no room goes back to its topic**, as the work of the installation's queues does, for a wait that doubles from about a second up to five minutes, and without a delivery counted. It used to wait in the subscription's own consumer, which held the message meanwhile. A later message of the topic can now run before one that went back, and the message runs when its wait is over, not within a second of the room it waited for.
-- **Queued work waits for no place in the invoker.** Work that found its invoker at `cs_invoker_pool.workers.max_inflight` waited for a place with its message in hand, and got the next one that came free. It now goes back to its queue like work without room in its tenant's share, for the same waits and without a delivery counted, so that an invoker with room can take it. A place that comes free goes to whoever asks next: while callers that wait keep an invoker full, its queued work runs later than it did.
-- **A requeued dead letter whose function failed for good runs again.** An administrator of the tenant on codeQ can requeue a dead letter. Sous answered such a task with its stored failure, and now runs the work again, with the whole retry policy ahead of it, in new activations listed under the first one ([Retries and dead letters](Managing-Functions-Retries#a-dead-letter-that-is-requeued-on-codeq)). A message whose answer codeQ never got, because the process died before answering, is still answered from its record.
-- **`/readyz` no longer says that the consumers can consume.** That of the control plane and of the Cadence poller takes a codeQ that answers and accepts the token of the installation's API key. Whether codeQ lets the consumers work is in the log of the invoker: `cannot consume topic ... retrying:` with codeQ's words, once for each cause, as with a key that names no worker scope.
-- **A topic whose name starts with `cf-` is not consumed.** codeQ reserves those commands, and the token of an API key does not claim them. A subscription to such a topic is stored and its messages wait.
-- **A consumer holds one connection.** With the streams, the consumers of an invoker no longer keep one request each open with codeQ: the consumer of `cs.invoke` has one connection for all its handlers.
-- **A consumer that stops gives back what it has not begun.** A message that codeQ had handed to a consumer that stops, and that no handler had begun, goes back without a delivery counted. The message in hand runs to its end, as before.
-- **A task that is no message of Sous fails at once.** A task on one of the installation's topics that does not carry the envelope Sous writes was returned until its deliveries were used up; it is now answered as failed at its first delivery.
-- **A publish is tried for fifteen seconds while codeQ does not answer**, and then fails with `503 CS_CODEQ_UNAVAILABLE`, where it failed after three tries.
-- **The lines of codeQ's clients are in the log**, under the service `codeq`: `workerclient: no tasks can be claimed, the worker keeps trying` when a consumer gets no answer from codeQ, and `workerclient: tasks can be claimed again` when that is over.
+## codeQ v0.6: a key for schedules, and waiting without deliveries
 
-## codeQ v0.6: a key for schedules alone, and waiting for room without deliveries
+**Who is affected:** installations on codeQ v0.5. This step takes Sous from codeQ v0.5.14 to v0.6.0. Take it first, with the Sous version that belongs to it, and then the [step to codeQ v1.0.0](#codeq-v100-and-its-go-clients).
 
-This step took Sous from codeQ v0.5.14 to v0.6.0: v0.6 counts one attempt for each delivery of a task, takes a task back without counting the delivery (`defer`), has a scope for the schedules of a tenant alone, and names its refusals with codes. An installation that still runs codeQ v0.5 takes this step first, with the version of Sous that it belongs to, and then the one above, which leaves codeQ v0.6 and `allowProducerAsWorker` behind.
+> **Note:** No tagged Sous release is built with codeQ v0.6. v0.10.0 names codeQ v0.5.14 in `hack/stack/versions.env`, and v0.11.0 names v1.0.0. The Sous of this step is a commit between the two.
 
-1. Upgrade codeQ to v0.6.0, following the sections 0.5.16, 0.5.17 and 0.6.0 of its `UPGRADING.md`, and no further. It opens the data directory of v0.5 as it is, and a task in progress keeps the attempts it has. For a codeQ that serves Sous:
-   - Run `codeq-server --validate` of v0.6.0 with the file and the environment of your server first. v0.6 does not start with a setting it does not know, where v0.5 ignored it.
-   - Keep `allowProducerAsWorker: true`. codeQ v0.6 logs at every start that the setting is deprecated; the Sous of this step needs it all the same.
-   - Set `limits.maxBodyBytes`. codeQ v0.6 refuses a task or a result larger than 1 MiB unless it is told otherwise, where v0.5 took any size. The event of an asynchronous invocation and the payload a function publishes are such tasks: `34603008` covers the 32 MiB that the control plane reads of a request. See [codeQ](Enabled-Services-codeQ#setting-up-codeq).
-   - Look at the names of the topics your tenants use, in their subscriptions and in the `publishTopics` of their functions. codeQ v0.6 creates a task only under a name of 1 to 200 characters from `A-Z a-z 0-9 . _ : @ + -` that starts with a letter or a digit. Tasks already stored under another name are still delivered, so a subscription drains what is there, but a publish to such a topic fails from now on with `500 CS_CODEQ_PUBLISH_FAILED`. The topics of Sous itself conform.
-2. Upgrade Sous right after codeQ, every process. The version before this one works against codeQ v0.6 for the time between, with two differences: it reads the attempts of a task as two for each delivery, so it takes the second delivery of a message for its first, and the tasks it creates, registered schedules included, may be delivered 100 times. Do not run this version against codeQ v0.5: a task would get half its deliveries, and work without room would stay leased until its lease ran out.
-3. Keep the installation's codeQ key, or issue a narrower one. The key now needs `codeq:schedules:manage` besides the worker scopes `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`; a tenant's key needs the four worker scopes. A key issued with `codeq:admin` keeps working, because that scope includes the schedules, and so does one with `codeq:abandon`, which Sous never used. A new installation should be given the narrower key: `codeq:admin` opens every administrative route of the installation's tenant on codeQ. An existing one can be given it only through a client in Tikti that allows `codeq:schedules:manage`, and Tikti keeps a client as it was created, so until Tikti can change a client such an installation keeps the key it has. Without either scope, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names `codeq:schedules:manage`.
-4. Look at the alerts on codeQ's dead letters. codeQ v0.6 keeps every task that ended as failed among the dead letters of its topic, also the ones Sous answered as failed because their function failed for good. The dead letters of `cs.invoke`, `cs.schedule` and the tenants' topics therefore count the failures of functions too, and no longer only messages that ran out of deliveries.
-5. Do nothing about the queued work or the schedules. A task that the older version created keeps its 100 attempts, which are now 100 deliveries, until it is done. The rule of a schedule registered before the upgrade has them too, for each of its ticks, until the control plane of this version reconciles the schedules, which it does when it starts and then once a minute: it registers such a rule again with the 20 deliveries of now. The schedule keeps its next slot, and a tick that is already queued keeps the attempts it was created with.
+codeQ v0.6 counts one attempt for each delivery and can take a task back without counting it (`defer`). It also has a scope for a tenant's schedules alone, and gives its refusals codes.
 
-The local stack needs `make stack-reset` and `make stack-up` once: the client of its codeQ key in Tikti was created without `codeq:schedules:manage`, and Tikti cannot change a client. The same holds for the Compose stack (`make compose-reset`).
+**What to do:**
 
-Going back to the version before takes the older Sous first and then, if at all, the older codeQ; codeQ's own notes say what a way back from v0.6 keeps. It has not been tested.
+1. Prepare the configuration of codeQ v0.6.0:
+   - Run `codeq-server --validate` of v0.6.0 with your server's file and environment. v0.6 does not start with a setting it does not know; v0.5 ignored it.
+   - Keep `allowProducerAsWorker: true`. codeQ logs at every start that it is deprecated, but the Sous of this step needs it.
+   - Set `limits.maxBodyBytes`. codeQ v0.6 refuses a task or result over 1 MiB by default; v0.5 took any size. The events of asynchronous calls and the payloads functions publish are such tasks. `34603008` covers the 32 MiB the control plane accepts in a request. See [codeQ](Enabled-Services-codeQ#setting-up-codeq).
+2. Check the topic names in your tenants' subscriptions and in their functions' `publishTopics`. codeQ v0.6 creates a task only under a name of 1 to 200 characters from `A-Z a-z 0-9 . _ : @ + -` that starts with a letter or a digit. A publish to another name fails with `500 CS_CODEQ_PUBLISH_FAILED`. Tasks already stored under such a name are still delivered. The topics of Sous itself conform.
+3. Upgrade codeQ to v0.6.0 and no further, following sections 0.5.16, 0.5.17 and 0.6.0 of its `UPGRADING.md`. It opens the v0.5 data directory as it is, and a task in progress keeps its attempts.
+4. Upgrade every Sous process right after codeQ. Until then the previous Sous works against codeQ v0.6 with two differences. It takes the second delivery of a message for its first, and the tasks it creates, registered schedules included, may be delivered 100 times.
+5. Check the scopes of the installation's codeQ key. It needs `codeq:schedules:manage` and the worker scopes `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`. A tenant's key needs the four worker scopes.
+   - **New installation:** issue exactly those scopes. `codeq:admin` opens every administrative route of the installation's tenant on codeQ.
+   - **Existing key with `codeq:admin`:** it keeps working, because that scope includes the schedules. So does a key with `codeq:abandon`, which Sous never used. A narrower key needs a Tikti client that allows `codeq:schedules:manage`. Tikti cannot change a client, so until it can, such an installation keeps its key.
+   - **Neither scope:** creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names `codeq:schedules:manage`.
+6. Review your alerts on codeQ's dead letters. codeQ v0.6 also keeps tasks that ended as failed there. The dead letters of `cs.invoke`, `cs.schedule` and the tenants' topics now include functions that failed permanently, not only messages that ran out of deliveries.
+7. Do nothing about queued work or schedules. A task the older version created keeps its 100 attempts, now 100 deliveries. The control plane registers each old schedule rule again with 20 deliveries, when it starts and then once a minute. The schedule keeps its next slot, and a queued tick keeps its attempts.
+8. On a local stack, run `make stack-reset` and `make stack-up` once, because its Tikti client was created without `codeq:schedules:manage`. On the Compose stack, run `make compose-reset`.
 
-What changes for users:
+> **Warning:** Do not run this version of Sous against codeQ v0.5. A task would get half its deliveries, and work without room would stay leased until its lease ran out.
 
-- **Waiting for room uses no deliveries.** Queued work whose tenant runs its share of the invoker, or whose function runs `max_concurrency` times, goes back to the queue as before, for a wait that doubles from about a second up to five minutes. codeQ no longer counts such a return, so a message of the installation's topics has 20 deliveries again, where it had 50 to leave room for the waiting, and work that really fails reaches the dead letters sooner. A message may wait for room this way for more than three days. With this step a subscription's message still waited for room in its own consumer; the step above sends it back to its topic too.
-- **A message of a tenant's topic has five deliveries where it had three**, with codeQ's own setting: codeQ counts an attempt for a delivery and none for its return. The retries of a subscription have that much more room.
-- **A message whose function failed for good is a dead letter of its topic on codeQ**, where the producers and the administrators of the tenant see it. Requeued there, it was answered with its stored outcome and did not run again; since the step above it runs again ([Retries and dead letters](Managing-Functions-Retries#a-dead-letter-that-is-requeued-on-codeq)).
-- **`trigger.source.delivery` counts as before**: 1 for the first delivery of a message of a subscription, one more for each that follows.
-- **After an invoker dies, its message comes again a little later.** codeQ v0.6 makes a task whose lease ran out wait for a time it draws at random, up to ten seconds after a first delivery and longer after later ones, before another invoker gets it.
-- **A schedule whose rule codeQ refuses says why in codeQ's words**: the message of the `400 CS_VALIDATION_FAILED` reads, for example, `the schedule is not valid: invalid cron: expected exactly 5 fields, found 6: [* * * * * *]`.
-- **Topic names and sizes are bounded by codeQ**, as step 1 says.
+**What changes:**
+
+- **Waiting for room uses no deliveries.** Queued work goes back to the queue when its tenant uses its whole share of the invoker, or its function already runs `max_concurrency` times. The wait doubles from about a second up to five minutes, and can go on for more than three days. Messages on the installation's topics have 20 deliveries again instead of 50, so work that really fails reaches the dead letters sooner. In this step a subscription's message still waits in its own consumer; the step to codeQ v1.0.0 changes that.
+- **A message on a tenant's topic has five deliveries instead of three**, with codeQ's own setting. codeQ counts the delivery and not the return, so a subscription has more room for retries.
+- **A message whose function failed permanently is a dead letter on codeQ.** The tenant's producers and administrators can see it. In this step, requeuing it returns the stored outcome; from codeQ v1.0.0 on, it runs again.
+- **`trigger.source.delivery` counts as before:** 1 for a message's first delivery, and one more for each that follows.
+- **After an invoker dies, its message comes back a little later.** When a lease runs out, codeQ v0.6 waits a random time: up to ten seconds after a first delivery, longer after later ones.
+- **A refused schedule rule shows codeQ's reason.** For example, `400 CS_VALIDATION_FAILED` says `the schedule is not valid: invalid cron: expected exactly 5 fields, found 6: [* * * * * *]`.
+- **codeQ limits topic names and message sizes**, as steps 1 and 2 say.
+
+**Going back:** install the older Sous first, and then the older codeQ if you need to. codeQ's notes say what a way back from v0.6 keeps. This has not been tested.
 
 ## A tenant binds only its Cadence domains
 
-Cadence keeps nothing apart but its domains, so a worker binding now names only a domain that the new setting `cs_cadence_poller.tenant_domains` gives its tenant ([Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). The change breaks every installation with Cadence until its operator lists the domains of each tenant: a tenant left out of the setting has no domain, so none of its bindings is polled, and none can be created or changed.
+**Who is affected:** every installation with Cadence. A worker binding can now name only a domain that `cs_cadence_poller.tenant_domains` gives its tenant. Until you list a tenant's domains, none of its bindings is polled, and none can be created or changed. Cadence separates only domains, not tenants, so this setting is what keeps tenants apart.
 
-Before the upgrade, list the domains of each tenant. Read the domain of every binding, as `GET /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` answers it in each namespace, and give each domain to the tenant whose bindings name it: `tenant_domains: {acme: [orders, billing]}`. With the Helm chart, the setting goes in `.Values.config`. A domain belongs to one tenant at most, and a file that gives one to two tenants does not load: a domain that the bindings of two tenants share is split first, between the workflows that use it.
+**What to do**, before the upgrade:
 
-After the upgrade:
+1. Read the domain of every binding with `GET /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers`, in each namespace.
+2. If bindings of two tenants share a domain, split it first, between the workflows that use it. A domain belongs to one tenant at most, and a file that gives one to two tenants does not load.
+3. Give each domain to its tenant in the [configuration](Operators-Configuration-Reference#cs_cadence_poller). With the Helm chart, the setting goes under `.Values.config`.
 
-- **The poller leaves out every binding whose tenant does not own its domain.** It takes no task of it, logs it once (`worker binding <tenant>/<namespace>/<name> is not polled: ...`) and counts it in `cs_cadence_bindings_unowned`, which is `0` once every tenant has its domains. A process reads the setting when it starts: give the domain and restart the processes, and the binding is polled again.
-- **The control plane refuses a binding of a domain its tenant does not own**, with `403 CS_AUTHZ_DENIED`, on a create and on an update, which is also how a paused binding is enabled again. A binding stored with such a domain is updated to a domain of its tenant, or deleted.
-- **Nothing stored changes.** The routes and the records of bindings stay as they were.
+   ```yaml
+   cs_cadence_poller:
+     tenant_domains:
+       acme: [orders, billing]
+   ```
 
-The local stack gives `acme-dev` the domain `sous-test`, which `make cadence-up` registers, and `admin-dev` the domain `sous-admin-test`: run `make stack-config` again to write them into its configuration.
+4. After the upgrade, check that the metric `cs_cadence_bindings_unowned` is `0`. If it is not, add the missing domain and restart the processes, which read the setting only at start.
+5. On a local stack, run `make stack-config` again. It gives `acme-dev` the domain `sous-test`, which `make cadence-up` registers, and `admin-dev` the domain `sous-admin-test`.
 
-## A publish keeps to the runtime of its function
+**What changes:**
 
-The control plane now refuses a publish whose draft names another runtime in its manifest than the function's: `400 CS_VALIDATION_FAILED` for `manifest.runtime`, and nothing is stored ([REST API](Developers-REST-API)). It used to accept it: the version ran on the runtime of its manifest while the function said another. `cs fn deploy`, `cs publish` and the three SDKs already refused such a deploy before they sent anything, so only a client that calls the API itself meets the change.
+- **The poller skips a binding whose tenant does not own its domain.** It takes none of its tasks, logs `worker binding <tenant>/<namespace>/<name> is not polled: ...` once, and counts it in `cs_cadence_bindings_unowned`.
+- **The control plane refuses such a binding with `403 CS_AUTHZ_DENIED`**, on create and on update. Enabling a paused binding is an update too. Update a stored binding to a domain of its tenant, or delete it.
+- **Nothing stored changes.** The routes and the binding records stay as they were.
 
-- **A function keeps the runtime it was created with.** To move a function to another runtime, create a function of that runtime, or delete this one and create it again. A delete takes its versions, its aliases and what triggers it with it.
-- **A manifest that names no runtime is `cs-js`**, as before, and so is a function created without one.
-- **Versions published before keep running**, whatever their runtime.
+## A publish keeps the function's runtime
 
-## A deploy takes the name of the manifest before the name of the directory
+**Who is affected:** clients that call the REST API themselves. `cs fn deploy`, `cs publish` and the three SDKs already refused such a deploy.
 
-`cs fn deploy <dir>` and `Functions.Deploy` of the Go SDK named a function after its directory, unless `--name` or `DeployOptions.Name` named it. They now read the `name` of `manifest.json` first: the function is the one that `--name` or the options name, or else the one the manifest names, or else the one named as the directory. The three SDKs follow this one rule (see [Deploy](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md#deploy)). The Rust SDK already did; `deploy` of `@osvaldoandrade/sous/node`, which failed for a manifest without a `name`, now takes the name of the directory too.
+**What to do:** to move a function to another runtime, create a new function with that runtime. Or delete the function and create it again; a delete also removes its versions, its aliases and its triggers.
 
-`cs fn init` writes the name of the directory into the manifest, so the two agree until a directory is copied or renamed. What changes is the deploy of a directory whose manifest names another function:
+**What changes:**
 
-- **A copy, or a directory that was renamed, deploys under the name in its manifest.** `cs fn deploy hello2`, where `hello2/manifest.json` still says `"name": "hello"`, used to create the function `hello2`, and now publishes a new version of `hello`. Before the upgrade, compare the `name` of each manifest with the name of its directory. Where they differ, set the `name` of the manifest to the function meant, or deploy with `--name`. The command prints the function it deployed.
-- **A manifest without a `name`, or with a blank one, deploys as before**, under the name of the directory. A `name` that is not a string is refused before anything is sent.
-- **`cs publish <function> [<dir>]` does not change**: it is given the function.
-- **`cs fn init .` names the function after the working directory.** It used to write `"name": "."`, which a deploy did not read. A deploy now refuses that manifest, as it refuses every name that is `.` or `..`: give it the name of its function.
+- **A publish whose manifest names another runtime than the function's fails** with `400 CS_VALIDATION_FAILED` for `manifest.runtime`, and nothing is stored. Before, the version ran on the manifest's runtime while the function named another. See the [REST API](Developers-REST-API).
+- **A manifest that names no runtime is `cs-js`**, as before. So is a function created without one.
+- **Versions already published keep running**, whatever their runtime.
 
-Nothing changes on the server, which does not read the `name` of a manifest.
+## A deploy reads the function's name from the manifest
+
+**Who is affected:** users of `cs fn deploy <dir>`, of `Functions.Deploy` in the Go SDK, and of `deploy` in `@osvaldoandrade/sous/node`. The server does not read the manifest's `name`, so nothing changes there.
+
+All three SDKs now choose the name in the same order. The Rust SDK already did. See [Deploy](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md#deploy).
+
+1. `--name`, or the name in the deploy options (`DeployOptions.Name` in Go).
+2. The `name` in `manifest.json`.
+3. The directory's name.
+
+**What to do**, before the upgrade:
+
+1. Compare the `name` in each manifest with its directory's name. `cs fn init` writes the directory's name, so they differ only after you copy or rename a directory.
+2. Where they differ, set `name` to the function you mean, or deploy with `--name`.
+3. Replace a `name` that is `.` or `..`. An older `cs fn init .` wrote `"name": "."`, and a deploy now refuses it.
+
+**What changes:**
+
+- **A copied or renamed directory deploys under the manifest's name.** If `hello2/manifest.json` still says `"name": "hello"`, `cs fn deploy hello2` now publishes a new version of `hello`. It used to create `hello2`. The command prints the function it deployed.
+- **A manifest with no `name`, or a blank one, deploys under the directory's name**, as before. In `@osvaldoandrade/sous/node`, this used to fail. A `name` that is not a string is refused before anything is sent.
+- **`cs publish <function> [<dir>]` does not change.** You give it the function.
+- **`cs fn init .` uses the working directory's name.**
+
+## The cs-python scratch directory has a quota
+
+**Who is affected:** installations that run cs-python functions. The scratch directory is the function's working directory and its `/tmp`. It had no size limit, so a function could fill the invoker's disk.
+
+The new setting `cs_invoker_pool.limits.python_scratch_mb` limits what one interpreter's scratch directory may hold, besides the bundle's files:
+
+| Value | Effect |
+|---|---|
+| Missing, or `0` | The default, `64` MB |
+| `1` to `65536` | The quota in MB |
+| Below `0` or above `65536` | The configuration does not load |
+
+[Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limit.
+
+**What to do:**
+
+1. Add the scratch directory to the memory of every process with the `invoker` role. With `isolation.python: namespaces` on Linux, the default, it moves from disk to a tmpfs. Plan for at most `(workers.max_inflight + isolation.keep) * (python_scratch_mb + largest bundle)`. This memory is not part of the function's `memory_mb`. [Sizing](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function) says how to lower the bound.
+2. Shrink the volume or ephemeral-storage limit of the invoker's temporary directory if you sized it for what functions write. It now holds only the bundles' files.
+3. Find the functions that write more than the quota, in one run or kept from one run to the next. Raise `python_scratch_mb` on the invoker, or have the function remove files it no longer needs. A version cannot ask for a larger quota.
+4. Check your AppArmor profile only if you wrote one that names each mount of the sandbox instead of allowing `mount`. Add a tmpfs on the `/work` of the interpreter's root, with `nosuid`, `nodev` and `noexec`. Otherwise the pod needs nothing new, and `/readyz` and `cs_python_isolation_available` report isolation as before.
+
+**What changes:**
+
+- **A write beyond the quota fails** with `OSError` (`ENOSPC`).
+- **One file cannot grow beyond the quota**, or beyond the version's `memory_mb` if that is less. The write fails with `OSError` (`EFBIG`). It was `memory_mb` alone before. `cs fn test` applies this too, with the default quota.
+- **Without namespaces, the directory stays on disk.** This is the case with `isolation.python: none` and on every system but Linux. One run can still write as much as the disk takes. The function process measures the directory after each response and replaces an interpreter that left more than the quota. The next run then starts with an empty `/tmp` and a fresh import. With many files in the bundle, measuring takes milliseconds after each response.
+
+**Going back:** no setting removes the quota. A large `python_scratch_mb` comes closest, and uses that memory. The previous release ignores the setting, and nothing stored depends on it.
 
 ## Changing a schedule takes a new action
 
-A schedule is now changed in place: `PUT /v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` replaces its rule, its overlap policy, its function and its payload ([REST API](Developers-REST-API#195-update-schedule)), and `cs schedule update` and `Schedules.Update` of the SDKs call it. Deleting a schedule and creating it again still works, and is the way to rename one.
+**Who is affected:** everyone who changes schedules. You can now change a schedule in place with `PUT /v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}`, `cs schedule update` or the SDKs' `Schedules.Update`. The call replaces the rule, the overlap policy, the function and the payload ([REST API](Developers-REST-API#195-update-schedule)). It needs the action `cs:schedule:update`, which Tikti does not add to anyone by itself.
 
-The route takes an action of its own, `cs:schedule:update`, which no principal holds until the installation grants it: Tikti does not add a new action to a client, a role or a key by itself. An installation grants it as it grants the others ([Tikti IAM](Enabled-Services-Tikti-IAM#authorization)):
+**What to do**, as for any action ([Tikti IAM](Enabled-Services-Tikti-IAM#authorization)):
 
-1. Add `cs:schedule:update` to the default scopes of the `sous` client of each tenant. The scopes of an API key cannot exceed them.
-2. Add it to the roles and the API keys of whoever should change schedules: as a rule, those that hold `cs:schedule:create`. A principal with `role:admin` needs nothing.
+1. Add `cs:schedule:update` to the default scopes of each tenant's `sous` client. An API key's scopes cannot exceed them.
+2. Add it to the roles and API keys of whoever should change schedules, usually those with `cs:schedule:create`. A principal with `role:admin` needs nothing.
+3. Get a new token. A token carries the scopes it was issued with, so a session has the action from its next token on.
+4. On a local stack, run `make stack-reset` and `make stack-up`. The stack sets its actions when it is created.
 
-A token carries the scopes it was issued with, so a session has the action from its next token on. Until then a `PUT` of a schedule is answered `403 CS_AUTHZ_DENIED`, and the other routes of schedules work as before. The schedules that exist need nothing: their records and their rules on codeQ stay as they are. A local stack takes its actions when it is created, so `make stack-reset` and `make stack-up` give its user and its keys the new one.
+Existing schedules need nothing: their records and their rules on codeQ stay as they are.
 
-The same release settles requests that cross each other on one name by what the storage holds, where the later write used to win. Of creates of one schedule, subscription or worker binding at the same time, one is answered `201` and the others `409 CS_ALREADY_EXISTS`. A `PUT` of any of the three, and an `:enable` or a `:disable` of a subscription, that crosses the `DELETE` of its target is answered `404 CS_NOT_FOUND`, and the target stays deleted.
+**What changes:**
+
+- **Without the action, the `PUT` fails with `403 CS_AUTHZ_DENIED`.** The other schedule routes work as before.
+- **Deleting and creating again still works.** It is the way to rename a schedule.
+- **Simultaneous creates of one name have one winner.** For a schedule, subscription or worker binding, one create returns `201` and the others `409 CS_ALREADY_EXISTS`. The later write used to win.
+- **A delete wins over a simultaneous change.** A `PUT` of any of the three, or an `:enable` or `:disable` of a subscription, returns `404 CS_NOT_FOUND` when it crosses a `DELETE`. The target stays deleted.
 
 ## The Helm chart has no Cadence by default
 
-The chart used to start two `cs-cadence-poller` replicas pointed at `cadence-frontend:7833`, so an installation without Cadence ran pollers that could not connect until it set `replicas.cadencePoller` to 0. Now the defaults are `replicas.cadencePoller: 0` and an empty `config.cs_cadence_poller.cadence.addr`. An installation with Cadence that relied on the old defaults sets both in its values before it upgrades, for example `replicas.cadencePoller: 2` and `cadence.addr: cadence-frontend:7833`; without the address, the poller Deployment is left out and the invokers fail heartbeats with `CS_CADENCE_HEARTBEAT_FAILED` (see [Kubernetes](Operators-Deployment-Kubernetes#cs-cadence-poller)).
+**Who is affected:** Helm installations with Cadence that relied on the chart's defaults. The chart used to start two `cs-cadence-poller` replicas pointed at `cadence-frontend:7833`, which could not connect where there was no Cadence. The defaults are now `replicas.cadencePoller: 0` and an empty `config.cs_cadence_poller.cadence.addr`.
 
-## The scratch directory of cs-python has a quota
+**What to do:** set both values before you upgrade. From v0.10.0 on, also set [`tenant_domains`](#a-tenant-binds-only-its-cadence-domains).
 
-A cs-python function writes to a scratch directory, which is its working directory and its `/tmp`. Nothing held it to a size: it was a directory on the disk of the invoker, which a function could fill at once, or a little with every invocation of an interpreter that a function process kept. A new setting of the invoker bounds it: `cs_invoker_pool.limits.python_scratch_mb`, how many megabytes the scratch directory of one interpreter may hold besides the files of its bundle. The default is `64`. A missing value or `0` means the default, a value below `0` or above `65536` fails the load of the file, and a file without the setting loads as before. Nothing stored changes. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limit.
+```yaml
+replicas:
+  cadencePoller: 2
+config:
+  cs_cadence_poller:
+    cadence:
+      addr: cadence-frontend:7833
+```
 
-What changes for an installation:
-
-1. **With `isolation.python: namespaces` on Linux, the default, the scratch directory moves from disk to memory.** It is now a tmpfs of each interpreter, which holds a copy of the files of the bundle and what the function writes, up to the quota. Add it to the memory of every process with the `invoker` role: for each cs-python function that runs, and each one a kept process keeps, up to `python_scratch_mb` plus the files of its bundle, at most `(workers.max_inflight + isolation.keep) * (python_scratch_mb + largest bundle)`. That memory is not part of the function's `memory_mb`; the bound and how to lower it are in [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function). The temporary directory of the invoker now holds only the files of the bundles, so a volume or an ephemeral-storage limit that was sized for what functions wrote can shrink.
-2. **The pod needs nothing new.** The tmpfs is mounted in the namespaces the invoker creates already, with the system call that mounts the root of the interpreter, so a pod where cs-python runs isolated today runs it so after the upgrade; `/readyz` and `cs_python_isolation_available` say so as before. Only an AppArmor profile of your own that names each mount of the sandbox, instead of allowing `mount`, needs one rule more: a tmpfs on the `/work` of the interpreter's root, `nosuid`, `nodev` and `noexec`.
-3. **Check the functions that write much.** A function that writes more than the quota to its working directory or `/tmp` now fails at the write, with `OSError` (`ENOSPC`), and so does one that kept more than that from one invocation to the next. Raise `python_scratch_mb` for the invoker, since a version cannot ask for more, or have the function remove what it is done with.
-4. **Without namespaces** — `isolation.python: none`, and every system other than Linux, such as macOS — the scratch directory stays on disk, and one invocation may still write what the disk takes. A function process now measures the directory after each answer, and replaces an interpreter that left more than the quota there: its directory is removed, and the next invocation starts an interpreter again, with an empty `/tmp` and a fresh import. For a function with many files in its bundle the measure takes milliseconds, after each answer.
-5. **No file a cs-python function writes grows beyond the quota**, or beyond the version's `memory_mb` when that is less; it was `memory_mb` alone. The write fails with `OSError` (`EFBIG`), also under `cs fn test`, whose quota is the default.
-
-There is no setting that brings the unbounded directory back. A large `python_scratch_mb` comes closest, with its memory. The previous release ignores the setting, and nothing stored depends on it.
+**What changes:** without replicas, the chart leaves out the poller's Deployment. Without the address, the invokers fail heartbeats with `CS_CADENCE_HEARTBEAT_FAILED`. See [Kubernetes](Operators-Deployment-Kubernetes#cs-cadence-poller).
 
 ## cs-python functions are handlers
 
-Sous is not in production yet, so this change to cs-python lands without a deprecation window. A cs-python function was a script: `function.py` read `{"event", "ctx"}` from standard input and printed its response on the last line of standard output, so a `print` left at the end could break it, and it had no host calls but the builtin `cs_log`. It is now `handler(event, ctx)`, a function at the top level of `function.py`, and the runtime talks to it over a bridge of its own ([Creating Functions: Python](Creating-Functions-Python#handler-contract)):
+**Who is affected:** every cs-python function written as a script. Such a script read `{"event", "ctx"}` from standard input and printed its response on the last line of standard output. A cs-python function is now `handler(event, ctx)`, at the top level of `function.py`. There was no deprecation window: published scripts fail until you replace them.
 
-- **What the handler returns is the response**, by the rule of every runtime; what the function prints, on standard output or standard error, is its log, at `info` and `error`.
-- **The module `cs` has the host calls of cs-js**: `cs.log`, `cs.kv` (`get`, `set`, `delete`, `incr`, `set_if`), `cs.codeq.publish`, `cs.http.fetch`, `cs.env` and `cs.cadence.heartbeat`, checked against the manifest's `capabilities` as for cs-js, and `cs.CsError` for a failure the function chooses. A manifest whose `capabilities` a cs-python function did not need before, because nothing checked them, now holds it to them.
-- **A script no longer runs.** One without a handler fails with `Exception` and the message `function.py defines no handler`; one that reads standard input fails at the read with a message that says the request is the arguments of the handler. `cs_log` is gone.
-- **A caller that goes away fails the invocation with `Canceled`**, as in cs-js; it was `Exception`. `ResponseDecodeError` now means an interpreter that broke its bridge.
+**What to do**, for each function:
 
-To move a function, put the body of its script in `def handler(event, ctx):`, take the event and the ctx from the arguments instead of `json.load(sys.stdin)`, return the dict it printed instead of printing it, and replace `cs_log(level, message)` with `cs.log.info(message)`, `cs.log.warn(message)` or `cs.log.error(message)`; then publish a new version and move its aliases. Versions published before keep their code, and fail until they are replaced. `cs fn init --runtime python` writes the new shape, with `cs.pyi` for an editor.
+1. Put the script's body in `def handler(event, ctx):`.
+2. Use the arguments instead of `json.load(sys.stdin)`.
+3. Return the response dict instead of printing it.
+4. Replace `cs_log(level, message)` with `cs.log.info(message)`, `cs.log.warn(message)` or `cs.log.error(message)`, and add `import cs`.
+5. Check the manifest's `capabilities`. They were not checked for cs-python before, and now they are.
+6. Run `cs fn test`, publish a new version and move the aliases to it.
+
+The result looks like this:
+
+```python
+import cs
+
+
+def handler(event, ctx):
+    cs.log.info("started")
+    return {"statusCode": 200, "body": "ok"}
+```
+
+`cs fn init <dir> --runtime python` writes a function in the new form, with `cs.pyi` for your editor.
+
+**What changes:**
+
+- **The handler's return value is the response**, as in every runtime. What the function prints is its log: standard output at `info`, standard error at `error`.
+- **The module `cs` has the host calls of cs-js:** `cs.log`, `cs.kv` (`get`, `set`, `delete`, `incr`, `set_if`), `cs.codeq.publish`, `cs.http.fetch`, `cs.env` and `cs.cadence.heartbeat`. `cs.CsError` is for a failure the function chooses.
+- **A script without a handler fails** with `Exception` and a message that says `function.py defines no handler`. A script that reads standard input fails at the read, with a message that says the request is in the handler's arguments. `cs_log` is gone.
+- **A caller that goes away fails the run with `Canceled`**, as in cs-js. It was `Exception`. `ResponseDecodeError` now means that the interpreter broke its connection to the runtime.
+
+See the [handler contract](Creating-Functions-Python#handler-contract).
+
 ## Durations in seconds
 
-The histograms of durations are in seconds, with buckets down to a quarter of a millisecond (see [Durations](Operators-Observability#durations)), and so are the two gauges of the invoker's lag. Their names say so:
+**Who is affected:** anyone with dashboards, alerts or recording rules on Sous metrics. Duration histograms and the invoker's two lag gauges are now in seconds, with new names:
 
 | Before | Now |
-| --- | --- |
+|---|---|
 | `cs_invocation_duration_ms` | `cs_invocation_duration_seconds` |
 | `cs_api_request_duration_ms` | `cs_api_request_duration_seconds` |
 | `cs_invoker_queue_lag_ms{topic}` | `cs_invoker_queue_lag_seconds{topic}` |
 | `cs_invoker_activation_lag_ms` | `cs_invoker_activation_lag_seconds` |
 
-A query of a bucket changes its bound with the unit: `le="3000"` becomes `le="3"`. So does a threshold on a lag: `cs_invoker_queue_lag_ms > 5000` becomes `cs_invoker_queue_lag_seconds > 5`. The lag gauges now keep fractions of a second, where they were whole milliseconds. The execution dashboard (version 3.0.0) reads the new names.
+**What to do:**
 
-New series: `cs_invocation_stage_seconds{stage}`, `cs_cache_hits_total{cache}` and `cs_cache_misses_total{cache}`. New settings: `server.metrics.function_labels` and `server.tracing`, off by default; with tracing on, the envelopes of the platform's codeQ messages carry an optional `trace` field, which consumers of an earlier version ignore.
+1. Rename the metrics in your own rules, alerts and dashboards. A query with an old name finds no series after the upgrade.
+2. Convert the bounds: `le="3000"` becomes `le="3"`, and `cs_invoker_queue_lag_ms > 5000` becomes `cs_invoker_queue_lag_seconds > 5`.
+3. If a query groups or filters by `function` or `namespace`, set `server.metrics.function_labels: true`. Without it, `cs_invocations_total` and `cs_invocation_duration_seconds` do not carry those labels, because their series grew with the number of functions. See [Cardinality](Operators-Observability#cardinality).
+4. Load the rules in `deploy/observability/alerts.rules.yaml` and `slo.yaml` again, and both dashboards: the control-plane one is version 2.0.0, the execution one 3.0.0. They use the new names.
 
-`cs_invocations_total` and `cs_invocation_duration_seconds` no longer carry `namespace` and `function` unless `server.metrics.function_labels: true` says so: their series grew with the functions of the installation (see [Cardinality](Operators-Observability#cardinality)). A query that groups or filters by `function` needs the setting. The rules in `deploy/observability/alerts.rules.yaml` and `slo.yaml`, and both dashboards (version 2.0.0), read the new names; load them again. Recording rules or alerts of your own that read the old names find no series after the upgrade.
+**What changes:**
 
-## Every list pages with a cursor
+- The histogram buckets go down to a quarter of a millisecond, and the lag gauges keep fractions of a second. See [Durations](Operators-Observability#durations).
+- New series: `cs_invocation_stage_seconds{stage}`, `cs_cache_hits_total{cache}` and `cs_cache_misses_total{cache}`.
+- New settings, off by default: `server.metrics.function_labels` and `server.tracing`. With tracing on, the platform's codeQ messages carry an optional `trace` field, which older consumers ignore.
 
-The control plane lists functions, namespaces, versions, aliases, schedules and activations, reads one version, alias or schedule, and deletes an alias. Every list takes `limit` (1 to 500, 100 by default) and `cursor`, and answers `{"items": [...], "next_cursor": "..."}`; see [REST API](Developers-REST-API#32-pagination-model). Two answers change shape, and so does the audit history:
+## The CLI has new commands
 
-- **`GET .../functions/{name}/aliases`** answered `{"aliases": [...]}`. It answers a page, sorted by name, and a function that does not exist, or whose delete has started, is `404 CS_NOT_FOUND`.
-- **`GET /v1/tenants/{tenant}/audit`** answered `{"events": [...]}`, the latest `limit` matches oldest first, and left out the events between `since` and them. It answers a page, newest first, whose cursor reaches every event the history keeps. `plugins.audit.history_limit` now bounds how many stored events one page looks at, not which events can be read. A stored event that cannot be decoded is left out instead of failing the request.
-- **A bad `limit`, `since` or `cursor` is `400 CS_VALIDATION_FAILED`.** The audit history used to ignore an invalid `since` or `limit`.
+**Who is affected:** scripts that call `cs`. The CLI now has a command for each service of the Go SDK.
 
-The new actions `cs:function:alias:delete` and `cs:schedule:read` guard the delete of an alias and the reads of schedules. Add them to the `defaultScopes` of the `sous` client in Tikti for the people who need them ([Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli)); `role:admin` grants them already.
-
-What is stored stays as it is, but the lists need rows that earlier releases did not write:
-
-1. Functions created by an earlier release are not listed until their create is repeated: `POST .../functions` with the same name, runtime, entry and handler answers 200 and lists the function. A script that creates every function of a project, as a deploy does, lists them all.
-2. Activations recorded by an earlier release are not listed. They expire after `cs_control.limits.activation_ttl_seconds`, and the list is complete from then on.
-
-## The error model, idempotency and key revocation of API v1
-
-Sous is not in production yet, so these changes to the API v1 land without a deprecation window. Nothing changes in storage: stored records keep their format, and keys and versions stored before keep working. What clients see:
-
-- **A record that holds the place of another is `409 CS_ALREADY_EXISTS`.** Creating a function of an existing name with another runtime, entry or handler, or while its delete has not finished, and a subscription to a topic another one consumes, answered `409 CS_IDEMPOTENCY_CONFLICT`. `CS_IDEMPOTENCY_CONFLICT` is now for an `Idempotency-Key` used with another request or in progress, and for a draft published before with other code or configuration. Clients that branched on it for an existing record branch on `CS_ALREADY_EXISTS`.
-- **A function that does not end by its deadline is `504 CS_RUNTIME_TIMEOUT`** at the gateway, which answered `500 CS_RUNTIME_TIMEOUT`, and on a synchronous `:invoke` of the control plane, which answered `200` with `status: timeout`. The message names the activation.
-- **A delete of a function or a schedule answers `204 No Content`**, without the body `{"status": "deleted"}`. `cs schedule delete` prints an empty line.
-- **A JSON body of the control plane larger than 32 MiB is `413 CS_BODY_TOO_LARGE`**; it was cut and refused as `400 CS_VALIDATION_FAILED`. An invalid request names the fields at fault in the new `details` of the error envelope.
-- **A path that no route has is `404 CS_NOT_FOUND`, and a method a path does not serve `405 CS_METHOD_NOT_ALLOWED`**, in the error envelope, on both roles, instead of a text answer.
-- **A publish repeated with a consumed draft answers `200` with the version it made**, instead of `400 CS_VALIDATION_FAILED` ("draft already consumed").
-- **Every `POST` and `PUT` of the control plane takes an `Idempotency-Key`**, but the rotation of a signing key. Requests without one behave as before.
-- **`GET /v1/info`**, without a token, tells the release, the API version, the limits and the features.
-- **A signing key can be revoked**, with `POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke` and the new action `cs:tenant:signing-key:revoke`; grant it to the administrators of a tenant. The versions a revoked key signed stop running. See [Security](Operators-Security#revoking-a-signing-key).
-
-## Functions in processes of their own, with memory and processor-time limits
-
-The invoker runs every function in a process of its own unless the configuration says otherwise. The process is `cs-server` started again by the invoker, and it runs one version of one function of one tenant. The memory of a version (`memory_mb`, from the manifest's `limits.memoryMb`) is now a limit, functions have a limit of processor time, a cs-js function may nest at most 10,000 calls, and the values of a version's secrets are replaced by `[redacted]` in activation logs and errors. Stored functions, versions, activations and the rest are kept as they are. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits; [Security](Operators-Security#a-process-for-each-function) describes what the process isolates and what it does not.
-
-1. Install nothing. The function processes are the server's own program, started from the path of the running `cs-server`, as children of the invoker in the same machine or container. The server image needs no change. A configuration file without `cs_invoker_pool.isolation` runs functions in processes of their own (on Windows, where that is not available, inside the invoker). To keep functions inside the invoker, as before, set `cs_invoker_pool.isolation.mode: none`.
-2. Size the memory of every process with the `invoker` role. Each running function holds a process, with up to its version's `memory_mb`, and `isolation.spare` (default 4) and `isolation.keep` (default 32) add processes that wait. Lower `workers.max_inflight` or raise the memory limit of the container until the bound in [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function) fits. The example configuration and the Helm chart keep `max_inflight: 2048`, which is a number of places, not an amount of memory.
-3. Check the `memory_mb` of the versions in use. It used to be stored and not enforced, and the publish of the CLI gave a version 64 MB unless `--memory-mb` said otherwise; it now leaves the limit to the manifest unless the flag is given. A cs-js or cs-wasm function that needs more now fails with `MemoryLimitExceeded`, and so does a cs-python function on Linux. A version's limit cannot be changed: tenants whose functions need more publish a new version with a larger `memoryMb` and move their aliases to it.
-4. Leave `SOUS_FUNCTION_PROCESS` unset in every environment. The invoker sets it for the processes it starts; a `cs-server` started with it does not become a server.
-5. Review `cs_invoker_pool.retry.retryable_errors`. Queued work that fails with one of the new error types is repeated only if the list names it, or names `CS_RUNTIME_EXCEPTION`, which covers every failure with status `error`.
-6. Update monitoring. `cs_invoker_function_processes_total{start}` and `cs_invoker_functions_stopped_total{reason}` are new, and the bundled dashboards do not show them; see [Observability](Operators-Observability#invocations) and runbooks 12 and 13 in [Runbooks](Operators-Runbooks). Alerts or clients that read `CS_RUNTIME_EXCEPTION` as "the function timed out" now get `CS_RUNTIME_TIMEOUT` for that.
-
-Going back is a matter of configuration: set `cs_invoker_pool.isolation.mode: none` and restart the invokers. Functions then run inside the invoker as before, and a cs-js function has no memory limit again. The other parts of this change do not depend on the mode and stay: the memory limit of cs-wasm, the limits of cs-python, the call depth of cs-js, the redaction of secrets and the codes of the gateway. To go back to the previous release, deploy its image; it ignores the `isolation` block, and nothing stored has changed.
-
-What changes for users:
-
-- **A function is held to its memory.** A function that holds more than its version's `memory_mb` fails with status `error` and error type `MemoryLimitExceeded`, and the HTTP gateway answers `500 CS_RUNTIME_MEMORY_LIMIT`. The limit applies to cs-js in a function process, to the linear memory of cs-wasm in both modes, and to cs-python on Linux. A cs-wasm module or a cs-python function that handles the refusal of memory goes on.
-- **A function is held to its processor time.** A function process, and the Python interpreter of a cs-python function, have a limit of processor time derived from the timeout. A function that passes it fails with `CPULimitExceeded`; in practice this is a cs-python function that keeps several threads busy.
-- **Deep recursion fails in cs-js.** A cs-js function that nests more than 10,000 calls fails with `StackOverflow`, which a `try`/`catch` in the function does not catch. Such a function used to grow the stack of the invoker until the invoker died.
-- **A function whose process ends fails alone.** When the process of a function ends without an answer for another reason, the invocation fails with `RuntimeCrashed`, and the invoker and the other functions go on.
-- **cs-python functions cannot lift their limits.** `resource.setrlimit` and `resource.prlimit` are refused with `CS_RUNTIME_CAPABILITY_DENIED`.
-- **The gateway tells timeouts and memory failures apart.** A failed function is answered `500 CS_RUNTIME_TIMEOUT` when it timed out, `500 CS_RUNTIME_MEMORY_LIMIT` when it passed its memory limit, and `500 CS_RUNTIME_EXCEPTION` otherwise. All three used to be `CS_RUNTIME_EXCEPTION`. A synchronous `:invoke` call through the control plane still answers `200` with the status and the error.
-- **Secrets are redacted.** The values of a version's secrets appear as `[redacted]` in the activation's log lines and in the message and stack of its error. The result a function returns is not touched.
-- **State still does not survive.** An invocation may run in a process that ran the same version before, but every invocation starts with a fresh interpreter: nothing a function left in global variables is there for the next.
-- **A call takes a little longer.** Handing the invocation to a process and reading the outcome back adds to every call; the measurements of both modes are in [Capacity and Limits](Operators-Capacity-and-Limits#latency-of-a-synchronous-call).
-
-## One server binary, direct invocation and schedules on codeQ
-
-The five server binaries (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler`, `cs-cadence-poller`) are replaced by one, `cs-server`, whose `--roles` flag chooses what a process does. A call whose caller waits no longer goes through codeQ: the role that takes it hands it straight to an invoker. Schedules are no longer fired by a scheduler of Sous: codeQ's cron produces their ticks, and the invoker runs them. Stored functions, versions, aliases, schedules and bindings are kept as they are.
-
-1. Replace the five binaries or Deployments by `cs-server`. Started as `cs-server --config <file>`, one process is a whole installation: control plane, HTTP gateway and invoker. To keep running the functions apart from the APIs, start one kind of process with `--roles invoker` and another with `--roles control,gateway` (and one with `--roles cadence` if the installation uses Cadence), all with the same configuration, and set `cs_invoker_pool.url` in it to where the invoker processes are reached, for example `http://cs-invoker-pool:8082` or the address of a load balancer in front of several. A process without the `invoker` role refuses to start without it. The ports are the same as before. The container image contains only `/app/cs-server`, and the `SOUS_COMPONENT` build argument is gone: the roles of a container are its arguments. The Helm chart keeps its Deployment names and does all of this, with `cs_invoker_pool.url` set in its values. See [Deployment: Kubernetes](Operators-Deployment-Kubernetes) and [Configuration Reference](Operators-Configuration-Reference#command-line).
-2. Let the other processes reach the invoker's port (8082 by default). They send it the calls whose callers wait, on `POST /internal/v1/invoke`, and show a Tikti token of the installation's codeQ key, so every process must read the same `plugins.messaging.codeq.credential`. No new secret or setting is needed.
-3. Give the installation's codeQ key the scope `codeq:admin`, besides `codeq:claim`, `codeq:heartbeat`, `codeq:nack`, `codeq:abandon` and `codeq:result`. codeQ v0.5 lets only administrators of a tenant manage its schedules; on codeQ v0.6 the scope `codeq:schedules:manage` is enough, as the note [above](#codeq-v06-a-key-for-schedules-alone-and-waiting-for-room-without-deliveries) says. With Tikti, that means a key of a client whose scopes include `codeq:admin`; store the key where `plugins.messaging.codeq.credential`, `credential_file` or `CS_CODEQ_CREDENTIAL` takes it from. Tenants' own codeQ keys do not need the scope. Without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope, and the existing schedules are not registered.
-4. Drain `cs.invoke` before the upgrade. Stop the old gateway, control plane, scheduler and Cadence poller, and let the old invoker empty the topic. The new invoker drops a queued invocation whose caller waited (an HTTP request, a synchronous API call, a Cadence activity): it answers the message as failed and runs nothing, because such invocations are no longer queued and their callers gave up long ago. Queued invocations that nobody waited for still run.
-5. Remove the `cs-scheduler` Deployment, its Service and whatever probes or scrapes port 8083; nothing listens there any more. Stop the old scheduler before the new version starts: an old scheduler that still runs fires every schedule a second time. The settings under `cs_scheduler` (`tick_ms`, `max_catchup_ticks`, `leader_election`) are ignored, and a file that has them still loads.
-6. Do nothing about the existing schedules. Once a minute the control plane compares the schedules on record with the rules on codeQ, so every existing schedule is registered on codeQ within a minute of the first start of the new control plane. `cs_schedule_ticks_total` on the invoker shows the ticks arriving.
-7. Check `cs_invoker_pool.retry.max_attempts`. The value is validated when the file is loaded, and the server does not start with more than `10`.
-8. Update the Prometheus scrape configuration. `/metrics` now serves real measurements, and a process serves the same set on every port it listens on: scrape each process once, on one port, or everything is counted twice. Remove the scheduler's target, and import both dashboards again (version 1.1.0): the control-plane one reads `cs_schedule_ticks_total`, and the execution one shows the invoker's load by tenant. See [Observability](Operators-Observability#metrics).
-
-The local stack needs `make stack-reset` once, because its codeQ key was created without `codeq:admin`. After it, one command starts Sous: `./bin/cs-server --config .stack/run/sous.yaml`.
-
-Going back to the version before this change takes more than the previous image. The rules that the control plane registered stay on codeQ and keep producing ticks on `cs.schedule`, which the older version does not consume, so they pile up on the queue. Remove the rules through codeQ's schedules API (`/v1/codeq/admin/schedules`; their names start with `cs-`) with the installation's codeQ credential, then start the old scheduler again. This way back has not been tested.
-
-What changes for users:
-
-- **A call at the tenant's limit is refused, not held.** A caller that waits gets `429 CS_TENANT_INFLIGHT_LIMIT` at once when its tenant runs as many functions as it may, and `429 CS_CONCURRENCY_LIMIT` when the invoker itself is full. Both carry `Retry-After: 1`; nothing ran, so the client may repeat the request. Such a call used to wait on the queue until its deadline. Only a function's own `max_concurrency` still makes callers wait in line, until the deadline of their invocation, and then answers `429 CS_CONCURRENCY_LIMIT`. When no invoker can be reached the answer is `503 CS_INVOKER_UNAVAILABLE`. `CS_CODEQ_CORRELATION_TIMEOUT` is no longer returned.
-- **A function stops when its caller goes away.** When the client of a synchronous call disconnects, the function is interrupted; `cs-js` records the activation with status `error` and error type `Canceled`. A gateway request with an `Idempotency-Key` is the exception and runs to its end, so that the repeated request gets its answer.
-- **The activation of a synchronous call is written once.** It can be read, with its logs, as soon as the caller has its answer, and there is no `running` record of it while the function runs. If the write fails, the caller gets the storage error and not the function's answer.
-- **`tick_seq` is gone.** The trigger source of a scheduled invocation carries `schedule_name` and `tick_id`. Functions that used `tick_seq` to tell ticks apart use `tick_id`.
-- **Schedules behave as codeQ's cron does.** The first tick of a new schedule comes at its first slot, not at creation. Slots missed while codeQ was down are not made up for one by one, so `max_catchup_ticks` has no successor; ticks produced while Sous was down wait on the queue and run when it is back. `overlap_policy: skip` is decided when a tick is taken. A cron expression that codeQ refuses, such as one with `7` for Sunday (use `0`), is a `400 CS_VALIDATION_FAILED` when the schedule is created.
-- **Retries run the function again, and every attempt is an activation.** The policy in `cs_invoker_pool.retry` applies to asynchronous API calls, ticks of schedules and messages of subscriptions. A failed attempt returns the message to codeQ for the wait of the policy. The first attempt has the activation ID the caller was given; later ones have IDs derived from it, are listed as its children in `GET /v1/tenants/{tenant}/activations/{id}/tree`, and carry `trigger.source.attempt` and `trigger.source.retry_of`. Callers that wait, Cadence activities included, are never retried by Sous. See [Retries and dead letters](Managing-Functions-Retries).
-- **The result of a subscription's task is the function's outcome.** The function bound to a topic is the worker of that topic. Whoever created the codeQ task reads, as its result, an object with `activation_id`, `request_id`, `status`, `duration_ms`, `result` and `error`; a task whose function failed for good is answered as failed, and a message the binding's filter rejects is answered `{"skipped":"filter"}`. See [codeQ Topics](Event-Sources-codeQ-Topics).
-- **Functions see where an invocation came from.** `ctx.trigger.source` is an object next to `ctx.trigger.type`, in every runtime: for example `schedule_name` and `tick_id` for a schedule, `binding`, `topic`, `envelope_id` and `delivery` for a subscription, `path` for HTTP, and `attempt` for queued work.
-- **The scheduler's metrics are gone.** `cs_scheduler_ticks_total` and `cs_scheduler_publish_errors_total` no longer exist. `cs_schedule_ticks_total{outcome}` counts ticks as `ran`, `retry`, `failed` or `skipped`.
-
-## CefasDB replaces KVRocks
-
-Sous no longer uses KVRocks. Its state is in [CefasDB](Enabled-Services-CefasDB), and the same credential mechanism that opens codeQ opens the database.
-
-**Nothing is carried over.** There is no tool that copies a KVRocks installation, so plan the upgrade as a new installation:
-
-1. Set up CefasDB and its credential.
-2. Start the new Sous next to the old one, with its own platform tenant in codeQ, and publish every function again from its source.
-3. Create aliases, schedules, bindings, egress policies and signing keys again. Functions that keep data with `cs.kv` have to write it again.
-4. Move the traffic, and stop the old installation.
-
-**Configuration.** Replace `plugins.persistence.kvrocks` and the top-level `kvrocks:` block with `plugins.persistence.cefasdb`. The driver `kvrocks` is refused at start. `CS_KVROCKS_ADDR` and `CS_KVROCKS_PASSWORD` are gone; `CS_CEFASDB_ADDR` and `CS_CEFASDB_CREDENTIAL` take their place.
-
-**Error codes.** `CS_KVROCKS_UNAVAILABLE`, `CS_KVROCKS_READ_FAILED`, `CS_KVROCKS_WRITE_FAILED` and `CS_KVROCKS_CAS_FAILED` are now `CS_STORAGE_UNAVAILABLE`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_WRITE_FAILED` and `CS_STORAGE_CAS_FAILED`. HTTP statuses are the same.
-
-**Publishing.** A publish that fails halfway can be repeated with the same draft and finishes under the same version number. Repeating it with other code or configuration answers `409 CS_IDEMPOTENCY_CONFLICT`. A number whose publish is abandoned is skipped, so versions can have gaps.
-
-**Idempotency keys.** The gateway keeps the answers to requests with an `Idempotency-Key` in the database. They used to be in the memory of one gateway, so a repeated request was recognized only by the replica that answered the first one, and only until it restarted.
-
-**Limits.** `max_result_bytes` can be at most 512 KiB and `max_log_bytes` at most 3 MiB. The server refuses to start above that.
-
-## Records and upgrades
-
-Records are JSON documents. A release that adds an optional field writes it with the next change of the record, and readers ignore fields they do not know. Release notes say when a change needs more than that.
-
-## Tenant isolation hardening
-
-One release closes several ways a function could reach outside its own tenant. The fixes change observable behaviour, so an operator upgrading an existing installation must check each item below. None of them is behind a flag: the previous behaviour was the defect.
-
-**Function KV is stored per tenant.** Each tenant has its own key space for `cs.kv`. Before, the key went to the store verbatim, so two tenants using the same prefix shared data and a function could address platform records. `cs.kv.get` on a key that does not exist now returns `null` on the server, as it always did under `cs fn test`; it used to throw.
-
-**The `cs.` topic namespace is reserved.** A manifest that lists a `publishTopics` entry starting with `cs.` is rejected, and `cs.codeq.publish` refuses such a topic at run time even when the manifest uses a wildcard. The invoker also refuses the invoke and dead-letter topics configured under `plugins.messaging.codeq.topics`, whatever their names. The envelope tenant of a published message is the invoking tenant; a `tenant` field in the payload no longer overrides it.
-
-**Functions no longer receive the caller's access token.** The gateway used to copy the `Authorization` header into `event.headers`, so the author of a function could act as anyone who called it. The header now stays in the gateway. A function that needs to know its caller reads `ctx.principal`; one that calls another service uses its own credential from a secret.
-
-**Stored answers need the same authorization as the function.** For a request with an `Idempotency-Key`, the gateway used to look for a stored answer before it checked whether the caller may invoke the function. A caller of another tenant who knew the key and the body got the answer, and could also claim keys in the tenant's name. Callers are now authorized first, also before a request counts against the tenant's rate limit. Keys belong to the caller who sent them, and the method, the path and the query are part of the request that a key identifies: reusing a key with another one of these answers `409 CS_IDEMPOTENCY_CONFLICT`.
-
-**Secrets resolve inside the tenant subtree.** The Vault driver reads `{kv_mount}/data/sous/{tenant}/{path}` and the memory driver reads the seed key `{tenant}/{path}`. Secrets stored at other paths must be moved or re-seeded. See [Vault Secrets](Enabled-Services-Vault-Secrets).
-
-**A principal without a tenant is refused.** The control plane and the gateway used to skip the tenant check when the identity provider returned no tenant, which let such a token act on every tenant. They now answer `403 CS_AUTHZ_RESOURCE_MISMATCH`. Make sure the identity provider returns a tenant for every caller.
-
-**Outbound HTTP is checked on the connection.** `cs.http.fetch` now refuses link-local addresses (including the cloud metadata endpoint), carrier-grade NAT and reserved ranges in addition to loopback and private ranges, checks the address at connection time rather than only before resolving, applies the allowlist to every redirect target, follows at most five redirects, ignores `HTTP_PROXY`-style environment proxies and fails a response body larger than 16 MiB. The cs-wasm runtime applies the tenant egress policy too.
-
-**An unreadable egress policy denies all egress.** A tenant policy that exists but cannot be read or compiled used to be treated as "no policy". It now blocks outbound calls for that activation until the policy is readable again.
-
-**Bundle file paths must stay inside the bundle.** Absolute paths, `.`/`..` segments and backslashes are rejected when a bundle is built and when it is unpacked.
-
-## The CLI follows the services of the SDK
-
-`cs` is now a shell over the Go SDK, on cobra, with a command for each service of the SDK. Scripts that call it change as follows:
+**What to do:** change your scripts.
 
 | Before | Now |
-| --- | --- |
+|---|---|
 | `cs fn draft upload <name> --path <dir>`, then `cs fn publish <name> --draft <id>` | `cs publish <name> <dir>`, or `cs fn deploy <dir>`, which also creates the function |
 | `cs fn invoke <ref> --mode async` | `cs invoke <ref> --async`, with `--wait` to wait for the activation |
-| `cs fn logs --activation <id>` | `cs logs <id>`, with `--follow` that ends when the activation does |
+| `cs fn logs --activation <id>` | `cs logs <id>`, with `--follow` until the activation ends |
 | `cs fn alias set <name> <alias> --version <n>` | `cs alias set <name> <alias> <n>` |
 | `cs fn test --path <dir>` | `cs fn test <dir>` |
 | `cs schedule create <name> --fn <ref> --every 30` | `cs schedule create <name> --function <ref> --every 30s` |
-| `cs cadence worker create` | `cs worker create`; the old name stays |
-| `cs http invoke <path>` | the command of the route, or `curl` with `cs auth token`; `cs http` now sends a request to a function through the gateway |
-| `--format json`, `--json`, `cs help -o json` | `-o json` on every command; `cs <command> --help` and [Reference: CLI](Reference-CLI) describe the commands |
+| `cs cadence worker create` | `cs worker create`; the old name still works |
+| `cs http invoke <path>` | The command for that route, or `curl` with `cs auth token`. `cs http` now sends a request to a function through the gateway |
+| `--format json`, `--json`, `cs help -o json` | `-o json` on every command. `cs <command> --help` and [Reference: CLI](Reference-CLI) describe the commands |
 
-The exit statuses keep their meaning, with one change: an answer of the API with a `4xx` status now exits `1`, as a request the API refused, and `2` is kept for what may work if repeated: a `5xx`, a `429` and no answer.
+**What changes:**
 
-The session of `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory, the first time the new `cs` runs, and the old file is removed. `cs fn test` no longer gives a function an in-memory `cs.kv` and a `cs.codeq` that sends nothing: a call to either, or to `cs.http`, fails and says so, unless `--stack` gives the run the real services of a stack.
+- **Exit code for a refused request.** A `4xx` response now exits `1`. Code `2` is for what may work if repeated: a `5xx`, a `429` or no response. The other codes keep their meaning. See [Exit codes](Developers-CLI#exit-codes).
+- **The session moves by itself.** The first time the new `cs` runs, the session in `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory. The old file is removed.
+- **`cs fn test` has no substitute services.** It used to give a function an in-memory `cs.kv` and a `cs.codeq` that sent nothing. A call to either, or to `cs.http`, now fails with a message that explains why. Use `--stack` to give the function a stack's real services.
+
+## The error model, idempotency and key revocation of API v1
+
+**Who is affected:** clients of the REST API and the gateway. There was no deprecation window. Stored records, keys and versions keep working.
+
+**What to do:**
+
+1. If a client reacts to `CS_IDEMPOTENCY_CONFLICT` because a record already exists, make it react to `CS_ALREADY_EXISTS`.
+2. Update clients that expect the old status codes or bodies in the table.
+3. Grant the new action `cs:tenant:signing-key:revoke` to each tenant's administrators.
+
+**What changes:**
+
+| Case | Before | Now |
+|---|---|---|
+| Creating a function whose name exists with another runtime, entry or handler, or is still being deleted | `409 CS_IDEMPOTENCY_CONFLICT` | `409 CS_ALREADY_EXISTS` |
+| Subscribing to a topic another subscription consumes | `409 CS_IDEMPOTENCY_CONFLICT` | `409 CS_ALREADY_EXISTS` |
+| A function that misses its deadline, through the gateway | `500 CS_RUNTIME_TIMEOUT` | `504 CS_RUNTIME_TIMEOUT`; the message names the activation |
+| The same, on a synchronous `:invoke` of the control plane | `200` with `status: timeout` | `504 CS_RUNTIME_TIMEOUT`; the message names the activation |
+| Deleting a function or a schedule | A body, `{"status": "deleted"}` | `204 No Content`, without a body |
+| A control-plane JSON body over 32 MiB | Cut, then `400 CS_VALIDATION_FAILED` | `413 CS_BODY_TOO_LARGE` |
+| A path with no route | A text response | `404 CS_NOT_FOUND` in the error envelope, on both roles |
+| A method the path does not serve | A text response | `405 CS_METHOD_NOT_ALLOWED` in the error envelope, on both roles |
+| Repeating a publish with a consumed draft | `400 CS_VALIDATION_FAILED` ("draft already consumed") | `200` with the version it made |
+
+- **`CS_IDEMPOTENCY_CONFLICT` has a narrower meaning.** It is for an `Idempotency-Key` already used with another request or still in progress, and for a draft already published with other code or configuration.
+- **An invalid request names the wrong fields** in the error envelope's new `details`.
+- **Every `POST` and `PUT` of the control plane accepts an `Idempotency-Key`**, except the rotation of a signing key. Requests without one behave as before.
+- **`GET /v1/info`** returns the release, the API version, the limits and the features. It needs no token.
+- **You can revoke a signing key** with `POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke`. The versions it signed stop running. See [Security](Operators-Security#revoking-a-signing-key).
+
+## Every list pages with a cursor
+
+**Who is affected:** clients that list aliases or read the audit history, and installations with functions from an earlier release. Every list now accepts `limit` (1 to 500, default 100) and `cursor`, and returns `{"items": [...], "next_cursor": "..."}`. See [REST API](Developers-REST-API#32-pagination-model).
+
+**What to do:**
+
+1. Add the actions `cs:function:alias:delete` and `cs:schedule:read` to the `defaultScopes` of the `sous` client in Tikti, for the people who need them ([Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli)). They guard deleting an alias and reading schedules. `role:admin` already has them.
+2. Create each function of an earlier release again, or it does not appear in the list. Send `POST .../functions` with the same name, runtime, entry and handler; it returns `200` and lists the function. A script that deploys every function of a project does this for you.
+3. Do nothing about old activations. They are not listed, but they expire after `cs_control.limits.activation_ttl_seconds`, and the list is complete from then on.
+4. Update clients that read the two responses below.
+
+**What changes:**
+
+| Route | Before | Now |
+|---|---|---|
+| `GET .../functions/{name}/aliases` | `{"aliases": [...]}` | A page, sorted by name. `404 CS_NOT_FOUND` when the function does not exist or its delete has started |
+| `GET /v1/tenants/{tenant}/audit` | `{"events": [...]}`: the latest `limit` matches, oldest first, without the events between `since` and them | A page, newest first. Its cursor reaches every event the history keeps |
+
+- **`plugins.audit.history_limit` has a new meaning.** It limits how many stored events one page looks at, not which events you can read.
+- **A stored audit event that cannot be decoded is left out**, instead of failing the request.
+- **A bad `limit`, `since` or `cursor` fails with `400 CS_VALIDATION_FAILED`.** The audit history used to ignore a bad `since` or `limit`.
+- **New routes:** the control plane lists functions, namespaces, versions, aliases, schedules and activations. It reads one version, alias or schedule, and deletes an alias.
+
+## Functions in their own processes, with memory and CPU limits
+
+**Who is affected:** every installation. The invoker now runs each function in its own process, which serves one version of one function of one tenant. The version's `memory_mb`, from the manifest's `limits.memoryMb`, is now enforced, and functions have a CPU-time limit. Stored data does not change.
+
+[Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits. [Security](Operators-Security#a-process-for-each-function) says what the process isolates and what it does not.
+
+**What to do:**
+
+1. Install nothing. The invoker starts the function processes from the running `cs-server` program, in the same machine or container, and the server image does not change. A configuration without `cs_invoker_pool.isolation` uses a process per function. On Windows, where that is not available, functions run inside the invoker.
+2. Size the memory of every process with the `invoker` role. Each running function has a process with up to its version's `memory_mb`. `isolation.spare` (default 4) and `isolation.keep` (default 32) add waiting processes. Lower `workers.max_inflight` or raise the container's memory until the bound in [Sizing](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function) fits. The example configuration and the Helm chart keep `max_inflight: 2048`, which counts places, not memory.
+3. Check the `memory_mb` of the versions in use. The CLI used to publish with 64 MB unless you gave `--memory-mb`; it now uses the manifest's limit unless you give the flag. You cannot change a version's limit. For a function that needs more, publish a version with a larger `memoryMb` and move its aliases.
+4. Leave `SOUS_FUNCTION_PROCESS` unset everywhere. The invoker sets it for the processes it starts, and a `cs-server` started with it does not become a server.
+5. Review `cs_invoker_pool.retry.retryable_errors`. Queued work that fails with one of the new error types is retried only if the list names that type, or names `CS_RUNTIME_EXCEPTION`, which covers every failure with status `error`.
+6. Update your monitoring. `cs_invoker_function_processes_total{start}` and `cs_invoker_functions_stopped_total{reason}` are new. See [Observability](Operators-Observability#invocations) and runbooks 12 and 13 in [Runbooks](Operators-Runbooks). An alert or client that reads `CS_RUNTIME_EXCEPTION` as a timeout must now read `CS_RUNTIME_TIMEOUT`.
+
+**What changes:**
+
+| A function that | Fails with error type | Applies to |
+|---|---|---|
+| holds more than its `memory_mb` | `MemoryLimitExceeded`; the gateway returns `500 CS_RUNTIME_MEMORY_LIMIT` | cs-js in a function process, cs-wasm linear memory in both modes, cs-python on Linux |
+| uses more CPU time than the limit derived from its timeout | `CPULimitExceeded` | Function processes and Python interpreters. In practice, a cs-python function that keeps several threads busy |
+| nests more than 10,000 calls | `StackOverflow`, which the function's `try`/`catch` does not catch | cs-js |
+| loses its process for another reason | `RuntimeCrashed`. The invoker and the other functions continue | Function processes |
+
+- **A function can survive a refused allocation.** A cs-wasm module or a cs-python function that handles the refusal of memory continues.
+- **Deep recursion no longer stops the invoker.** It used to grow the invoker's stack until the invoker died.
+- **cs-python functions cannot lift their limits.** `resource.setrlimit` and `resource.prlimit` fail with `CS_RUNTIME_CAPABILITY_DENIED`.
+- **The gateway tells failures apart.** It returns `CS_RUNTIME_TIMEOUT` for a timeout, `CS_RUNTIME_MEMORY_LIMIT` for memory and `CS_RUNTIME_EXCEPTION` otherwise, where all three were `CS_RUNTIME_EXCEPTION`. A synchronous `:invoke` on the control plane returns `200` with the status and the error. In this step a timeout is a `500` at the gateway; the later [error model](#the-error-model-idempotency-and-key-revocation-of-api-v1) makes it `504` on both.
+- **Secrets are redacted.** The values of a version's secrets appear as `[redacted]` in the activation's log and in its error's message and stack. The function's result is not changed.
+- **State still does not survive between runs.** A process may run the same version again, but each run starts with a fresh interpreter, without earlier global variables.
+- **A call takes a little longer**, because the invoker passes it to another process. See the [measurements](Operators-Capacity-and-Limits#latency-of-a-synchronous-call).
+
+**Going back:**
+
+- **To functions inside the invoker:** set `cs_invoker_pool.isolation.mode: none` and restart the invokers. A cs-js function then has no memory limit. The rest stays: the cs-wasm memory limit, the cs-python limits, the cs-js call depth, the redaction of secrets and the gateway's codes.
+- **To the previous release:** deploy its image. It ignores the `isolation` block, and nothing stored has changed.
+
+## One server binary, direct invocation and schedules on codeQ
+
+**Who is affected:** every installation. Three things change:
+
+- One binary, `cs-server`, replaces `cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler` and `cs-cadence-poller`. Its `--roles` flag chooses what a process does.
+- A synchronous call goes straight to an invoker, not through codeQ.
+- codeQ's cron produces the ticks of schedules, and the invoker runs them. Sous has no scheduler process.
+
+Stored functions, versions, aliases, schedules and bindings stay as they are.
+
+**What to do:**
+
+1. Drain `cs.invoke`. Stop the old gateway, control plane, scheduler and Cadence poller, and let the old invoker empty the topic. The new invoker does not run a queued call whose caller was waiting (an HTTP request, a synchronous API call, a Cadence activity): it marks the message as failed. Queued asynchronous calls still run.
+2. Remove the `cs-scheduler` Deployment, its Service, and anything that probes or scrapes port 8083.
+
+   > **Warning:** Stop the old scheduler before you start the new version. If it still runs, it fires every schedule a second time.
+
+3. Give the installation's codeQ key the scopes for schedules. codeQ v0.5 needs `codeq:admin`, besides `codeq:claim`, `codeq:heartbeat`, `codeq:nack`, `codeq:abandon` and `codeq:result`. From codeQ v0.6 on, `codeq:schedules:manage` replaces `codeq:admin`: see [the codeQ v0.6 step](#codeq-v06-a-key-for-schedules-and-waiting-without-deliveries).
+   - In Tikti, the key's client must have the scope too.
+   - Store the key where `plugins.messaging.codeq.credential`, `credential_file` or `CS_CODEQ_CREDENTIAL` reads it.
+   - The tenants' own keys do not need the scope.
+   - Without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope, and existing schedules are not registered.
+4. Check `cs_invoker_pool.retry.max_attempts`. The server does not start with more than `10`.
+5. Replace the five binaries or Deployments with `cs-server`, in one of two layouts. The ports do not change.
+   - **One process:** `cs-server --config <file>` is a whole installation: control plane, gateway and invoker.
+   - **Separate processes:** start one kind with `--roles invoker`, another with `--roles control,gateway`, and one with `--roles cadence` if you use Cadence. Give all of them the same configuration. Set `cs_invoker_pool.url` to where the invokers are reached, for example `http://cs-invoker-pool:8082` or a load balancer in front of them. A process without the `invoker` role does not start without it.
+   - **Containers:** the image contains only `/app/cs-server`, and its arguments choose the roles. The `SOUS_COMPONENT` build argument is gone.
+   - **Helm:** the chart does all of this. It keeps its Deployment names and sets `cs_invoker_pool.url`.
+6. Let the other processes reach the invoker's port, 8082 by default. They send synchronous calls to `POST /internal/v1/invoke`, with a Tikti token of the installation's codeQ key. Every process must therefore read the same `plugins.messaging.codeq.credential`. You need no new secret or setting.
+7. Do nothing about existing schedules. The control plane compares them with codeQ's rules once a minute, so each is registered within a minute of the first start. `cs_schedule_ticks_total` on the invoker shows the ticks arriving.
+8. Update your Prometheus configuration. Scrape each process once, on one port: a process serves the same metrics on every port it listens on, and scraping two counts everything twice. Remove the scheduler's target and import both dashboards again (version 1.1.0 at this step). They show the schedule ticks and the invoker's load by tenant. See [Observability](Operators-Observability#metrics).
+9. On a local stack, run `make stack-reset` once, because its codeQ key was created without `codeq:admin`. Then `./bin/cs-server --config .stack/run/sous.yaml` starts Sous.
+
+The settings under `cs_scheduler` (`tick_ms`, `max_catchup_ticks`, `leader_election`) are ignored; a file that has them still loads. See [Deployment: Kubernetes](Operators-Deployment-Kubernetes) and the [command line](Operators-Configuration-Reference#command-line).
+
+**What changes:**
+
+- **A synchronous call over a limit fails at once.** It used to wait on the queue until its deadline.
+
+  | Condition | Response |
+  |---|---|
+  | The tenant runs as many functions as it may | `429 CS_TENANT_INFLIGHT_LIMIT` with `Retry-After: 1` |
+  | The invoker is full | `429 CS_CONCURRENCY_LIMIT` with `Retry-After: 1` |
+  | The function runs `max_concurrency` times | The call waits until its deadline, then `429 CS_CONCURRENCY_LIMIT` |
+  | No invoker can be reached | `503 CS_INVOKER_UNAVAILABLE` |
+
+  After a `429` nothing ran, so the client may repeat the request. `CS_CODEQ_CORRELATION_TIMEOUT` is no longer returned.
+- **A function stops when its caller disconnects.** `cs-js` records the activation with status `error` and error type `Canceled`. A gateway request with an `Idempotency-Key` still runs to its end, so that a repeated request gets its response.
+- **A synchronous call's activation is written once**, before the caller gets the response. You can then read it with its log. There is no `running` record while the function runs. If the write fails, the caller gets the storage error instead of the function's response.
+- **`tick_seq` is gone.** A scheduled run's trigger source has `schedule_name` and `tick_id`. Use `tick_id` to tell ticks apart.
+- **Schedules follow codeQ's cron:**
+  - The first tick comes at the first slot, not when you create the schedule.
+  - Slots missed while codeQ was down are not made up one by one. Nothing replaces `max_catchup_ticks`.
+  - Ticks produced while Sous was down wait on the queue and run when it is back.
+  - `overlap_policy: skip` is decided when a tick is taken.
+  - A cron expression that codeQ refuses fails the create with `400 CS_VALIDATION_FAILED`. The codeQ of this step refused `7` for Sunday; codeQ v1.0.0 accepts both `0` and `7`.
+- **Retries run the function again, and every attempt is an activation.** The policy in `cs_invoker_pool.retry` applies to asynchronous API calls, schedule ticks and subscription messages. A failed attempt returns the message to codeQ for the policy's wait.
+  - The first attempt has the activation ID the caller got. Later ones have IDs derived from it and carry `trigger.source.attempt` and `trigger.source.retry_of`.
+  - `GET /v1/tenants/{tenant}/activations/{id}/tree` lists the later attempts as children of the first.
+  - Sous never retries a synchronous call or a Cadence activity. See [Retries](Managing-Functions-Retries).
+- **A subscription's task returns the function's outcome.** Whoever created the codeQ task reads an object with `activation_id`, `request_id`, `status`, `duration_ms`, `result` and `error`. If the function failed permanently, the task ends as failed. A message the binding's filter rejects returns `{"skipped":"filter"}`. See [codeQ Topics](Event-Sources-codeQ-Topics).
+- **Functions see where a run came from.** `ctx.trigger.source` is an object next to `ctx.trigger.type` in every runtime. It has `schedule_name` and `tick_id` for a schedule, `binding`, `topic`, `envelope_id` and `delivery` for a subscription, `path` for HTTP, and `attempt` for queued work.
+- **The scheduler's metrics are gone:** `cs_scheduler_ticks_total` and `cs_scheduler_publish_errors_total`. `cs_schedule_ticks_total{outcome}` counts ticks as `ran`, `retry`, `failed` or `skipped`.
+
+**Going back** takes more than the previous image, and has not been tested. The schedule rules stay on codeQ and keep producing ticks on `cs.schedule`, which the older version does not consume, so they pile up.
+
+1. Remove the rules through codeQ's schedules API (`/v1/codeq/admin/schedules`), with the installation's codeQ credential. Their names start with `cs-`.
+2. Start the old scheduler again.
 
 ## The CLI logs in with a Tikti API key
 
-`cs auth login` used to store whatever token it was given and check nothing. It now takes a Tikti API key of the tenant, asks the control plane where Tikti is and whether it accepts the token, and renews the token while the key is valid. See [Developers: CLI](Developers-CLI#logging-in).
+**Who is affected:** everyone who uses `cs`. `cs auth login` used to store any token without checking it. It now uses a Tikti API key of the tenant, asks the control plane where Tikti is, checks that the control plane accepts the token, and renews the token while the key is valid. See [Logging in](Developers-CLI#logging-in).
 
-1. In Tikti, give each tenant a `sous` client that accepts API keys, and create a key for every person or job that uses the CLI, as described in [Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli). A `sous` client created by `tikti-bootstrap` does not accept API keys and cannot be changed.
-2. Make sure `plugins.authn.tikti.issuer_url` is an address that the users of the CLI reach: the control plane now hands it to them.
-3. Log each CLI in again with `cs auth login --credential-file <file>`.
+**What to do:**
 
-What changes for users and scripts:
+1. In Tikti, give each tenant a `sous` client that accepts API keys. A `sous` client created by `tikti-bootstrap` does not accept them and cannot be changed. See [Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli).
+2. Create a key for every person or job that uses the CLI.
+3. Set `plugins.authn.tikti.issuer_url` to an address the CLI's users can reach. The control plane now gives it to them.
+4. Log each CLI in again with `cs auth login --credential-file <file>`.
+5. On a local stack, run `make stack-reset` once, for the reason in step 1.
 
-- **`--token` and `CS_TOKEN` still log in**, with a token issued elsewhere, but the token is now checked against the control plane, so a login without a running control plane fails. `--tenant` is optional and only checks the tenant of the token.
-- **`cs auth whoami` prints other lines**, read from the control plane: `subject:`, `tenant:`, `api_url:`, `login:` and `roles:`. Scripts that parsed `tenant=... api_url=... token_prefix=...` need the new form.
-- **Flags are accepted after the name** in every command. They used to be ignored there without a word, so a script with `cs fn create <name> --namespace <ns>` acted on the `default` namespace and now acts on `<ns>`.
+**What changes:**
+
+- **`--token` and `CS_TOKEN` still work** with a token issued elsewhere, but the control plane checks the token. A login without a running control plane fails.
+- **`--tenant` is optional.** It only checks the token's tenant.
+- **`cs auth whoami` prints other lines:** `subject:`, `tenant:`, `api_url:`, `login:` and `roles:`, read from the control plane. Change scripts that parse `tenant=... api_url=... token_prefix=...`.
+- **Flags after the name now count**, in every command. They used to be ignored silently. A script with `cs fn create <name> --namespace <ns>` acted on the `default` namespace and now acts on `<ns>`.
 - **A session stored by an earlier version keeps working** until its token expires.
 
-The local stack needs `make stack-reset` once, for the reason in step 1.
+## CefasDB replaces KVRocks
+
+**Who is affected:** every installation that stored its state in KVRocks. Sous now stores it in [CefasDB](Enabled-Services-CefasDB), opened with the same credential mechanism as codeQ.
+
+> **Warning:** No data is carried over, and there is no tool that copies a KVRocks installation. Plan this upgrade as a new installation.
+
+**What to do:**
+
+1. Set up CefasDB and its credential.
+2. Replace the configuration:
+
+   | Before | Now |
+   |---|---|
+   | `plugins.persistence.kvrocks` and the top-level `kvrocks:` block | `plugins.persistence.cefasdb` |
+   | `CS_KVROCKS_ADDR`, `CS_KVROCKS_PASSWORD` | `CS_CEFASDB_ADDR`, `CS_CEFASDB_CREDENTIAL` |
+
+   The server does not start with the driver `kvrocks`.
+3. Check the limits. The server does not start with `max_result_bytes` above 512 KiB or `max_log_bytes` above 3 MiB.
+4. Start the new Sous next to the old one, with its own platform tenant in codeQ.
+5. Publish every function again from its source.
+6. Create the aliases, schedules, bindings, egress policies and signing keys again. Functions that keep data with `cs.kv` must write it again.
+7. Move the traffic, and stop the old installation.
+
+**What changes:**
+
+- **Error codes have new names.** Their HTTP statuses are the same.
+
+  | Before | Now |
+  |---|---|
+  | `CS_KVROCKS_UNAVAILABLE` | `CS_STORAGE_UNAVAILABLE` |
+  | `CS_KVROCKS_READ_FAILED` | `CS_STORAGE_READ_FAILED` |
+  | `CS_KVROCKS_WRITE_FAILED` | `CS_STORAGE_WRITE_FAILED` |
+  | `CS_KVROCKS_CAS_FAILED` | `CS_STORAGE_CAS_FAILED` |
+
+- **You can repeat a publish that failed halfway.** With the same draft, it finishes under the same version number. With other code or configuration, it fails with `409 CS_IDEMPOTENCY_CONFLICT`. The number of an abandoned publish is skipped, so versions can have gaps.
+- **Every gateway replica recognizes an `Idempotency-Key`.** The responses are stored in the database. They used to be in one gateway's memory, until it restarted.
 
 ## codeQ replaces the Kafka transport
 
-Sous no longer speaks the Kafka protocol. Asynchronous work runs on codeQ over HTTP, authenticated by Tikti. There is no compatibility mode, and messages still on Kafka are not carried over, so drain `cs.invoke` before the upgrade.
+**Who is affected:** every installation that used Kafka. Asynchronous work now runs on codeQ over HTTP, authenticated by Tikti. There is no compatibility mode.
 
-1. Install codeQ and create the credentials as described in [Enabled Services: codeQ](Enabled-Services-codeQ).
-2. Replace the settings. Removed: `brokers`, `producer_token`, `worker_token`, `topics.results` and `topics.dlq_results` under `plugins.messaging.codeq`, the top-level `codeq:` block, and the variables `CS_CODEQ_BROKERS`, `CS_CODEQ_PRODUCER_TOKEN` and `CS_CODEQ_WORKER_TOKEN`. Required: `base_url` and `credential` or `credential_file`. With the Helm chart, create the Secret named in `codeqCredentialSecret`.
-3. Store a codeQ credential for every tenant whose functions publish messages or that has subscriptions. Without it those calls fail with `CS_CODEQ_NOT_CONNECTED`.
+> **Warning:** Messages still on Kafka are not carried over. Drain `cs.invoke` before the upgrade.
 
-What changes for tenants:
+**What to do:**
 
-- **A topic belongs to its tenant.** Messages used to share one broker, and a subscription received every message of its topic, whoever published it. Now a function publishes to its own tenant's queue and a subscription reads only that queue.
-- **Subscriptions to `cs.` topics are refused.** Existing ones stop consuming. Delete them.
-- **A topic has one subscription per tenant.** Creating a second one is refused. Existing duplicates split the messages between them, so delete all but one.
+1. Drain `cs.invoke`.
+2. Install codeQ and create the credentials: see [codeQ](Enabled-Services-codeQ).
+3. Replace the settings:
+   - Remove `brokers`, `producer_token`, `worker_token`, `topics.results` and `topics.dlq_results` under `plugins.messaging.codeq`.
+   - Remove the top-level `codeq:` block, and the variables `CS_CODEQ_BROKERS`, `CS_CODEQ_PRODUCER_TOKEN` and `CS_CODEQ_WORKER_TOKEN`.
+   - Set `base_url`, and `credential` or `credential_file`.
+   - With the Helm chart, create the Secret named in `codeqCredentialSecret`.
+4. Store a codeQ credential for every tenant whose functions publish messages or that has subscriptions. Without it, those calls fail with `CS_CODEQ_NOT_CONNECTED`.
+5. Delete the subscriptions that no longer work: those to `cs.` topics, and all but one of those that share a topic in one tenant.
+6. Change what read results from `cs.results`. Read the activation from the API instead.
+7. Change services that wrote to `cs.invoke`. Nothing else can write to it now. Publish to a tenant topic with a subscription, or call the invoke API.
+
+**What changes:**
+
+- **A topic belongs to its tenant.** A function publishes to its own tenant's queue, and a subscription reads only that queue. Before, a subscription received every message of its topic, whoever published it.
+- **Subscriptions to `cs.` topics are refused**, and existing ones stop consuming.
+- **A topic has one subscription per tenant.** A second one is refused. Existing duplicates split the messages between them.
 - **`group_id` is gone** from the subscription API. A request that sends it is refused.
-- **Nothing else can write to `cs.invoke`.** Services that produced invocations directly must publish to a tenant topic with a subscription, or call the invoke API.
 
-Anything that read results from `cs.results` has to read the activation from the API instead.
+## Tenant isolation hardening
 
-## codeQ message schema
+**Who is affected:** every installation. This change closes several ways a function could reach outside its tenant. No flag brings the old behaviour back.
 
-Message envelopes carry a `schema` field, `cs.envelope.v1`. The schema is additive: fields can appear, never disappear within a major.
+**What to do:**
 
-Two patterns coexist during a rollout:
+1. Move or seed again the secrets stored at other paths. The Vault driver reads `{kv_mount}/data/sous/{tenant}/{path}`, and the memory driver reads the seed key `{tenant}/{path}`. See [Vault Secrets](Enabled-Services-Vault-Secrets).
+2. Make sure the identity provider returns a tenant for every caller.
+3. Find functions that read the caller's token from `event.headers`. A function that needs to know its caller reads `ctx.principal`. One that calls another service uses its own credential, from a secret.
+4. Find manifests with a `publishTopics` entry that starts with `cs.`, and change it.
+5. Check the functions against the changes below.
 
-- **Old producer / new consumer.** The new consumer tolerates the old shape because every field added in the newer release is optional. Operators upgrade consumers (the processes with the `invoker` role) before producers (the processes with the `control` role, which queue the asynchronous API calls).
-- **New producer / old consumer.** The old consumer ignores unknown fields. Operators who must run a new producer against an old consumer (an unsupported configuration in production, but inevitable during a partial rollback) verify that no required field was added; release notes flag the rare cases where a new producer cannot talk to the previous minor's consumer.
+**What changes:**
 
-Two messages of different schema versions can sit on the same codeQ topic during the rollout window. The platform never relies on a global flag-day cutover; consumers handle the version difference transparently. See [codeQ Topics](Event-Sources-codeQ-Topics) for the envelope shape.
+- **Each tenant has its own `cs.kv` key space.** Before, two tenants with the same prefix shared data, and a function could address platform records. `cs.kv.get` on a missing key now returns `null` on the server, as it did under `cs fn test`; it used to throw.
+- **The `cs.` topic names are reserved.** A manifest that lists one in `publishTopics` is rejected. `cs.codeq.publish` refuses one at run time, even when the manifest uses a wildcard. The invoker also refuses the invoke and dead-letter topics set under `plugins.messaging.codeq.topics`, whatever their names.
+- **A published message carries the invoking tenant.** A `tenant` field in the payload does not override it.
+- **Functions do not receive the caller's access token.** The `Authorization` header stays in the gateway. Before, a function's author could act as anyone who called it.
+- **A stored response needs the function's authorization.** For a request with an `Idempotency-Key`, the gateway now authorizes the caller first, before it looks for a stored response or counts the request against the tenant's rate limit. Before, a caller of another tenant who knew the key and the body got the response.
+- **An `Idempotency-Key` belongs to its caller.** It identifies the method, path and query too. Using it again with another one fails with `409 CS_IDEMPOTENCY_CONFLICT`.
+- **A principal without a tenant is refused** with `403 CS_AUTHZ_RESOURCE_MISMATCH`, on the control plane and the gateway. Such a token used to act on every tenant.
+- **`cs.http.fetch` checks the address when it connects:**
+  - It refuses link-local addresses (including the cloud metadata endpoint), carrier-grade NAT and reserved ranges, besides loopback and private ranges.
+  - It applies the allowlist to every redirect target, and follows at most five redirects.
+  - It ignores proxy variables such as `HTTP_PROXY`.
+  - It fails a response body over 16 MiB.
+  - The cs-wasm runtime applies the tenant's egress policy too.
+- **An egress policy that cannot be read or compiled blocks all outbound calls** of that activation, until it is readable again. It used to count as no policy.
+- **Bundle paths must stay inside the bundle.** Absolute paths, `.` and `..` segments and backslashes are rejected when a bundle is built and when it is unpacked.
 
-The same order applies to the calls that do not use the queue. When the invoker runs in a process of its own, the other roles send it an `InvocationRequest` as JSON and read an `InvocationResult` back, so the invoker processes are upgraded first there as well.
+## Next steps
 
-## Manifest and trigger schemas
-
-Function manifests carry a `schema` string. The only one accepted is `cs.function.script.v1`; it is fixed in the code (`Manifest.Validate` in `internal/domain/manifest.go`), not listed in the configuration. A manifest with another schema is refused at publish time with `400 CS_VALIDATION_MANIFEST_INVALID`, and a stored bundle whose manifest is refused at invoke time fails its activation with error type `ManifestError` and the same code. A future schema needs a release whose code accepts it.
-
-The trigger of an invocation has no schema version of its own. The most recent additive change to it introduced the `sampling` block (E7.02). A trigger without `sampling` takes the sampling policy of its version, and a version without one records every activation, as `mode: always`; a policy flows through the per-mode `Decider`. The manifest and the configuration of a version gained an optional `sampling` the same way: versions published before have none and keep every activation, and their signatures still verify, since the canonical form names `sampling` only when a version has one. Asynchronous API calls are kept in full whatever a policy says, as calls with an `Idempotency-Key`, Cadence activities and queued work that may be retried are.
-
-## Rollback rules
-
-Sous separates reversible operations from irreversible ones explicitly.
-
-**Always reversible.**
-
-- **Alias updates.** `PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}` swaps the version an alias points at atomically. A rollback is a second `PUT` against the previous version. Old versions are immutable and remain executable.
-- **Deployment image rollback.** Operators pin the previous image digest in `deploy/helm/code-sous/values.yaml` and re-apply. This does not work across the change from KVRocks to CefasDB, and across the change to one server binary it leaves the schedules' rules on codeQ; see the end of the steps of that change.
-- **Configuration rollback.** A YAML change rolls back by reverting the ConfigMap and restarting the affected deployment. No persisted state remembers the previous configuration.
-- **Schedule and binding changes.** Schedules and worker bindings change only through their create and delete calls; each is a control-plane mutation, and the audit history says who made it.
-
-**Irreversible (or hard to reverse).**
-
-- **Signing-key rotation.** Rotating a tenant's signing key invalidates every signature produced by the old private key. Old signed versions verify against the new key only if it happens to produce them (a freshly generated keypair never does). Operators re-publish affected versions under the new key; the previous key cannot be recovered.
-- **Function deletion.** A deleted function cannot be created again under its name. Its versions and bundles stay in the database.
-- **DLQ drain.** Envelopes drained from a DLQ topic without acknowledgement are gone. Operators that need a re-attempt copy the envelopes off the DLQ before draining.
-
-A rollback that crosses a major release is unsupported. Operators that need to roll back across a major restore from a backup taken before the major upgrade ran.
-
-## Pre-release testing
-
-Every release passes through three gates before it cuts.
-
-The **parity harness** under `internal/runtime/parity/` runs the fixtures in `test/parity/fixtures/` against every registered runtime for which a fixture carries code, and checks that each produces the expected outcome. The five fixtures (`simple-echo`, `kv-roundtrip`, `log-emission`, `capability-denied`, `timeout`) carry code for `cs-js` only, so the `cs-python` and `cs-wasm` cells are skipped: the harness does not compare the runtimes with each other today. It does not cover `cs.codeq.publish`, `cs.http.fetch` or `cs.env.get`.
-
-The **contract tests** (introduced by E1.01) pin the wire shape of every cross-service exchange: REST API request/response pairs, codeQ envelopes.
-
-The **stack tests** run the real `cs-server` against a real Tikti, CefasDB and codeQ. They publish, invoke, promote and roll back a function, kill every service in between, and check that nothing stored or queued is lost. They also run the roles in separate processes (a `429` at once at the limits, a client that hangs up, a `503` without an invoker), a function that fails once and succeeds on its retry, a codeQ task of another producer that is answered with the function's result, a schedule that ticks across a restart, and functions at their memory and call-depth limits that fail alone while other functions answer (the call depth also with functions inside the invoker). The storage driver is tested the same way, with the database killed while it writes. `make test-stack-long` adds the two tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart in the middle.
-
-Operators preparing a custom build run the three suites in CI before any cluster picks up the new image:
-
-```bash
-go test ./internal/runtime/parity/...
-go test ./internal/domain/... ./api/...
-make stack-up && make test-stack
-```
-
-A clean run is a necessary condition for a deploy, not a sufficient one — the burn-rate alerts in production are the ultimate gate.
-
-## Cross-references
-
-- [Operators Configuration Reference](Operators-Configuration-Reference) — the YAML knobs whose defaults change between releases.
-- [Operators Runbooks](Operators-Runbooks) — rollback procedures keyed off symptoms.
-- [Operators Observability](Operators-Observability) — the signals that confirm a rollout did not regress an SLO.
-- [Signing and SBOM](Managing-Functions-Signing-and-SBOM) — the canonical payload and key lifecycle behind irreversible key rotation.
-- [codeQ Topics](Event-Sources-codeQ-Topics) — the envelope and its schema.
-- `internal/runtime/parity/` — the parity harness.
+- [Configuration Reference](Operators-Configuration-Reference): every setting and its default.
+- [Runbooks](Operators-Runbooks): rollback procedures by symptom.
+- [Observability](Operators-Observability): the signals that show whether a rollout made things worse.
+- [Signing and SBOM](Managing-Functions-Signing-and-SBOM): how signatures and keys work.
+- [Administrative Operations](Operators-Administrative-Operations): backups and credential rotation.
