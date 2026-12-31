@@ -1,34 +1,23 @@
 # Sample App: HTTP Handler
 
-This sample builds the smallest interesting SOUS function: a self-contained HTTP
-handler that responds to incoming requests with JSON. The function is a "user
-profile" endpoint. A `GET` returns a JSON object stored in KV under the
-caller's tenant prefix; a `POST` writes the body back to the same key and
-returns the stored representation. The whole example fits in one `function.js`
-and one `manifest.json`, runs unchanged under the `cs fn test` runner (given an
-event shaped like the gateway's, see [Test locally](#test-locally)), and
-keeps every dependency inside the `cs-js` host so there is no external service
-to provision before invoking it.
+A small HTTP endpoint that stores a user profile. A `POST` saves the JSON you send, and a `GET` returns it. The profile is kept in `cs.kv`, the tenant's key-value store, under the caller's own key.
 
-The scaffold for this template lives under
-`internal/cli/templates/files/cs-js/http-handler/` and is produced on disk by `cs fn
-init <name> --template http-handler` (see
-[Reference: CLI](Reference-CLI#cs-fn-init)). The walk-through below assumes the resulting directory contains
-`function.js` and `manifest.json` and that the local stack from
-[Get Started](Developers-Getting-Started) is already running.
+Use this sample to see how a function reads an HTTP request, stores data and returns status codes.
 
-## Handler
+## Before you start
 
-The handler is a single ESM module exporting `default`. The runtime resolves
-the export, runs the request through it, and treats the returned object as a
-FunctionResponse envelope. The handler branches on `event.requestContext.http.method`,
-keys KV under `profile:<sub>` (declared in the manifest's `kv.prefixes`), and
-returns a JSON body with the canonical `content-type` header. No external
-libraries are imported; every primitive used here is provided by `cs-js`.
-The gateway always hands the request body over in base64
-(`isBase64Encoded: true`), which the handler decodes with
-`Uint8Array.fromBase64` and `TextDecoder`, the helpers cs-js has under the
-names other JavaScript runtimes give them.
+- Run the local stack and log in, as in [Getting Started](Developers-Getting-Started).
+- Run every command from the root of the repository.
+
+Create the directory from the HTTP template:
+
+```bash
+./bin/cs fn init user-profile --template http-handler
+```
+
+Then replace `function.js` and `manifest.json` in `user-profile/` with the files below.
+
+## The function
 
 ```javascript
 // function.js
@@ -99,27 +88,16 @@ export default async function handle(event, ctx) {
 }
 ```
 
-Three properties of the handler are worth calling out before moving on. First,
-the handler is synchronous in its KV access: `cs.kv.get` and `cs.kv.set` are
-direct host calls, not promises; `cs.kv.get` returns `null` for a key that is
-not set, and a stored object comes back as an object. Second, the response is never base64-encoded
-because the body is already a UTF-8 JSON string; setting `isBase64Encoded:
-false` lets the HTTP gateway pass the body through without re-decoding (see
-[HTTP Invoke Path](Event-Sources-HTTP) for the round-trip rules). Third, the
-handler never invents a request ID, never reads `Date.now()`, and never
-depends on activation state surviving between calls; those properties make
-the same code reusable from a scheduled trigger without modification.
+How it works:
 
-## Manifest
+- **The request.** `event` describes the HTTP request. The gateway always sends the body in base64 (`isBase64Encoded: true`), so the function decodes it before it parses the JSON.
+- **The key.** `ctx.principal.sub` identifies the caller. Each caller reads and writes only their own profile.
+- **The store.** `cs.kv.get` and `cs.kv.set` return at once, without a promise. `get` returns `null` for a key that is not set, and an object if you stored an object. `ttlSeconds: 3600` deletes the profile after an hour.
+- **The response.** The body is text, so `isBase64Encoded` is `false` and the gateway sends it as it is.
 
-The manifest is the only piece of policy that travels with the bundle. It
-declares the runtime, the entry point, the limits, and the capability surface
-the function is allowed to touch at runtime. The capability fields are
-enforced by the runtime on every host call; the publish endpoint
-additionally validates the manifest (schema name, runtime, entry, handler,
-limits and capabilities, in `Manifest.Validate` of
-`internal/domain/manifest.go`; the JSON Schema in `spec/cs.function.script.v1.json`
-describes the same document) before the bundle is stored.
+The function needs an HTTP request: with another trigger, such as a schedule, the event has no `requestContext` and the function fails.
+
+## The manifest
 
 ```json
 {
@@ -137,60 +115,68 @@ describes the same document) before the bundle is stored.
 }
 ```
 
-A few details are load-bearing. The `kv.prefixes` array restricts the keys
-the function may touch; an attempt to call `cs.kv.set("other:foo", ...)` from
-this bundle is rejected by the host with `CS_RUNTIME_CAPABILITY_DENIED`. The
-`http.allowHosts` array is empty because the handler does not need outbound
-HTTP; an attempt to call `cs.http.fetch("https://example.com")` is denied
-even when the host appears in tenant configuration, because the manifest
-itself never asked for it. Roles are not part of the manifest; they are
-attached at publish time and govern who is allowed to invoke, not what the
-code is allowed to do.
+- `kv.prefixes` limits the function to keys that start with `profile:`. A call such as `cs.kv.set("other:foo", ...)` fails with `CS_RUNTIME_CAPABILITY_DENIED`.
+- `http.allowHosts` is empty, so every `cs.http.fetch` is refused, whatever the tenant's own configuration allows.
+- `maxConcurrency` is `1`: the version handles one request at a time, and others wait. Raise it for real traffic.
 
-## Publish
+The manifest does not say who may call the function. You decide that when you publish. [Schemas](Reference-Schemas) lists every field and its limits.
 
-The publish step creates the function once, uploads the bundle as a draft,
-then promotes the draft to an immutable version with the role allowlist that
-gates HTTP invocations. The roles of a caller are the scopes and the `roles`
-claim of its Tikti token, so the allowlist below names the action
-`cs:function:invoke:http` that the tenant's API keys carry, as described in
-[IAM with Tikti](Enabled-Services-Tikti-IAM); the gateway will refuse to
-invoke the function if the caller's token does not include it.
+## Test it on your machine
+
+`cs fn test` passes the event file to the function as it is, so write one that looks like a request through the gateway:
+
+```bash
+printf '{"requestContext":{"http":{"method":"POST"}},"isBase64Encoded":true,"body":"%s"}' \
+  "$(printf '{"name":"Ada Lovelace"}' | base64)" > user-profile/post.json
+./bin/cs fn test user-profile --event user-profile/post.json \
+  --stack .stack/run/sous.yaml --tenant acme-dev
+```
+
+The result has the status code `200` and the profile in its body.
+
+`--stack` gives the function the storage of your local stack. Without it, the function has no `cs.kv`, and the run fails at `cs.kv.set` with a message that says so.
+
+A `GET` in a second run finds the profile, for the hour that it is kept:
+
+```bash
+./bin/cs fn test user-profile --data '{"requestContext":{"http":{"method":"GET"}}}' \
+  --stack .stack/run/sous.yaml --tenant acme-dev
+```
+
+In a local run `ctx.principal.sub` is `cli`, so the key is `profile:cli`.
+
+## Publish it
 
 ```bash
 ./bin/cs fn create user-profile
-./bin/cs publish user-profile . \
+./bin/cs publish user-profile user-profile \
   --timeout-ms 3000 \
   --memory-mb 64 \
   --invoke-http-roles cs:function:invoke:http
 ./bin/cs alias set user-profile prod 1
 ```
 
-After this completes, the gateway resolves `prod` to version `1` for every
-request, and a `cs alias set user-profile prod 2` later swaps
-traffic with no client change.
+`--invoke-http-roles` names who may call the version. A caller's roles are the scopes and the `roles` claim of its Tikti token. The tokens of your API key carry `cs:function:invoke:http`. See [Tikti IAM](Enabled-Services-Tikti-IAM).
 
-## Invoke
+The **alias** `prod` points at version 1. To release version 2 later, run `./bin/cs alias set user-profile prod 2`. Clients keep the same URL.
 
-The HTTP gateway exposes the function at the canonical URL. With a Tikti
-bearer token that carries `cs:function:invoke:http`, such as the token of
-the CLI's session, the round trip looks like:
+## Call it
 
 ```bash
 # Write a profile.
 curl -sS -X POST \
-  -H "Authorization: Bearer $(cs auth token)" \
+  -H "Authorization: Bearer $(./bin/cs auth token)" \
   -H "Content-Type: application/json" \
   -d '{"name":"Ada Lovelace","email":"ada@example.com"}' \
-  https://gw.example.com/v1/web/t_abc123/default/user-profile/prod
+  http://localhost:8081/v1/web/acme-dev/default/user-profile/prod
 
 # Read it back.
 curl -sS \
-  -H "Authorization: Bearer $(cs auth token)" \
-  https://gw.example.com/v1/web/t_abc123/default/user-profile/prod
+  -H "Authorization: Bearer $(./bin/cs auth token)" \
+  http://localhost:8081/v1/web/acme-dev/default/user-profile/prod
 ```
 
-The expected response for the read is:
+Both calls return `200` with `content-type: application/json` and the profile, which has these fields:
 
 ```json
 {
@@ -199,46 +185,27 @@ The expected response for the read is:
 }
 ```
 
-with `200 OK` and `content-type: application/json`. If the caller's token is
-missing `cs:function:invoke:http`, the gateway returns `403`
-`CS_AUTHZ_ROLE_MISSING`; if the key has not been written, the handler itself
-returns `404` with `{"error":"not_found"}`.
+The function itself returns the other status codes of the endpoint:
 
-## Test locally
+| Status | Body | When |
+|---|---|---|
+| `400` | `{"error":"invalid_json"}` | The body of a `POST` is not JSON |
+| `404` | `{"error":"not_found","key":"profile:..."}` | The caller has no profile, or it expired |
+| `405` | `{"error":"method_not_allowed"}` | The method is not `GET` or `POST` |
 
-`cs fn test` passes the event file as it is, so the file must look like what
-the gateway builds: a `requestContext.http.method` and, for a `POST`, the
-body in base64.
+Sous returns these, without running the function to its end:
 
-```bash
-printf '{"requestContext":{"http":{"method":"POST"}},"isBase64Encoded":true,"body":"%s"}' \
-  "$(printf '{"name":"Ada Lovelace"}' | base64)" > post.json
-./bin/cs fn test . --event post.json
-```
+| Response | When | What the client can do |
+|---|---|---|
+| `403 CS_AUTHZ_DENIED` | The token does not carry the action `cs:function:invoke:http` | Use a token that has it |
+| `403 CS_AUTHZ_ROLE_MISSING` | The token has none of the roles in the version's `--invoke-http-roles` | Use a token that has one |
+| `429`, with `Retry-After: 1` | The invoker or the tenant already runs as many functions as allowed. The function did not run | Repeat the request |
+| `429 CS_CONCURRENCY_LIMIT` | The request waited for its turn, because of `maxConcurrency`, until its deadline passed | Repeat the request, or raise `maxConcurrency` |
+| `503 CS_INVOKER_UNAVAILABLE` | The gateway cannot reach an invoker | Repeat the request later |
 
-The handler keeps the profile in `cs.kv`, which an offline run does not have:
-the run above fails at `cs.kv.set`, and says so. With the services of a stack
-it succeeds, with the profile in the body of the result:
+If a client disconnects before the response, Sous interrupts the function, unless the request has an `Idempotency-Key` header.
 
-```bash
-./bin/cs fn test . --event post.json --stack .stack/run/sous.yaml --tenant acme-dev
-```
-
-The key is then in the storage of the stack, among those of `acme-dev`, so a
-`GET` in a second run finds it, for the hour the handler keeps it. It is
-`profile:cli`: `ctx.principal.sub` is `cli` locally.
-
-## End-to-end flow
-
-The sequence diagram below shows the full path on a `GET`: the client speaks
-to the HTTP gateway, and the gateway resolves the alias and hands the
-`InvocationRequest` straight to an invoker. That is a function call when the
-gateway and the invoker run in one process, and `POST /internal/v1/invoke`
-on the invoker's listener when they run apart. No queue is involved. The
-invoker loads the bundle and runs the handler, the handler reads KV through
-the host-bound `cs.kv` capability, the invoker records the activation and
-its log in one durable write, and the gateway writes the function's result
-back as the HTTP response.
+## What happens during a `GET`
 
 ```mermaid
 sequenceDiagram
@@ -248,32 +215,20 @@ sequenceDiagram
   participant K as CefasDB
 
   C->>G: GET /v1/web/.../user-profile/prod
-  G->>G: Validate Tikti token + invoke_http_roles
-  G->>I: Invoke(InvocationRequest), no queue
-  I->>I: Load bundle + enforce capabilities
+  G->>G: check the token and the roles
+  G->>I: run the function (no queue)
+  I->>I: load the code
   I->>K: cs.kv.get("profile:<sub>")
-  K-->>I: stored value
-  I->>K: Record the activation and its log (one write)
-  I-->>G: InvocationResult
-  G-->>C: 200 OK + JSON body
+  K-->>I: stored profile
+  I->>K: record the activation and its log
+  I-->>G: result
+  G-->>C: 200 and the profile
 ```
 
-A `POST` follows the same shape with a `cs.kv.set` instead of a `cs.kv.get`;
-both branches share the gateway path.
+A `POST` follows the same path with `cs.kv.set`. When the gateway and the invoker run in separate processes, the gateway calls the invoker over HTTP, at `POST /internal/v1/invoke`.
 
-Some answers come from the platform and not from the handler. When the
-invoker or the tenant already runs as many functions as it is allowed to,
-the gateway answers `429` at once, with `Retry-After: 1`; the function did
-not run, so the client may repeat the request. The function's own
-`maxConcurrency`, which is `1` in this manifest, does not refuse at once:
-concurrent callers wait in line for the function, and one whose deadline
-comes while it waits gets `429 CS_CONCURRENCY_LIMIT`. When no invoker can
-be reached, the gateway answers `503 CS_INVOKER_UNAVAILABLE`. A client that
-disconnects before the answer interrupts the function, unless its request
-carries an `Idempotency-Key`.
+## Next steps
 
-For the full endpoint contract, idempotency rules, and response mapping, see
-[HTTP Invoke Path](Event-Sources-HTTP). For the broader cs-js authoring guide,
-see [Creating Functions: JavaScript](Creating-Functions-JavaScript). For how
-the gateway maps HTTP into the canonical event envelope, see
-[Event Sources: HTTP](Event-Sources-HTTP).
+- [HTTP](Event-Sources-HTTP): the full request event, the response rules and idempotency.
+- [JavaScript](Creating-Functions-JavaScript): everything `cs-js` gives a function.
+- [Promote Through Aliases](Tutorial-Promote-Through-Aliases): release a second version safely.

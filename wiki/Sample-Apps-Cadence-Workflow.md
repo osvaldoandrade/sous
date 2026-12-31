@@ -1,10 +1,16 @@
 # Sample App: Cadence Workflow
 
-This sample is an order workflow written in cs-js and run by Sous on Cadence. It reserves the stock and prices the order at the same time, waits for a person to approve the order with a signal, waits out a cooling-off period on a durable timer, charges the order and returns a summary. The workflow and its activities are Sous functions; one task list carries both, with a workflow binding for the decision tasks and an activity binding for the activity tasks.
+An order workflow that runs on Cadence. It reserves stock and prices the order at the same time, waits for a person to approve it, waits out a cooling-off period, charges the order and returns a summary.
 
-It runs on the local Cadence of `make cadence-up`, whose domain is `sous-test`, the domain that the configuration of the stack gives the tenant `acme-dev`. [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) walks through starting it; [Programming Model: Workflows](Programming-Model-Workflows) describes the API.
+Use this sample to see parallel activities, a signal and a timer in one workflow. A **signal** is a message that you send to a running workflow. The workflow and its activities are Sous functions.
 
-## Workflow
+## Before you start
+
+- Start Cadence and a server with the `cadence` role, and log in: steps 1 and 2 of [Building a Workflow](Tutorial-Building-a-Workflow). That tutorial explains the basics that this page uses.
+- Run every command from the root of the repository.
+- Create the directories `order-workflow/` and `order-steps/`, each with a `function.js` and a `manifest.json` from this page.
+
+## The workflow
 
 ```javascript
 // order-workflow/function.js
@@ -48,21 +54,24 @@ async function step(activityType, input) {
 }
 ```
 
-How it maps to Cadence:
+How each part works:
 
-- `Promise.all` makes both `scheduleActivity` calls before anything waits, so the first decision task schedules `act-0` (`ReserveStock`) and `act-1` (`PriceOrder`) together.
-- `waitForSignal("approve")` makes no decision. The run idles until a `WorkflowExecutionSignaled` event named `approve` arrives; its input, decoded from JSON, is the value of the promise. A signal sent before the workflow waits for it is kept.
-- `sleep` starts the timer `timer-0`, for the duration rounded up to whole seconds.
-- `cs.workflow.now()` is the time of the decision task in which the workflow reached that line, the same in every replay. `tookMs` is the time from the first decision task to the one that saw the charge complete.
-- `cs.workflow.fail` closes the run as failed, with the reason `not_approved`. Without it, the workflow would go on.
-- The activities are not given a task list, so they go to the workflow's own.
-- An activity that fails all three attempts rejects its promise. This workflow does not catch it, so the decision task fails and Cadence tries it again, which keeps failing the same way: a real workflow catches such failures and decides (see [Failures](Programming-Model-Workflows#failures)).
+- **Two activities at once.** `Promise.all` schedules `ReserveStock` (`act-0`) and `PriceOrder` (`act-1`) together, in the first decision task.
+- **The signal.** `waitForSignal("approve")` waits for as long as it takes. Its value is the signal's input, parsed from JSON. A signal that arrives before the workflow waits for it is kept.
+- **The timer.** `sleep` starts a timer in Cadence, rounded up to whole seconds. No process holds the run while it waits.
+- **The time.** `cs.workflow.now()` is the time of the decision task in which the workflow reached that line, and is the same in every replay. `tookMs` is the time from the first decision task to the one that sees the charge complete.
+- **A run that ends in failure.** `cs.workflow.fail` closes the run as failed, with the reason `not_approved`.
+- **The task list.** The activities name none, so they use the workflow's own.
 
-The workflow is a single file. The executor loads only the entry file of the bundle, and binds no capability API.
+Limits of this sample and of workflows:
 
-## Activities
+- An activity that fails all three attempts rejects its promise. This workflow does not catch that, so its decision task fails, and Cadence retries it with the same result. In your own workflow, catch the failure and decide what follows. See [Failures](Programming-Model-Workflows#failures).
+- A workflow is a single file. The poller loads only the entry file.
+- A workflow has no `cs.kv`, `cs.codeq` or `cs.http`. It does that work through activities.
 
-One function serves the three activity types; the binding maps each type to it, and the function tells them apart by `event.cadence.activityType`. These are stubs: a real one would reach a stock service, a price list and a payment provider through `cs.http.fetch`.
+## The activities
+
+One function serves all three activity types. It reads `event.cadence.activityType` to know which one to run. These are stubs: a real function would call a stock service, a price list and a payment provider with `cs.http.fetch`.
 
 ```javascript
 // order-steps/function.js
@@ -98,9 +107,11 @@ export default async function handle(event, ctx) {
 }
 ```
 
-The workflow's `scheduleActivity` input reaches the function as JSON in `event.input.raw_base64`. The function's response reaches the workflow as `{ statusCode, headers, body }`, which is why `step` parses `body`.
+The workflow's input to `scheduleActivity` arrives as JSON in `event.input.raw_base64`. The workflow receives the whole response, `{ statusCode, headers, body }`, so its helper `step` parses `body`.
 
-## Manifests
+## The manifests
+
+`order-workflow/manifest.json`:
 
 ```json
 {
@@ -119,6 +130,10 @@ The workflow's `scheduleActivity` input reaches the function as JSON in `event.i
 }
 ```
 
+`"cadence": { "kind": "workflow" }` is required for a workflow. It makes the control plane check the code for non-deterministic calls when you publish. The capabilities must be present, and grant nothing.
+
+`order-steps/manifest.json`:
+
 ```json
 {
   "name": "order-steps",
@@ -135,9 +150,7 @@ The workflow's `scheduleActivity` input reaches the function as JSON in `event.i
 }
 ```
 
-`"cadence": { "kind": "workflow" }` makes the control plane run the determinism linter at publish, and is what the poller requires of a function it runs as a workflow. The workflow's capability arrays must be present and grant nothing.
-
-## Publish
+## Publish both
 
 ```bash
 ./bin/cs fn create order-workflow
@@ -149,11 +162,26 @@ The workflow's `scheduleActivity` input reaches the function as JSON in `event.i
   --invoke-cadence-roles role:cadence
 ```
 
-Both versions name `role:cadence` in their cadence roles: the poller resolves workflows and activities alike as `sp:cs-cadence-poller`. A workflow that called `Date.now()` instead of `cs.workflow.now()` would be refused here with `422 CS_WORKFLOW_NON_DETERMINISTIC`.
+Both need `--invoke-cadence-roles role:cadence`, because the Cadence poller runs both, as the principal `sp:cs-cadence-poller`.
 
-## Bindings
+If the workflow used `Date.now()` instead of `cs.workflow.now()`, its publish would fail with `422 CS_WORKFLOW_NON_DETERMINISTIC`.
 
-The workflow binding takes the decision tasks of the task list `orders` and maps the workflow type `OrderWorkflow` to the workflow function:
+## Connect them to Cadence
+
+A **worker binding** tells the poller which task list to poll and which function runs each type. The task list `orders` needs two: one for the workflow, one for the activities.
+
+```bash
+./bin/cs worker create orders-workflows --kind workflow \
+  --domain sous-test --tasklist orders --worker-id sous-orders-workflows \
+  --activity OrderWorkflow=order-workflow@prod --pollers 2
+./bin/cs worker create orders-activities \
+  --domain sous-test --tasklist orders --worker-id sous-orders-activities \
+  --activity ReserveStock=order-steps@prod --activity PriceOrder=order-steps@prod \
+  --activity ChargeOrder=order-steps@prod --pollers 4
+./bin/cs worker list
+```
+
+`cs worker list` shows both. As JSON, the first binding is:
 
 ```json
 {
@@ -169,7 +197,7 @@ The workflow binding takes the decision tasks of the task list `orders` and maps
 }
 ```
 
-The activity binding takes the activity tasks of the same task list:
+The second is:
 
 ```json
 {
@@ -186,20 +214,11 @@ The activity binding takes the activity tasks of the same task list:
 }
 ```
 
-```bash
-./bin/cs worker create orders-workflows --kind workflow \
-  --domain sous-test --tasklist orders --worker-id sous-orders-workflows \
-  --activity OrderWorkflow=order-workflow@prod --pollers 2
-./bin/cs worker create orders-activities \
-  --domain sous-test --tasklist orders --worker-id sous-orders-activities \
-  --activity ReserveStock=order-steps@prod --activity PriceOrder=order-steps@prod \
-  --activity ChargeOrder=order-steps@prod --pollers 4
-./bin/cs worker list
-```
+`sous-test` is the domain that `make cadence-up` creates and that the local configuration gives the tenant `acme-dev`.
 
-## Start it and signal it
+## Start it and approve it
 
-Any Cadence client starts and signals a workflow. With the Cadence CLI, against the local Cadence (an example; the flags differ between CLI versions, so check them with `cadence workflow start --help`):
+With the Cadence CLI, start a run, send the signal `approve` and show the history:
 
 ```bash
 cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
@@ -215,15 +234,19 @@ cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
   workflow show --workflow_id order-42
 ```
 
-The run's decision task timeout (the CLI's `--decision_timeout`, in seconds) must stay above the 5 seconds the executor allows a run of the function. Once the timer has fired and the charge completed, `workflow show` ends with `WorkflowExecutionCompleted` and the summary as its result, with its keys in alphabetical order:
+> **Note:** The flags differ between versions of the Cadence CLI. Check them with `cadence workflow start --help`. If you set `--decision_timeout`, keep it above 5 seconds, the time that one run of the workflow function may take.
+
+When the timer has fired and the charge is done, the history ends with `WorkflowExecutionCompleted` and this result. Its keys are in alphabetical order:
 
 ```json
 {"approvedBy":"ana","chargeId":"ch-o-42-2000","orderId":"o-42","reservationId":"res-o-42","tookMs":12000,"total":2000}
 ```
 
-`tookMs` depends on when the signal came. A signal with `"approved": false` ends the run with `WorkflowExecutionFailed` and the reason `not_approved`.
+`tookMs` depends on when you sent the signal. If you send `"approved": false`, the history ends with `WorkflowExecutionFailed` and the reason `not_approved`.
 
-A function of the tenant starts and signals it the same way, with the calls of `cs.cadence`, when its manifest lists `sous-test` in `capabilities.cadence.domains` and the configuration gives the tenant that domain ([Workflow Clients](Programming-Model-Workflow-Clients)). The decision tasks of a run it starts get 10 seconds, unless `taskStartToCloseTimeoutSeconds` says otherwise:
+### Start it from a function
+
+A Sous function can start and signal the workflow too:
 
 ```js
 cs.cadence.startWorkflow({
@@ -233,36 +256,54 @@ cs.cadence.startWorkflow({
 cs.cadence.signalWorkflow({ domain: "sous-test", workflowId: "order-42", signalName: "approve", input: { approved: true, by: "ana" } })
 ```
 
-## End-to-end flow
+Two conditions apply: the function's manifest lists `sous-test` in `capabilities.cadence.domains`, and the configuration gives the tenant that domain. The run's decision tasks get 10 seconds, unless you set `taskStartToCloseTimeoutSeconds`. See [Workflow Clients](Programming-Model-Workflow-Clients).
+
+## What happens during a run
 
 ```mermaid
 sequenceDiagram
   participant K as Cadence client
   participant C as Cadence
-  participant WB as workflow binding
-  participant AB as activity binding
+  participant WB as poller (workflow)
+  participant AB as poller (activities)
   participant I as Invoker
 
-  K->>C: StartWorkflowExecution(OrderWorkflow, orders)
-  C-->>WB: decision task 1
-  WB->>C: ScheduleActivityTask act-0, act-1
+  K->>C: start OrderWorkflow
+  C-->>WB: decision task
+  WB->>C: schedule act-0 and act-1
   C-->>AB: ReserveStock, PriceOrder
-  AB->>I: two invocations
-  AB->>C: RespondActivityTaskCompleted x2
-  C-->>WB: decision task (replay: both resolve; waits for the signal)
-  WB->>C: RespondDecisionTaskCompleted, no decision
-  K->>C: SignalWorkflowExecution(approve)
-  C-->>WB: decision task (replay: the signal resolves)
-  WB->>C: StartTimer timer-0
-  C-->>WB: decision task (TimerFired)
-  WB->>C: ScheduleActivityTask act-2 (ChargeOrder)
+  AB->>I: run order-steps twice
+  AB->>C: both completed
+  C-->>WB: decision task
+  WB->>C: nothing to do, waits for the signal
+  K->>C: signal approve
+  C-->>WB: decision task
+  WB->>C: start timer-0
+  C-->>WB: decision task (timer fired)
+  WB->>C: schedule act-2
   C-->>AB: ChargeOrder
-  AB->>I: invocation
-  AB->>C: RespondActivityTaskCompleted
-  C-->>WB: decision task (replay to the end)
-  WB->>C: CompleteWorkflowExecution(summary)
+  AB->>I: run order-steps
+  AB->>C: completed
+  C-->>WB: decision task
+  WB->>C: complete the run with the summary
 ```
 
-Each decision task replays the function from the start against the history so far; the diagram names only what is new in each. The two activities may complete in either order, and Cadence may send a decision task after each of them. Every run of the workflow function happens in the poller process; only the activities go to an invoker.
+At each decision task the workflow function runs from the start against the history so far. The diagram shows only what is new each time. The two first activities can finish in either order, and Cadence may send a decision task after each.
 
-For a single activity with heartbeats and cancellation, see [Sample App: Cadence Activity](Sample-Apps-Cadence-Activity). For the decision loop and its failure answers, see [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows).
+The workflow function runs in the poller. Only the activities run on an invoker.
+
+## Clean up
+
+```bash
+./bin/cs worker delete orders-workflows
+./bin/cs worker delete orders-activities
+make cadence-down
+```
+
+`make cadence-down` stops Cadence and deletes its database.
+
+## Next steps
+
+- [Programming Model: Workflows](Programming-Model-Workflows): the whole workflow API.
+- [Cadence Workflows](Event-Sources-Cadence-Workflows): decision tasks, versions of a run and failures.
+- [Sample: Cadence Activity](Sample-Apps-Cadence-Activity): an activity with heartbeats and cancellation.
