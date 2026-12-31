@@ -94,7 +94,9 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Get("/healthz", s.healthz)
 	r.Get("/readyz", s.readyz)
 
-	r.Handle("/metrics", s.metrics.Handler())
+	if s.cfg.MetricsAddr() == "" {
+		r.Handle("/metrics", s.metrics.Handler())
+	}
 	r.Get("/v1/auth/provider", s.loginInfo)
 	r.Get("/v1/info", s.info)
 	r.Method(http.MethodGet, openapi.JSONPath, openapi.Handler())

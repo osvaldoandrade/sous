@@ -53,7 +53,7 @@ export interface paths {
         };
         /**
          * Export the metrics of the process
-         * @description The Prometheus text exposition format. The route answers every HTTP method in the same way; GET is the one to use.
+         * @description The Prometheus text exposition format. The route answers every HTTP method in the same way; GET is the one to use. An installation that gives the metrics a listener of their own (server.metrics.addr) does not serve them here: 404.
          */
         get: operations["getMetrics"];
         put?: never;

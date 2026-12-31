@@ -173,6 +173,12 @@ func TestQueuedWorkAtAFullInvokerDoesNotWait(t *testing.T) {
 // Service and do not touch the queue, so an outage of the queue, which its
 // consumers wait out on their own, does not take it out of the Service.
 func TestTheRoleServesItsEndpoints(t *testing.T) {
+	t.Run("with the metrics", func(t *testing.T) { testEndpoints(t, "", http.StatusOK) })
+	t.Run("with the metrics on their own listener", func(t *testing.T) { testEndpoints(t, ":9090", http.StatusNotFound) })
+}
+
+func testEndpoints(t *testing.T, metricsAddr string, wantMetrics int) {
+	t.Helper()
 	cfg := config.Config{}
 	cfg.Plugins.Messaging.CodeQ.Credential = "key"
 	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
@@ -191,6 +197,7 @@ func TestTheRoleServesItsEndpoints(t *testing.T) {
 	broker := &testutil.FakeMessaging{PingFn: func(context.Context) error { return errors.New("the queue is down") }}
 	e := newTestInvoker(store, broker)
 	e.cfg.CSInvokerPool.HTTP.Addr = addr
+	e.cfg.Server.Metrics.Addr = metricsAddr
 	e.cfg.CSInvokerPool.Workers.Threads = 1
 	e.installation = installation
 	e.logger = observability.NewLoggerWithWriter("test", io.Discard)
@@ -227,8 +234,8 @@ func TestTheRoleServesItsEndpoints(t *testing.T) {
 	if status, body := get("/readyz"); status != http.StatusOK {
 		t.Fatalf("/readyz with the queue down = %d %q", status, body)
 	}
-	if status, _ := get("/metrics"); status != http.StatusOK {
-		t.Fatalf("/metrics = %d", status)
+	if status, _ := get("/metrics"); status != wantMetrics {
+		t.Fatalf("/metrics = %d, want %d", status, wantMetrics)
 	}
 	resp, err := http.Post("http://"+addr+invoke.Path, "application/json", strings.NewReader(`{}`))
 	if err != nil || resp.StatusCode != http.StatusUnauthorized {

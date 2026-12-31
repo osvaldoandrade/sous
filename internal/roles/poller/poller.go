@@ -127,7 +127,9 @@ func newPoller(deps roles.Deps, logger *observability.Logger) *poller {
 // configuration says (cs_cadence_poller.http.addr), until ctx ends.
 func (p *poller) serveHTTP(ctx context.Context) error {
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", p.metrics.Handler())
+	if p.cfg.MetricsAddr() == "" {
+		mux.Handle("/metrics", p.metrics.Handler())
+	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		err := p.store.Ping(r.Context())

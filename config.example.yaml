@@ -126,7 +126,11 @@ server:
   # cs_invocation_duration_seconds are by tenant, trigger, runtime and
   # outcome; function_labels adds the namespace and the function, one series
   # per function, which grows with the functions of the installation.
+  # /metrics needs no token. Every listener of the process serves it, that of
+  # the HTTP gateway too, unless addr names one of its own, such as :9090:
+  # then only that one does. Each process on a host needs its own address.
   metrics:
+    # addr: ":9090"
     function_labels: false
   # Traces of the invocations, with OpenTelemetry, exported over OTLP/gRPC to
   # endpoint (host:port of a collector; insecure: true for one without TLS).

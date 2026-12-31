@@ -60,7 +60,17 @@ Every listener serves Prometheus metrics at `/metrics`:
 | `invoker` | `cs_invoker_pool.http.addr` |
 | `cadence` | `cs_cadence_poller.http.addr`, by default `:8084` |
 
-> **Warning:** `/metrics` needs no authentication and shows tenant names. Restrict it with a NetworkPolicy or a service mesh.
+> **Warning:** `/metrics` needs no authentication and shows tenant names. The gateway's port, which is public, serves it too. Move it to a port of its own, and let only Prometheus reach that port.
+
+### Serve the metrics on a port of their own
+
+```yaml
+server:
+  metrics:
+    addr: ":9090"
+```
+
+Each process then serves `/metrics` on that port only, whatever its roles, and the ports in the table answer `404`. Scrape port 9090 in the examples below.
 
 ### Scrape each process once
 

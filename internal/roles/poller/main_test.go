@@ -768,6 +768,7 @@ func TestServeHTTPEndpoints(t *testing.T) {
 			return nil
 		},
 	}, broker, &fakeCadenceClient{})
+	p.cfg.Server.Metrics.Addr = ":9090"
 	p.cfg.CSCadencePoller.HTTP.Addr = addr
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -791,6 +792,16 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("healthz status=%d", resp.StatusCode)
+	}
+
+	// The configuration gives the metrics a listener of their own.
+	resp, err = http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatalf("metrics request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("metrics status=%d, want 404", resp.StatusCode)
 	}
 
 	failPing.Store(true)

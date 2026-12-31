@@ -42,7 +42,9 @@ type Deps struct {
 	// Invoker runs functions for the roles that have a caller waiting. It is
 	// the invoker role of this process, or a client of one elsewhere.
 	Invoker invoke.Invoker
-	// Metrics are served by every role at /metrics. Nil measures nothing.
+	// Metrics are served at /metrics by every role, or by ServeMetrics when
+	// they have a listener of their own (server.metrics.addr). Nil measures
+	// nothing.
 	Metrics *observability.Metrics
 	// Tracing traces the requests and invocations of the roles and carries
 	// their trace context between the processes of the installation
@@ -109,6 +111,19 @@ func Serve(ctx context.Context, server *http.Server, grace time.Duration) error 
 		return err
 	}
 	return nil
+}
+
+// ServeMetrics serves the metrics of the process, and nothing else, on the
+// listener server.metrics.addr names, until ctx ends. The routers of the
+// roles leave /metrics out when it names one.
+func ServeMetrics(ctx context.Context, deps Deps) error {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", deps.Metrics.Handler())
+	return Serve(ctx, &http.Server{
+		Addr:              deps.Config.MetricsAddr(),
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}, deps.Config.ShutdownGrace())
 }
 
 // Ready reports whether the storage and the queue answer.

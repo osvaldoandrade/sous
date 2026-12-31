@@ -384,7 +384,7 @@ Sous enforces these itself. Confirm them with a test function:
 - [ ] Invokers reach CefasDB, codeQ, Tikti and Vault, plus the hosts that functions may call. A NetworkPolicy denies every other egress.
 - [ ] Pollers reach only Cadence, CefasDB, codeQ, Tikti and the invoker.
 - [ ] Vault is reachable only from the processes with the `invoker` role.
-- [ ] `/metrics` is reachable only from the monitoring namespace.
+- [ ] `/metrics` has a port of its own (`server.metrics.addr`), which only the monitoring namespace reaches.
 
 ### 4. Token and role controls
 

@@ -415,7 +415,7 @@ See the [Configuration Reference](Operators-Configuration-Reference).
 |---|---|
 | `/healthz` | `200` while the process runs |
 | `/readyz` | `200` when CefasDB answers, otherwise the storage error, such as `503 CS_STORAGE_UNAVAILABLE`. It does not check codeQ. |
-| `/metrics` | Prometheus metrics |
+| `/metrics` | Prometheus metrics, unless `server.metrics.addr` gives them a port of their own |
 
 **Stop or replace it.** On SIGINT or SIGTERM the gateway accepts no new requests and gives running ones `server.shutdown_grace_ms` (10000 by default) to finish. A second signal ends the process at once. Set the grace period to your longest function. The gateway keeps no state that a restart loses, except the rate buckets and the calls it has in flight.
 
