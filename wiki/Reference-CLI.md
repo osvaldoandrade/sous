@@ -515,7 +515,7 @@ cs fn deploy examples/hello --alias prod --invoke-http-roles cs:function:invoke:
 | `--max-concurrency <int>` |  | Runs of the version at once (default: limits.maxConcurrency of the manifest). |
 | `--memory-mb <int>` |  | Memory in MiB (default: limits.memoryMb of the manifest). |
 | `--name <string>` |  | Name of the function (default: the name in the manifest, or else the name of the directory). |
-| `--secret <stringArray>` |  | Secret of the function: NAME, NAME=provider/path or NAME=provider/path#field; repeat for more. |
+| `--secret <stringArray>` |  | Secret of the function: NAME, NAME=provider/path or NAME=provider/path#json-field:<key>; repeat for more. |
 | `--sign-key <string>` |  | Sign the publish with this key file, which cs signing-key rotate --out writes. |
 | `--timeout-ms <int>` |  | Timeout in milliseconds (default: limits.timeoutMs of the manifest). |
 
@@ -539,7 +539,7 @@ Write a new function from a template.
 cs fn init <dir> [flags]
 ```
 
-Write a new function into a directory, created if needed: its manifest.json, the code of a template and the declarations of what its runtime gives it, cs.d.ts for js and cs.pyi, the module cs, for python; the packages @osvaldoandrade/sous-function (npm) and sous-function (PyPI) ship the same declarations. A wasm function is a Rust crate on the crate sous-function of this release, Cargo.toml and src/lib.rs, with a README on building module.wasm. The name of the function is that of the directory.
+Write a new function into a directory, created if needed: its manifest.json, the code of a template and the declarations of what its runtime gives it, cs.d.ts for js and cs.pyi, the module cs, for python; the npm package @osvaldoandrade/sous-function ships the same declarations for js. A wasm function is a Rust crate on the crate sous-function of this release, Cargo.toml and src/lib.rs, with a README on building module.wasm. The name of the function is that of the directory.
 
 Examples:
 
@@ -613,6 +613,8 @@ Run the function in a directory, the current one by default, on the runtime its 
 Without --stack the run is offline, as the tenant local: a call of the function to cs.kv, cs.codeq, cs.http or Cadence (cs.cadence.startWorkflow and the calls beside it) fails with an error that says so.
 
 With --stack the function still runs on this machine, and those calls reach the services of a Sous installation: the one whose server the file configures, such as the file make stack-config prints for the local stack. The file holds the credentials of the installation, so this is for a stack of one's own. The function runs as --tenant, in the namespace of --namespace. cs.kv reads and writes the keys of that tenant, the ones its deployed functions see, and cs.codeq.publish publishes to its topics; the platform's own topics are refused. cs.http.fetch makes real requests, under the manifest's allowHosts, the egress policy of the tenant and the block of private addresses. The calls to Cadence start and talk to real workflows, of the Cadence the file names (cs_cadence_poller.cadence.addr), on the domains it gives the tenant (cs_cadence_poller.tenant_domains); a file that names no Cadence fails them with CS_CADENCE_UNAVAILABLE.
+
+The imports the manifest names by path are resolved as a publish resolves them; a function that imports by url is tested with cs fn deploy and cs invoke.
 
 cs.invoke works in neither: cs fn test runs one function, and a function that calls others is tested with cs fn deploy and cs invoke. A cs-python function needs a python3 on the PATH.
 
@@ -821,7 +823,7 @@ cs publish hello . --sign-key acme.key
 | `--invoke-schedule-roles <strings>` |  | Roles allowed to invoke from a schedule, comma separated. |
 | `--max-concurrency <int>` |  | Runs of the version at once (default: limits.maxConcurrency of the manifest). |
 | `--memory-mb <int>` |  | Memory in MiB (default: limits.memoryMb of the manifest). |
-| `--secret <stringArray>` |  | Secret of the function: NAME, NAME=provider/path or NAME=provider/path#field; repeat for more. |
+| `--secret <stringArray>` |  | Secret of the function: NAME, NAME=provider/path or NAME=provider/path#json-field:<key>; repeat for more. |
 | `--sign-key <string>` |  | Sign the publish with this key file, which cs signing-key rotate --out writes. |
 | `--timeout-ms <int>` |  | Timeout in milliseconds (default: limits.timeoutMs of the manifest). |
 
@@ -860,7 +862,7 @@ cs schedule create nightly --function report@prod --cron '0 3 * * *' --tz Europe
 | `--data <string>` |  | The event of each run, in JSON. |
 | `--every <seconds>` |  | Interval, such as 30s or 5m, or a number of seconds. |
 | `--function <string>` |  | Function to run, as <function>@<alias\|version>. |
-| `--jitter <seconds>` |  | Most a tick may be delayed at random, such as 5s. |
+| `--jitter <seconds>` |  | Most a tick may be delayed, such as 5s; the delay is always the same for one schedule. |
 | `--overlap <string>` | `skip` | What a tick does while the last run goes on: skip, queue or parallel. |
 | `--payload <string>` |  | File with the event of each run, in JSON; - reads standard input. |
 | `--tz <string>` |  | IANA time zone of the cron rule (default: UTC). |
@@ -921,7 +923,7 @@ cs schedule update nightly --function report@prod --cron '0 4 * * *' --tz Europe
 | `--data <string>` |  | The event of each run, in JSON. |
 | `--every <seconds>` |  | Interval, such as 30s or 5m, or a number of seconds. |
 | `--function <string>` |  | Function to run, as <function>@<alias\|version>. |
-| `--jitter <seconds>` |  | Most a tick may be delayed at random, such as 5s. |
+| `--jitter <seconds>` |  | Most a tick may be delayed, such as 5s; the delay is always the same for one schedule. |
 | `--overlap <string>` | `skip` | What a tick does while the last run goes on: skip, queue or parallel. |
 | `--payload <string>` |  | File with the event of each run, in JSON; - reads standard input. |
 | `--tz <string>` |  | IANA time zone of the cron rule (default: UTC). |

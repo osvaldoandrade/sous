@@ -180,7 +180,7 @@ func (p *publishFlags) add(f *pflag.FlagSet) {
 	f.IntVar(&p.memoryMB, "memory-mb", 0, "Memory in MiB (default: limits.memoryMb of the manifest)")
 	f.IntVar(&p.maxConcurrency, "max-concurrency", 0, "Runs of the version at once (default: limits.maxConcurrency of the manifest)")
 	f.StringArrayVar(&p.env, "env", nil, "Variable of the function as NAME=VALUE; repeat for more")
-	f.StringArrayVar(&p.secrets, "secret", nil, "Secret of the function: NAME, NAME=provider/path or NAME=provider/path#field; repeat for more")
+	f.StringArrayVar(&p.secrets, "secret", nil, "Secret of the function: NAME, NAME=provider/path or NAME=provider/path#json-field:<key>; repeat for more")
 	f.StringVar(&p.signKey, "sign-key", "", "Sign the publish with this key file, which cs signing-key rotate --out writes")
 }
 

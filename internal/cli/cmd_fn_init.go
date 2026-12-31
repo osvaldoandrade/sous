@@ -36,10 +36,11 @@ func (c *cli) fnInitCommand() *cobra.Command {
 		Short: "Write a new function from a template",
 		Long: "Write a new function into a directory, created if needed: its manifest.json, the\n" +
 			"code of a template and the declarations of what its runtime gives it, cs.d.ts for\n" +
-			"js and cs.pyi, the module cs, for python; the packages @osvaldoandrade/sous-function\n" +
-			"(npm) and sous-function (PyPI) ship the same declarations. A wasm function is a Rust\n" +
-			"crate on the crate sous-function of this release, Cargo.toml and src/lib.rs, with a\n" +
-			"README on building module.wasm. The name of the function is that of the directory.",
+			"js and cs.pyi, the module cs, for python; the npm package\n" +
+			"@osvaldoandrade/sous-function ships the same declarations for js. A wasm function is\n" +
+			"a Rust crate on the crate sous-function of this release, Cargo.toml and src/lib.rs,\n" +
+			"with a README on building module.wasm. The name of the function is that of the\n" +
+			"directory.",
 		Example: "  cs fn init hello\n  cs fn init greeter --runtime python\n  cs fn init nightly --template scheduled-job\n  cs fn init --list",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if listTemplates {
