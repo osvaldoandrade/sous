@@ -27,7 +27,7 @@ func (o *scheduleOptions) add(f *pflag.FlagSet) {
 	f.StringVar(&o.cron, "cron", "", "Cron rule of five fields, instead of --every")
 	f.StringVar(&o.tz, "tz", "", "IANA time zone of the cron rule (default: UTC)")
 	f.StringVar(&o.overlap, "overlap", "skip", "What a tick does while the last run goes on: skip, queue or parallel")
-	f.Var(secondsValue{n: &o.jitter}, "jitter", "Most a tick may be delayed at random, such as 5s")
+	f.Var(secondsValue{n: &o.jitter}, "jitter", "Most a tick may be delayed, such as 5s; the delay is always the same for one schedule")
 	f.StringVar(&o.payload, "payload", "", "File with the event of each run, in JSON; - reads standard input")
 	f.StringVar(&o.data, "data", "", "The event of each run, in JSON")
 }

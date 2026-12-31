@@ -647,11 +647,10 @@ export { a, b as c };
 
 Limits of modules:
 
-- **All modules share one scope with `function.js`.** Two files that declare the same top-level name fail with `Identifier '...' has already been declared`. This includes importing `NAME` from a module that has `export const NAME`: write `import { NAME as other }` or `import * as ns`. Wrapping a module's private code in a function avoids the clash.
-- **An exported function or class is not visible by its name inside its own module.** When other code of the module uses it, declare it without `export` and add `export { name as publicName }` at the end.
+- **Each module has its own scope,** so two files can declare the same top-level name. What a module does not export stays private to it.
 - **Re-exports do not work:** `export { x } from "spec"` and `export * from "spec"` are syntax errors.
 - **Circular imports work** only if a module does not read the other's exports while it loads.
-- **`cs fn test` does not resolve imports.** Only a publish prepares them, so a function with imports fails locally with `CS_IMPORT_NOT_FOUND`. Test it by publishing it to a development alias.
+- **`cs fn test` resolves `path` imports only.** It downloads nothing, so it refuses a function with a `url` import. Test that one by publishing it to a development alias.
 
 An import that the manifest does not declare fails the run with `CS_IMPORT_NOT_FOUND`. See [Packages](Managing-Functions-Packages) for the publish and the mirrors.
 
@@ -998,8 +997,8 @@ Start with `cs activation get <activation_id>` for the error, and `cs logs <acti
 | `http host not allowed` | The host is not in `http.allowHosts` | Add the exact host. There are no wildcards |
 | `CS_EGRESS_DENIED: egress denied: ...` | The tenant's egress policy denies the host | Ask the operator to change the [policy](Operators-Security#egress-allowlists). The manifest cannot override it |
 | `private ip denied` | The host resolves to a private, loopback or link-local address | Do not call internal services directly. Call a function with `cs.invoke`, or through the gateway |
-| `import "x" not declared in manifest.imports` | The import is missing from the manifest, or you ran `cs fn test`, which does not resolve imports | Add it to `imports` and publish again |
-| `Identifier 'x' has already been declared` | Two modules, or a module and `function.js`, declare the same top-level name | Rename one. See [Import modules](#import-modules) |
+| `import "x" not declared in manifest.imports` | The import is missing from the manifest | Add it to `imports` and publish again |
+| `Identifier 'x' has already been declared` | One file declares the same name twice, or declares a name that it also imports | Rename one, or import it under another name: `import { x as other }` |
 | `invalid error code` | A `CsError` code starts with `CS_` or has characters that are not allowed | Choose your own code, such as `ORDER_MISSING` |
 | `pending promise is not supported` | The handler returned a promise that nothing resolves | Remove what waits for a timer or a callback |
 | `runtime timeout` | The deadline passed: a long loop, a slow service, or too little time | Raise `timeoutMs` (up to 900000), split the work, or shorten the `timeoutMs` of the request so that you can handle its failure |
