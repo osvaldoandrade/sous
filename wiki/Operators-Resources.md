@@ -1,55 +1,81 @@
 # Operators: Resources
 
-Operational artifacts live alongside the source under `deploy/` and `roadmap/`. This page maps each directory to the operator decisions it supports, so an on-call engineer can find the right file without grepping the repository.
+The files in the repository that help you run Sous, and the page that explains each one.
 
-## deploy/observability
+| Directory | Use it to |
+|---|---|
+| [`deploy/helm/code-sous/`](#the-helm-chart) | Install Sous on Kubernetes |
+| [`deploy/observability/`](#alerts-and-dashboards) | Load alerts into Prometheus and dashboards into Grafana |
+| [`deploy/sous-deploy-template/`](#the-deployment-workflow) | Build Sous from source and deploy it with GitHub Actions |
+| [`roadmap/`](#the-roadmap) | Read the design of each feature |
 
-`deploy/observability/` ships the declarative observability stack: SLO definitions, Prometheus alert rules, and reference Grafana dashboards. The directory is intentionally declarative so operators can wire it into an existing monitoring deployment without touching Go.
+## The Helm chart
 
-- `slo.yaml` — declarative source of truth for the platform SLOs. Names the SLI queries, objectives, windows, exclusions, and the multi-window multi-burn-rate (MWMBR) tiers. Operators treat it as the authoritative reference and update it before any dashboard or alert change. See [Operators Observability](Operators-Observability).
-- `alerts.rules.yaml` — Prometheus rule file with MWMBR burn-rate alerts per SLO. Operators load it into Prometheus through `rule_files:` and reload. Each alert carries `severity`, `slo`, `service`, `tier`, and `runbook_url` labels so Alertmanager can route into the right escalation channel.
-- `control-plane.json` — reference Grafana dashboard for the control plane (API rate / latency, publish & alias, error-budget burn, schedule ticks by outcome).
-- `execution.json` — reference Grafana dashboard for the execution plane (per-tenant invocations, latency, errors, invoker inflight, queue lag, cold starts, cache occupancy, top-N functions).
-- `README.md` — import procedures, scrape configuration, validation commands.
+`deploy/helm/code-sous/` installs the Sous server. It creates:
 
-Validation lives behind two Make targets: `make slo-validate` parses the YAML and (when `promtool` is present) checks the rules, and `make dashboards-validate` JSON-parses every dashboard.
+- one Deployment and one Service per role: `cs-control`, `cs-http-gateway`, `cs-invoker-pool` and `cs-cadence-poller`. All run the same `cs-server` image. A role with 0 replicas is left out, and `cs-cadence-poller` has 0 by default;
+- the ConfigMap `cs-config`, with the YAML configuration from the chart's value `config`;
+- a PodDisruptionBudget per Deployment, HorizontalPodAutoscalers for the invoker and the gateway, a NetworkPolicy and the Namespace.
 
-## deploy/sous-deploy-template
+Before you install it:
 
-`deploy/sous-deploy-template/` is the reference template for building and deploying Sous from source. It contains the canonical GitHub Actions workflow (`workflow-build-deploy.yml`) that builds the binaries, publishes the one server image (`cs-server`), and rolls out the Helm release. Operators that run a fork copy this directory into their own repo and adapt the secrets and the target cluster.
+- Run CefasDB, codeQ and Tikti yourself. They are not part of the chart.
+- Create the two Secrets with the credentials for CefasDB and codeQ.
+- Set `image.tag` to a release. The default is `latest`.
 
-- `README.md` — narrative walkthrough of the template, including the required GitHub secrets and the expected container registry.
-- `workflow-build-deploy.yml` — the workflow itself. Designed to be drop-in: the workflow expects the Helm chart in `deploy/helm/code-sous/` and the source tree intact.
+To change the configuration, set Helm values; do not edit the ConfigMap. [Deployment: Kubernetes](Operators-Deployment-Kubernetes) has the full procedure, and the [Configuration Reference](Operators-Configuration-Reference) lists the settings.
 
-The template is operator-facing tooling. It is not on the binary release artifact, so operators upgrading Sous do not need to update it; they update it only when their deployment pipeline itself changes.
+## Alerts and dashboards
 
-## deploy/helm/code-sous
+`deploy/observability/` has files that you load into the Prometheus and the Grafana you already run:
 
-`deploy/helm/code-sous/` is the Helm chart that packages the Sous server into a Kubernetes release. The chart renders one Deployment per role of the server (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-cadence-poller`), all running the same `cs-server` image, the Service definitions that expose the metrics and HTTP endpoints, the ConfigMap that carries the YAML configuration, PodDisruptionBudgets, HorizontalPodAutoscalers and a NetworkPolicy. It expects two Secrets, with the credentials for CefasDB and codeQ, to exist. The chart values feed directly into the YAML schema documented in [Operators Configuration Reference](Operators-Configuration-Reference); operators set Helm values rather than hand-editing a ConfigMap.
+| File | Content |
+|---|---|
+| `slo.yaml` | The service level objectives (SLOs): queries, targets, windows, exclusions and burn-rate tiers. Change this file first, then the alerts and dashboards |
+| `alerts.rules.yaml` | Prometheus alerts for each SLO, on several windows and burn rates. Load it with `rule_files:` and reload Prometheus |
+| `control-plane.json` | Grafana dashboard of the control plane: API rate and latency, publishes and aliases, error budget, schedule ticks by outcome |
+| `execution.json` | Grafana dashboard of the invocations: rate, latency and errors per tenant, functions running, queue lag, cold starts, caches, busiest functions |
+| `README.md` | How to import the files, configure the scraping and validate changes |
 
-CefasDB, codeQ and Tikti are not part of the chart. Every Deployment uses the tag in `image.tag`, which defaults to `latest`; set it to a release. See [Deployment Kubernetes](Operators-Deployment-Kubernetes) for the end-to-end install procedure.
+Each alert has the labels `severity`, `slo`, `service`, `tier` and `runbook`, which Alertmanager can route on. The runbook addresses are placeholders under `https://runbooks.example/`: replace them with yours.
 
-## roadmap
+After you change a file, check it from the root of the repository:
 
-`roadmap/` collects forward-looking plans for each release epic. Each subdirectory captures the acceptance criteria, the design notes, and the in-flight implementation status for one epic. Operators consult the roadmap when planning capacity for a future feature, evaluating whether a tenant request fits an existing initiative, or scoping a custom contribution.
+| Command | Checks |
+|---|---|
+| `make slo-validate` | That the two YAML files parse and, when `promtool` is installed, that the rules are valid. Needs `python3` with PyYAML |
+| `make dashboards-validate` | That each dashboard is valid JSON |
 
-- `roadmap/e1-v01-hardening/` — control-plane and data-plane reliability work.
-- `roadmap/e2-dx-cli/` — developer-experience and CLI evolution.
-- `roadmap/e3-runtimes/` — runtime additions beyond `cs-js`.
-- `roadmap/e4-triggers/` — trigger types beyond HTTP.
-- `roadmap/e5-packaging/` — bundle packaging, signing, SBOM, import maps.
-- `roadmap/e6-security/` — egress policies, secret providers, audit sinks.
-- `roadmap/e7-observability/` — activation sampling, agent decision-tree tracing.
-- `roadmap/e8-cadence/` — Cadence integration evolution.
+[Observability](Operators-Observability) explains the metrics and the objectives behind these files.
 
-The roadmap is not a release schedule; it is the design corpus that backs each shipped feature. The aggregate, operator-facing roadmap view lives in [Reference Roadmap](Reference-Roadmap).
+## The deployment workflow
 
-## Cross-references
+`deploy/sous-deploy-template/` is a template for a repository of your own that builds and deploys Sous from source:
 
-- [Operators Configuration Reference](Operators-Configuration-Reference) — YAML knobs surfaced by the Helm chart.
-- [Operators Observability](Operators-Observability) — narrative behind `deploy/observability/`.
-- [Operators Runbooks](Operators-Runbooks) — incident playbooks that consume the alerts and dashboards.
-- [Operators Capacity and Limits](Operators-Capacity-and-Limits) — sizing recommendations applied through the chart values.
-- [Operators Migrations](Operators-Migrations) — what to do when upgrading between releases.
-- [Deployment Kubernetes](Operators-Deployment-Kubernetes) — the end-to-end install procedure.
-- [Reference Roadmap](Reference-Roadmap) — the operator-facing roadmap view.
+- `workflow-build-deploy.yml` is a GitHub Actions workflow. You start it by hand with a Sous ref and the name of an environment. It builds the binaries, pushes the `cs-server` image and runs `helm upgrade --install` with the chart of that ref.
+- `README.md` lists the inputs and the secrets the workflow needs: `REGISTRY_USERNAME`, `REGISTRY_PASSWORD` and `KUBECONFIG_B64`.
+
+To use it, copy the files into your repository. Set the registry in the workflow, and add a file `environments/<environment>/values.yaml` with your Helm values. An upgrade of Sous does not require a change to the template.
+
+## The roadmap
+
+`roadmap/` has one directory per epic, with its goals, acceptance criteria and design notes. It is not a release schedule. The status of each item is in its GitHub issue, not in these files.
+
+| Directory | Subject |
+|---|---|
+| `roadmap/e1-v01-hardening/` | Reliability of the control plane and of execution |
+| `roadmap/e2-dx-cli/` | The CLI and the developer experience |
+| `roadmap/e3-runtimes/` | Runtimes besides `cs-js` |
+| `roadmap/e4-triggers/` | Triggers besides HTTP |
+| `roadmap/e5-packaging/` | Bundles, signatures, SBOMs and import maps |
+| `roadmap/e6-security/` | Egress policies, secret providers and audit sinks |
+| `roadmap/e7-observability/` | Activation sampling and the tree of calls |
+| `roadmap/e8-cadence/` | Cadence |
+
+[Roadmap](Reference-Roadmap) is the summary for operators.
+
+## Next steps
+
+- [Runbooks](Operators-Runbooks): what to do when an alert fires.
+- [Capacity and Limits](Operators-Capacity-and-Limits): choose replicas and memory for the chart.
+- [Migrations](Operators-Migrations): what to do when you upgrade.
