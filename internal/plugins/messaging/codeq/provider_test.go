@@ -570,7 +570,15 @@ func TestSchedules(t *testing.T) {
 	if err := p.PutSchedule(ctx, messaging.Schedule{Name: "acme-bad", Rule: "every now and then", Tenant: "acme"}); codeOf(err) != cserrors.CSValidationFailed {
 		t.Fatalf("a rule that is none = %v", err)
 	}
-	for _, name := range []string{"acme-nightly", "acme-nightly", "acme-paused", "acme-old"} {
+	// codeQ takes 7 for Sunday, as Sous's own check of a rule does, and says
+	// in its own words why it refuses a rule of six fields.
+	if err := p.PutSchedule(ctx, messaging.Schedule{Name: "acme-sunday", Rule: "0 0 * * 7", Paused: true, Tenant: "acme"}); err != nil {
+		t.Fatalf("a rule with 7 for Sunday = %v", err)
+	}
+	if err := p.PutSchedule(ctx, messaging.Schedule{Name: "acme-six", Rule: "* * * * * *", Tenant: "acme"}); codeOf(err) != cserrors.CSValidationFailed || !strings.Contains(err.Error(), "expected exactly 5 fields, found 6") {
+		t.Fatalf("a rule of six fields = %v", err)
+	}
+	for _, name := range []string{"acme-nightly", "acme-nightly", "acme-paused", "acme-old", "acme-sunday"} {
 		if err := p.DeleteSchedule(ctx, name); err != nil {
 			t.Fatalf("delete %s: %v", name, err)
 		}

@@ -70,7 +70,7 @@ The control plane rejects malformed create and update requests with `CS_VALIDATI
 - `overlap_policy` is `skip`, `queue`, or `parallel`. Empty defaults to `skip`.
 - `ref.function` is non-empty and at most 64 characters. `ref.alias`, when given, must be a valid alias name, and `ref.version` must not be negative. A version greater than zero takes precedence over the alias when the tick is handled.
 
-A request that passes these checks is then put to codeQ, which is the judge of the rule. A rule that codeQ refuses is also answered `400 CS_VALIDATION_FAILED`, with codeQ's reason in the message, and nothing is stored. The one known difference between the two parsers is the day of week: Sous's validator takes both `0` and `7` for Sunday, codeQ takes only `0`. Write Sunday as `0`.
+A request that passes these checks is then put to codeQ, which is the judge of the rule. A rule that codeQ refuses is also answered `400 CS_VALIDATION_FAILED`, with codeQ's reason in the message, and nothing is stored.
 
 ## Tick generation
 
@@ -269,7 +269,7 @@ Cross-link: see [Operators: Observability](Operators-Observability) for the full
 Symptoms an operator may see, and where to look:
 
 - **Creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE`.** If the message names the scope `codeq:schedules:manage`, the installation's codeQ API key has neither that scope nor `codeq:admin`. Issue a key that has it; a local stack whose key was created without either needs `make stack-reset`.
-- **Creating a schedule fails with `400 CS_VALIDATION_FAILED` and the text "the schedule is not valid".** codeQ refused the rule. A common cause is `7` for Sunday; write `0`.
+- **Creating a schedule fails with `400 CS_VALIDATION_FAILED` and the text "the schedule is not valid".** codeQ refused the rule, and the message goes on with codeQ's reason: for a rule with six fields, `invalid cron: expected exactly 5 fields, found 6`.
 - **Updating a schedule fails with `403 CS_AUTHZ_DENIED`.** The token lacks the action `cs:schedule:update`, which is newer than the other actions on schedules. Grant it as [Migrations](Operators-Migrations#changing-a-schedule-takes-a-new-action) says; a local stack created before it needs `make stack-reset` and `make stack-up`.
 - **A schedule never runs.** Look at `cs_schedule_ticks_total`. If `skipped` grows, the version's `authz.invoke_schedule_roles` rejects the scheduler principal, or (for `skip`) a previous tick is still running. If `failed` grows, the function, alias or version of the schedule does not exist, or the function fails. If no outcome grows at all, no invoker is running or codeQ refuses its consumers (the ticks wait on the queue), or the rule is not on codeQ: check the control plane's log for the reconciliation warning. An invoker that codeQ refuses logs `cannot consume topic cs.schedule of this installation, retrying:`, as it does when the installation's key names no worker scope ([codeQ](Enabled-Services-codeQ#what-the-scopes-open)).
 - **A new schedule did not run right after it was created.** This is expected. The first tick comes at the first slot of the rule.
@@ -361,7 +361,7 @@ A handful of patterns that come up repeatedly:
 - `0 9-17 * * 1-5` is hourly during business hours, Monday through Friday, evaluated in the schedule's timezone.
 - `0 3 1 * *` is 03:00 local on the first day of every month. Useful for end-of-billing-cycle aggregations.
 - `@daily` is equivalent to `0 0 * * *`. Use cron macros when expressing daily or hourly intent so future readers can read the intent at a glance.
-- `0 0 * * 0` is Sunday midnight. Write Sunday as `0`; codeQ does not accept `7`.
+- `0 0 * * 0` is Sunday midnight. `7` is Sunday too.
 
 Per-second cron is not supported. Sub-minute work must use interval schedules.
 
