@@ -1241,7 +1241,7 @@ Validation (enforced by `schedules.Validate`):
   `400 CS_VALIDATION_FAILED`.
 - `every_seconds` (when interval) must be `1..86400`.
 - `cron` (when cron) must parse with `internal/scheduler.ValidateCron`, and
-  codeQ must accept it as well. codeQ does not accept `7` for Sunday; use `0`.
+  codeQ must accept it as well.
 - `tz` must resolve via `time.LoadLocation` (default `UTC`).
 - `jitter_ms` is `0..3_600_000`.
 - `overlap_policy` is one of `skip` (default), `queue`, `parallel`.

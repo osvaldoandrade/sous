@@ -351,17 +351,18 @@ func TestAPublishThatCodeQRefusesSaysWhy(t *testing.T) {
 
 // An invocation that failed for good is a dead letter on codeQ, which an
 // administrator of the installation's tenant can requeue. codeQ delivers the
-// task again as a first delivery and says nothing of the requeue, so Sous
-// takes it for a delivery of work that is already done: it answers with the
-// stored outcome, and the function does not run again.
-func TestARequeuedDeadLetterIsAnsweredFromItsRecord(t *testing.T) {
+// task again as a first delivery, and keeps on the task how its earlier
+// deliveries ended: Sous reads there that the task was answered as failed
+// and came again, and runs the work again. Here the function fails once and
+// then succeeds, so the requeued task ends completed.
+func TestARequeuedDeadLetterRunsItsWorkAgain(t *testing.T) {
 	in := install(t)
-	name := fmt.Sprintf("broken_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("flaky_%d", time.Now().UnixNano())
 	counter := "e2e:" + name
 	in.create(name, fmt.Sprintf(`export default async function(event, ctx){
   if (event && event.read) return { statusCode: 200, body: String(cs.kv.get(%q) || 0) };
-  cs.kv.incr(%q);
-  throw new Error("it always fails");
+  if (cs.kv.incr(%q) === 1) throw new Error("it fails the first time");
+  return { statusCode: 200, body: "it ran again" };
 }`, counter, counter))
 
 	id := in.invokeAsync(name, map[string]any{})
@@ -376,21 +377,83 @@ func TestARequeuedDeadLetterIsAnsweredFromItsRecord(t *testing.T) {
 	if err := json.Unmarshal(answer, &requeued); err != nil || status != http.StatusOK || requeued.Status != "PENDING" || requeued.Attempts != 0 {
 		t.Fatalf("codeQ answered the requeue with %d %s", status, answer)
 	}
-	// It is delivered again, as the first delivery of a task that has not
-	// failed, and answered as failed again.
 	in.eventually("the requeued task is answered", func() error {
 		code, raw := codeq(t, platform, http.MethodGet, "/tasks/"+request, nil)
 		task = queuedTask{}
-		if err := json.Unmarshal(raw, &task); err != nil || code != http.StatusOK || task.Status != "FAILED" {
+		if err := json.Unmarshal(raw, &task); err != nil || code != http.StatusOK || (task.Status != "COMPLETED" && task.Status != "FAILED") {
 			return fmt.Errorf("%d %s", code, raw)
 		}
 		return nil
 	})
-	if task.Attempts != 1 || task.Deferrals != 0 || task.Location != "DLQ_SET" {
-		t.Fatalf("after the requeue the task is %+v, want it failed again at a first delivery", task)
+	if task.Status != "COMPLETED" || task.Attempts != 1 {
+		t.Fatalf("after the requeue the task is %+v, want it completed at its first delivery", task)
 	}
-	if n := in.count(name); n != 1 {
-		t.Fatalf("the function ran %d times, want 1: a requeued dead letter runs nothing again", n)
+	if n := in.count(name); n != 2 {
+		t.Fatalf("the function ran %d times, want 2: once for the invocation and once for the requeue", n)
+	}
+	// The second run is an attempt of the same invocation, listed under it.
+	var answered struct {
+		Tree struct {
+			Status   string `json:"status"`
+			Children []struct {
+				ActivationID string `json:"activation_id"`
+				Status       string `json:"status"`
+			} `json:"children"`
+		} `json:"tree"`
+	}
+	code, _, raw := in.request(http.MethodGet, in.control+"/v1/tenants/"+in.tenant+"/activations/"+id+"/tree", nil, nil)
+	if err := json.Unmarshal(raw, &answered); err != nil || code != http.StatusOK || answered.Tree.Status != "error" ||
+		len(answered.Tree.Children) != 1 || answered.Tree.Children[0].Status != "success" || answered.Tree.Children[0].ActivationID == id {
+		t.Fatalf("the tree of the invocation: %d %s, want the failed run with the run after the requeue under it", code, raw)
+	}
+
+	// A completed task is no dead letter: codeQ requeues it no more, and the
+	// function does not run a third time.
+	if status, answer := codeq(t, admin, http.MethodPost, "/admin/tasks/"+request+"/requeue", nil); status != http.StatusConflict {
+		t.Fatalf("codeQ answered the requeue of a completed task with %d %s, want 409", status, answer)
+	}
+}
+
+// A dead letter whose function fails again after the requeue is a dead
+// letter again, and nothing runs for it until it is requeued once more.
+func TestARequeuedDeadLetterThatFailsAgainIsADeadLetterAgain(t *testing.T) {
+	in := install(t)
+	name := fmt.Sprintf("broken_%d", time.Now().UnixNano())
+	counter := "e2e:" + name
+	in.create(name, fmt.Sprintf(`export default async function(event, ctx){
+  if (event && event.read) return { statusCode: 200, body: String(cs.kv.get(%q) || 0) };
+  cs.kv.incr(%q);
+  throw new Error("it always fails");
+}`, counter, counter))
+
+	id := in.invokeAsync(name, map[string]any{})
+	platform, admin := codeqTokenOf(t, "SOUS_STACK_PLATFORM_CREDENTIAL"), codeqTokenOf(t, "SOUS_STACK_PLATFORM_ADMIN_CREDENTIAL")
+	request, task := in.taskOf(platform, id, "error")
+	if task.Status != "FAILED" || task.Location != "DLQ_SET" {
+		t.Fatalf("the task of the failed invocation is %+v, want a dead letter", task)
+	}
+	for requeue := 1; requeue <= 2; requeue++ {
+		if status, answer := codeq(t, admin, http.MethodPost, "/admin/tasks/"+request+"/requeue", nil); status != http.StatusOK {
+			t.Fatalf("codeQ answered requeue %d with %d %s", requeue, status, answer)
+		}
+		want := 1 + requeue
+		in.eventually(fmt.Sprintf("the function has run %d times", want), func() error {
+			if n := in.count(name); n != want {
+				return fmt.Errorf("%d runs", n)
+			}
+			return nil
+		})
+		in.eventually("the requeued task is a dead letter again", func() error {
+			code, raw := codeq(t, platform, http.MethodGet, "/tasks/"+request, nil)
+			task = queuedTask{}
+			if err := json.Unmarshal(raw, &task); err != nil || code != http.StatusOK || task.Status != "FAILED" || task.Location != "DLQ_SET" {
+				return fmt.Errorf("%d %s", code, raw)
+			}
+			return nil
+		})
+	}
+	if n := in.count(name); n != 3 {
+		t.Fatalf("the function ran %d times, want 3: once for the invocation and once for each requeue", n)
 	}
 }
 

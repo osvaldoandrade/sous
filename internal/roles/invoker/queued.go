@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -37,7 +38,7 @@ func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req d
 // is neither a failed attempt nor a delivery the queue counts: nothing ran,
 // and the retry policy and the queue count only what did.
 func (e *Executor) runOrRequeue(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
-	outcome, err := e.runWithRetries(ctx, req)
+	outcome, err := e.runWithRetries(ctx, d, req)
 	if !errors.Is(err, invocation.ErrNoRoom) {
 		return outcome, err
 	}
@@ -59,7 +60,14 @@ func (e *Executor) runOrRequeue(ctx context.Context, d messaging.Delivery, req d
 //
 // The last failure is the answer of the message, and a copy goes to the
 // dead-letter topic.
-func (e *Executor) runWithRetries(ctx context.Context, req domain.InvocationRequest) (messaging.Outcome, error) {
+//
+// A message that failed for good is a dead letter of its queue, which an
+// operator can requeue. Its delivery finds the final failure on record, as
+// does the delivery of a message whose answer the queue never got. The queue
+// tells the two apart (messaging.Delivery.Requeued), and for a requeued
+// message the work runs again: its attempts start over, numbered after the
+// ones on record, with the whole policy ahead of them.
+func (e *Executor) runWithRetries(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 	policy := e.retryRules().PolicyOf(req)
 	if policy.MaxAttempts > 1 {
 		// The attempts are counted by their records, so each one is kept,
@@ -68,6 +76,9 @@ func (e *Executor) runWithRetries(ctx context.Context, req domain.InvocationRequ
 		req.Trigger.Sampling = &domain.SamplingPolicy{Mode: domain.SamplingModeAlways}
 	}
 	var history []domain.DLQAttemptRecord
+	// before is the number of the last attempt of the runs that a requeue
+	// ended, and run counts the runs, the first being 1.
+	before, run := 0, 1
 	for attempt := 1; ; attempt++ {
 		current := invocation.Attempt(req, attempt, namedID)
 		result, ran, err := e.execute(ctx, current)
@@ -91,15 +102,75 @@ func (e *Executor) runWithRetries(ctx context.Context, req domain.InvocationRequ
 		}
 		code, message := invocation.Failure(result)
 		history = append(history, domain.DLQAttemptRecord{Attempt: attempt, ActivationID: current.ActivationID, DurationMS: result.DurationMS, ErrorCode: code, ErrorMessage: message})
-		if !invocation.Repeats(policy, current.Trigger.Type, result, attempt) {
-			e.deadLetter(ctx, req, policy, history)
+		if !invocation.Repeats(policy, current.Trigger.Type, result, attempt-before) {
+			if !ran && e.runsAgain(ctx, d, req, attempt) {
+				before, run = attempt, run+1
+				continue
+			}
+			e.deadLetter(ctx, req, policy, history, run)
 			return messaging.Outcome{Failed: true, Reason: cmp.Or(message, code, "the function failed"), Result: result}, nil
 		}
 		if ran {
-			e.retryLater(ctx, req, current, policy, attempt, code)
-			return messaging.Outcome{RetryAfter: invocation.Backoff(policy, attempt, defaultRand{})}, nil
+			e.retryLater(ctx, req, current, policy, attempt-before, code)
+			return messaging.Outcome{RetryAfter: invocation.Backoff(policy, attempt-before, defaultRand{})}, nil
 		}
 		// The attempt belongs to an earlier delivery. The next one is due.
+	}
+}
+
+// runsAgain reports whether the work of req goes on after its attempt last,
+// whose final failure a delivery found on record.
+//
+// It does when a later attempt is known: a run began after a requeue, and
+// this delivery continues it. Otherwise it does when the queue says that the
+// message was requeued. The attempt that is due is then listed under the
+// first one before it runs, so that the run is known from here on: the queue
+// says "requeued" only until a delivery after the requeue ends, and one that
+// finds no room goes back without leaving a record.
+//
+// Whatever cannot be read counts as "no": the stored failure is then the
+// answer, which keeps a function from running twice for a message that was
+// not requeued.
+func (e *Executor) runsAgain(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest, last int) bool {
+	next := invocation.Attempt(req, last+1, namedID).ActivationID
+	children, err := e.store.GetActivationChildren(ctx, req.Tenant, req.ActivationID)
+	if err != nil {
+		e.warn(ctx, "cannot read the attempts of activation "+req.ActivationID+" to see whether its work was requeued: "+err.Error())
+		return false
+	}
+	if slices.Contains(children, next) {
+		return true
+	}
+	// An attempt whose link could not be written is still on record.
+	if _, err := e.store.GetActivation(ctx, req.Tenant, next); err == nil {
+		return true
+	}
+	if d.Requeued == nil {
+		return false
+	}
+	requeued, err := d.Requeued(ctx)
+	if err != nil {
+		e.warn(ctx, "cannot ask the queue whether the work of activation "+req.ActivationID+" was requeued, and answer with its stored failure: "+err.Error())
+		return false
+	}
+	if !requeued {
+		return false
+	}
+	if err := e.store.AppendActivationChild(ctx, req.Tenant, req.ActivationID, next, e.activationTTL()); err != nil {
+		e.warn(ctx, "failed to list the attempt of requeued work under its first attempt: "+err.Error())
+	}
+	if e.logger != nil {
+		e.logger.Info(ctx, "requeued work runs again tenant="+req.Tenant+
+			" activation_id="+req.ActivationID+
+			" attempt="+strconv.Itoa(last+1))
+	}
+	return true
+}
+
+// warn logs a warning when the executor has a logger.
+func (e *Executor) warn(ctx context.Context, message string) {
+	if e.logger != nil {
+		e.logger.Warn(ctx, message)
 	}
 }
 
@@ -127,8 +198,10 @@ func (e *Executor) linkAttempt(ctx context.Context, first, attempt domain.Invoca
 
 // deadLetter publishes what is known about work that failed for good. The
 // message is named after the request, so publishing it again, when the
-// failed message itself is delivered again, adds nothing.
-func (e *Executor) deadLetter(ctx context.Context, req domain.InvocationRequest, policy domain.RetryPolicy, history []domain.DLQAttemptRecord) {
+// failed message itself is delivered again, adds nothing. Work that was
+// requeued and failed for good again has a letter for that run too, named
+// after the request and the run.
+func (e *Executor) deadLetter(ctx context.Context, req domain.InvocationRequest, policy domain.RetryPolicy, history []domain.DLQAttemptRecord, run int) {
 	if e.retryMetrics != nil {
 		e.retryMetrics.incDLQ()
 	}
@@ -148,7 +221,11 @@ func (e *Executor) deadLetter(ctx context.Context, req domain.InvocationRequest,
 		LastSeenAtMS:     e.clock().UnixMilli(),
 		Attempts:         history,
 	}
-	if err := e.broker.PublishDLQInvoke(ctx, req.Tenant, policy.DLQTopic, "dlq_"+req.RequestID, envelope); err != nil && e.logger != nil {
+	name := "dlq_" + req.RequestID
+	if run > 1 {
+		name += "_" + strconv.Itoa(run)
+	}
+	if err := e.broker.PublishDLQInvoke(ctx, req.Tenant, policy.DLQTopic, name, envelope); err != nil && e.logger != nil {
 		e.logger.Error(ctx, "dead-letter publish failed tenant="+req.Tenant+" err="+err.Error())
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/adminclient"
 	codeq "github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
+	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -187,6 +188,129 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 	case again := <-got:
 		t.Fatalf("the invocation was queued twice: another delivery %+v", again)
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// A delivery says whether its task was answered as failed and requeued since,
+// as an operator requeues a dead letter: codeQ keeps how the deliveries of a
+// task ended, across the requeue too. It says so until a delivery after the
+// requeue ends in another way than by going back unused.
+func TestADeliveryKnowsWhetherItsTaskWasRequeued(t *testing.T) {
+	for name, changes := range map[string][]setup{"streams": nil, "HTTP": {overHTTP}} {
+		t.Run(name, func(t *testing.T) {
+			tenant := tenantOf(t, "platform")
+			p := newProvider(t, tenant, nil, changes...)
+			producer, admin := operator(t, tenant)
+			ctx := within(t, 60*time.Second)
+			// codeQ has one task for an ID, whoever its tenant is.
+			id := "req_again_" + strings.ToLower(name)
+			if err := p.PublishInvocation(ctx, domain.InvocationRequest{RequestID: id, Tenant: "acme", ActivationID: "a1"}); err != nil {
+				t.Fatal(err)
+			}
+			type seen struct {
+				number, deferrals int
+				requeued          bool
+			}
+			got := make(chan seen, 16)
+			deliveries := 0 // of the one worker
+			consuming(t, func(ctx context.Context) error {
+				return p.ConsumeInvocations(ctx, 1, func(ctx context.Context, d messaging.Delivery, _ domain.InvocationRequest) (messaging.Outcome, error) {
+					requeued, err := d.Requeued(ctx)
+					if err != nil {
+						t.Errorf("delivery %d of the task could not ask whether it was requeued: %v", deliveries+1, err)
+					}
+					deliveries++
+					got <- seen{d.Number, d.Deferrals, requeued}
+					switch deliveries {
+					case 1, 4:
+						return messaging.Outcome{RetryAfter: time.Millisecond}, nil
+					case 3:
+						return messaging.Outcome{Defer: time.Millisecond}, nil
+					default:
+						return messaging.Outcome{Failed: true, Reason: "the function failed"}, nil
+					}
+				})
+			})
+			expect := func(want ...seen) {
+				t.Helper()
+				for _, w := range want {
+					if g := await(t, got, "delivery"); g != w {
+						t.Fatalf("a delivery was number %d after %d returns, requeued %v; want %+v", g.number, g.deferrals, g.requeued, w)
+					}
+				}
+				if record, err := producer.WaitResult(ctx, id); !errors.Is(err, producerclient.ErrNotCompleted) || record.Status != codeq.StatusFailed {
+					t.Fatalf("the result of the task = %+v, %v", record, err)
+				}
+			}
+			// A delivery that follows one whose work is to run again is not
+			// one of a requeued task.
+			expect(seen{1, 0, false}, seen{2, 0, false})
+			if _, err := admin.RequeueTask(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			// codeQ counts the deliveries of a requeued task from one again.
+			// The task counts as requeued while its deliveries go back
+			// unused, and no longer once one of them ended otherwise.
+			expect(seen{1, 0, true}, seen{1, 1, true}, seen{2, 1, false})
+		})
+	}
+}
+
+// The consumer of a tenant's topic asks with the tenant's own API key, which
+// names the scopes of a consumer and no other.
+func TestADeliveryOfATenantsTopicKnowsWhetherItsTaskWasRequeued(t *testing.T) {
+	platformTenant, acme := tenantOf(t, "platform"), tenantOf(t, "acme")
+	p := newProvider(t, platformTenant, []string{acme})
+	producer, admin := operator(t, acme)
+	ctx := within(t, 60*time.Second)
+	if err := p.Publish(ctx, "orders", acme, "OrderCreated", map[string]any{"id": 7}); err != nil {
+		t.Fatal(err)
+	}
+	type seen struct {
+		id       string
+		number   int
+		requeued bool
+	}
+	got := make(chan seen, 4)
+	consuming(t, func(ctx context.Context) error {
+		return p.ConsumeTopic(ctx, acme, "orders", 1, func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+			requeued, err := d.Requeued(ctx)
+			if err != nil {
+				t.Errorf("the delivery could not ask whether its task was requeued: %v", err)
+			}
+			got <- seen{d.ID, d.Number, requeued}
+			return messaging.Outcome{Failed: true, Reason: "the function failed"}, nil
+		})
+	})
+	first := await(t, got, "delivery")
+	if first.number != 1 || first.requeued {
+		t.Fatalf("the first delivery = %+v", first)
+	}
+	if record, err := producer.WaitResult(ctx, first.id); !errors.Is(err, producerclient.ErrNotCompleted) || record.Status != codeq.StatusFailed {
+		t.Fatalf("the result of the task = %+v, %v", record, err)
+	}
+	if _, err := admin.RequeueTask(ctx, first.id); err != nil {
+		t.Fatal(err)
+	}
+	if again := await(t, got, "delivery after the requeue"); again != (seen{first.id, 1, true}) {
+		t.Fatalf("the delivery after the requeue = %+v", again)
+	}
+}
+
+// A delivery whose task codeQ does not show cannot tell, and says why.
+func TestADeliveryThatCannotAskCodeQSaysSo(t *testing.T) {
+	tenant := tenantOf(t, "platform")
+	p := newProvider(t, tenant, nil)
+	d := p.delivery(platform, messaging.Envelope{}, workerclient.Task{ID: "req_unknown"})
+	requeued, err := d.Requeued(within(t, 30*time.Second))
+	if requeued || err == nil || !strings.Contains(err.Error(), "read the deliveries of task req_unknown") {
+		t.Fatalf("a task that codeQ does not have: requeued = %v, %v", requeued, err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if requeued, err := d.Requeued(within(t, 30*time.Second)); requeued || codeOf(err) != cserrors.CSCodeQUnavailable {
+		t.Fatalf("after the driver closed: requeued = %v, %v", requeued, err)
 	}
 }
 
@@ -446,7 +570,15 @@ func TestSchedules(t *testing.T) {
 	if err := p.PutSchedule(ctx, messaging.Schedule{Name: "acme-bad", Rule: "every now and then", Tenant: "acme"}); codeOf(err) != cserrors.CSValidationFailed {
 		t.Fatalf("a rule that is none = %v", err)
 	}
-	for _, name := range []string{"acme-nightly", "acme-nightly", "acme-paused", "acme-old"} {
+	// codeQ takes 7 for Sunday, as Sous's own check of a rule does, and says
+	// in its own words why it refuses a rule of six fields.
+	if err := p.PutSchedule(ctx, messaging.Schedule{Name: "acme-sunday", Rule: "0 0 * * 7", Paused: true, Tenant: "acme"}); err != nil {
+		t.Fatalf("a rule with 7 for Sunday = %v", err)
+	}
+	if err := p.PutSchedule(ctx, messaging.Schedule{Name: "acme-six", Rule: "* * * * * *", Tenant: "acme"}); codeOf(err) != cserrors.CSValidationFailed || !strings.Contains(err.Error(), "expected exactly 5 fields, found 6") {
+		t.Fatalf("a rule of six fields = %v", err)
+	}
+	for _, name := range []string{"acme-nightly", "acme-nightly", "acme-paused", "acme-old", "acme-sunday"} {
 		if err := p.DeleteSchedule(ctx, name); err != nil {
 			t.Fatalf("delete %s: %v", name, err)
 		}
