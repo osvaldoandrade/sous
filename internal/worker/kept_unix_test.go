@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
@@ -26,12 +27,24 @@ func (c *keptCache) first(function string) *process {
 	return entry.w
 }
 
-// fakeClock is a clock that moves only when told to.
-type fakeClock struct{ now time.Time }
+// fakeClock is a clock that moves only when told to. A pool reads it from
+// its own goroutines while the test moves it.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
 
-func (c *fakeClock) Now() time.Time { return c.now }
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
 
-func (c *fakeClock) advance(d time.Duration) { c.now = c.now.Add(d) }
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
 
 // A function gets the process it put aside last; the one that waited longest
 // of all makes room when the cache is full, whichever function it ran.
@@ -62,7 +75,7 @@ func TestTheKeptCacheHandsOutTheLastAndEvictsTheOldest(t *testing.T) {
 	}
 
 	// Retiring takes what waited since before the cutoff, and what is gone.
-	retired := cache.retire(clock.now.Add(-time.Second), func(w *process) bool { return w == c1 })
+	retired := cache.retire(clock.Now().Add(-time.Second), func(w *process) bool { return w == c1 })
 	if len(retired) != 2 || cache.size() != 0 || cache.take("b") != nil || cache.take("c") != nil {
 		t.Fatalf("retired %v, %d left", retired, cache.size())
 	}

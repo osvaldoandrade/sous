@@ -130,6 +130,12 @@ type Config struct {
 	// Stopped is told of every invocation that ended without an answer
 	// from its process, and why.
 	Stopped func(reason string)
+
+	// now is the clock the pool counts by: the fresh processes taken in each
+	// second, and how long a kept process has waited. Nil means time.Now. A
+	// test sets it, so that the time its processes take to start does not
+	// pass for the pool.
+	now func() time.Time
 }
 
 // Job is one invocation.
@@ -170,7 +176,9 @@ type Pool struct {
 	// starting bounds how many processes are being started at once.
 	starting chan struct{}
 	// sizer says how many spare processes to keep ready.
-	sizer     *spareSizer
+	sizer *spareSizer
+	// now is the clock of the pool (Config.now).
+	now       func() time.Time
 	closed    chan struct{}
 	closeOnce sync.Once
 	helpers   sync.WaitGroup
@@ -193,6 +201,10 @@ func New(cfg Config) (*Pool, error) {
 		}
 		command = []string{self}
 	}
+	now := cfg.now
+	if now == nil {
+		now = time.Now
+	}
 	p := &Pool{
 		cfg:      cfg,
 		command:  command,
@@ -200,7 +212,8 @@ func New(cfg Config) (*Pool, error) {
 		kick:     make(chan struct{}, 1),
 		starting: make(chan struct{}, max(2, goruntime.NumCPU())),
 		closed:   make(chan struct{}),
-		kept:     newKeptCache(cfg.Keep, time.Now),
+		now:      now,
+		kept:     newKeptCache(cfg.Keep, now),
 	}
 	if p.cfg.KeptIdle <= 0 {
 		p.cfg.KeptIdle = DefaultKeptIdle
@@ -292,7 +305,7 @@ func (p *Pool) retire() {
 			return
 		case <-ticker.C:
 		}
-		for _, w := range p.kept.retire(time.Now().Add(-p.cfg.KeptIdle), gone) {
+		for _, w := range p.kept.retire(p.now().Add(-p.cfg.KeptIdle), gone) {
 			w.stop()
 		}
 		p.trimSpares()
@@ -302,7 +315,7 @@ func (p *Pool) retire() {
 // trimSpares ends spare processes until no more wait than the pool wants
 // ready.
 func (p *Pool) trimSpares() {
-	for len(p.spares) > p.sizer.want(time.Now()) {
+	for len(p.spares) > p.sizer.want(p.now()) {
 		select {
 		case w := <-p.spares:
 			w.stop()
@@ -337,7 +350,7 @@ func (p *Pool) fill() {
 			return
 		case <-p.kick:
 		}
-		for len(p.spares) < p.sizer.want(time.Now()) {
+		for len(p.spares) < p.sizer.want(p.now()) {
 			select {
 			case <-p.closed:
 				return
@@ -380,7 +393,7 @@ func (p *Pool) take(ctx context.Context, function string) (w *process, how strin
 	}
 	// The invocation needs a fresh process: the spares follow how many did
 	// lately.
-	p.sizer.took(time.Now())
+	p.sizer.took(p.now())
 	for {
 		select {
 		case w := <-p.spares:
