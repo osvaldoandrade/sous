@@ -1,3 +1,15 @@
+{{- /*
+networkPolicy.mode says what the chart does: open allows all traffic, none
+leaves the policies to the operator, and restricted allows into each pod only
+what networkPolicy names. Kubernetes adds policies together, so the open one
+is not rendered beside the others.
+*/ -}}
+{{- $policy := .Values.networkPolicy | default dict }}
+{{- $mode := $policy.mode | default "open" }}
+{{- if not (has $mode (list "open" "restricted" "none")) }}
+{{- fail (printf "networkPolicy.mode is open, restricted or none, not %q" $mode) }}
+{{- end }}
+{{- if eq $mode "open" }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -12,3 +24,53 @@ spec:
     - {}
   egress:
     - {}
+{{- else if eq $mode "restricted" }}
+{{- $from := $policy.from | default dict }}
+{{- $metricsPort := include "code-sous.metricsPort" . }}
+{{- $callers := list }}
+{{- range $app := list "cs-control" "cs-http-gateway" "cs-cadence-poller" }}
+{{- $callers = append $callers (dict "podSelector" (dict "matchLabels" (dict "app" $app))) }}
+{{- end }}
+{{- $pods := list
+  (dict "name" "cs-control" "port" .Values.service.control "replicas" .Values.replicas.control "from" $from.control)
+  (dict "name" "cs-http-gateway" "port" .Values.service.httpGateway "replicas" .Values.replicas.httpGateway "from" $from.httpGateway)
+  (dict "name" "cs-invoker-pool" "port" .Values.service.invokerPool "replicas" .Values.replicas.invokerPool "from" $callers)
+  (dict "name" "cs-cadence-poller" "port" .Values.service.cadencePoller "replicas" .Values.replicas.cadencePoller "from" list)
+}}
+{{- range $pod := $pods }}
+{{- if gt (int $pod.replicas) 0 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $pod.name }}
+  namespace: {{ $.Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $pod.name }}
+  policyTypes:
+    - Ingress
+  {{- /* A rule whose from is empty would allow everyone: it is left out. */}}
+  {{- if or $pod.from $from.metrics }}
+  ingress:
+    {{- with $pod.from }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: {{ $pod.port }}
+          protocol: TCP
+    {{- end }}
+    {{- with $from.metrics }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: {{ $metricsPort | default $pod.port }}
+          protocol: TCP
+    {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

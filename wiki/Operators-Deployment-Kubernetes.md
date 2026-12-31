@@ -69,7 +69,7 @@ On your machine you need `helm`, `kubectl` and a checkout of the repository.
 | ConfigMap `cs-config` | The server's configuration, mounted in every pod at `/etc/code-sous` |
 | PodDisruptionBudgets | One for each Deployment, with `minAvailable: 1` |
 | HorizontalPodAutoscalers | `cs-http-gateway` and `cs-invoker-pool` |
-| NetworkPolicy `code-sous-default` | Allows all traffic. [Replace it](#restrict-network-traffic) in production |
+| NetworkPolicy `code-sous-default` | Allows all traffic. [Restrict it](#restrict-network-traffic) in production |
 
 The Deployments differ only in the `--roles` argument, the port and the number of replicas:
 
@@ -283,7 +283,41 @@ The Services are ClusterIP and the chart has no Ingress. To receive outside traf
 
 ## Restrict network traffic
 
-The chart's NetworkPolicy, `code-sous-default`, selects every pod and allows all traffic in and out. Kubernetes adds policies together, so a stricter policy beside it has no effect. Replace `templates/networkpolicy.yaml`, on a cluster whose network provider enforces policies.
+The value `networkPolicy.mode` chooses the policies of the chart. They work only on a cluster whose network provider enforces them.
+
+| Mode | What the chart creates |
+|---|---|
+| `open`, the default | One policy, `code-sous-default`, that allows all traffic in and out |
+| `restricted` | One policy for each Deployment, that allows in only what you name. Outgoing traffic stays open |
+| `none` | Nothing. Apply your own policies |
+
+Kubernetes adds policies together, so a stricter policy beside `code-sous-default` has no effect: leave the mode `open` first.
+
+With `restricted`, name who reaches each port:
+
+```yaml
+networkPolicy:
+  mode: restricted
+  from:
+    httpGateway:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+    control:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: platform
+    metrics:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+```
+
+- An empty list lets nobody in. All three are empty by default.
+- The invoker takes calls from the other Sous pods without being named.
+- Set `server.metrics.addr` in `config` as well. Without it, the peers in `metrics` reach the whole port of each role, because `/metrics` is on it.
+
+To restrict outgoing traffic too, add your own egress policies beside `restricted`, or use `none`. These tables list what Sous needs.
 
 **Ingress to allow:**
 
@@ -293,7 +327,7 @@ The chart's NetworkPolicy, `code-sous-default`, selects every pod and allows all
 | `cs-invoker-pool`, port 8082 | `cs-control`, `cs-http-gateway` and `cs-cadence-poller` |
 | `cs-control`, `cs-cadence-poller` | The platform's namespace only |
 
-Prometheus also needs the port of each pod.
+Prometheus also needs the port of `server.metrics.addr` on each pod or, without that setting, the port of each role.
 
 **Egress to allow:**
 
@@ -394,7 +428,7 @@ Run each in its own namespace, with a Service the Sous pods can reach. The chart
 
 ## Observe
 
-- **Metrics:** every pod serves Prometheus metrics at `/metrics` on its one port. The chart has no ServiceMonitor or PodMonitor, so add one for each Deployment.
+- **Metrics:** every pod serves Prometheus metrics at `/metrics` on the port of its role. With `server.metrics.addr` in `config`, only that port serves them, and the chart names it `metrics` on every pod. The chart has no ServiceMonitor or PodMonitor. Add a PodMonitor for each Deployment.
 - **Logs:** every pod writes JSON lines to standard output.
 - **Traces:** off by default. To turn them on, set `server.tracing.endpoint` to an OTLP/gRPC receiver. See [Tracing](Operators-Observability#tracing). Even without tracing, the gateway copies a request's W3C `traceparent` header into the activation's trigger.
 
