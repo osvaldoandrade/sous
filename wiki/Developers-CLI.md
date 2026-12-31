@@ -285,7 +285,7 @@ Both upload `manifest.json`, the runtime's entry file and the files that the man
 
 | Flag | Meaning |
 |---|---|
-| `--alias` | Point this alias at the new version |
+| `--alias` | Point this alias at the new version. It also requires the action `cs:function:alias:set` |
 | `--invoke-http-roles`, `--invoke-schedule-roles`, `--invoke-cadence-roles` | Who may call the version through each kind of trigger. Without roles, nobody can |
 | `--timeout-ms`, `--memory-mb`, `--max-concurrency` | Limits. Default: the manifest's |
 | `--env NAME=VALUE` | A variable. Repeat it for more |

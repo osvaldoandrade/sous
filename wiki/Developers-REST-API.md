@@ -462,7 +462,7 @@ Request body (`PublishVersionRequest`):
 | Field | When you leave it out | Meaning |
 |---|---|---|
 | `draft_id` | Required | The draft to publish |
-| `alias` | No alias moves | The alias to point at the new version |
+| `alias` | No alias moves | The alias to point at the new version. It also requires the action `cs:function:alias:set` |
 | `config.timeout_ms` | The manifest's `limits` | How long a run can take: 1 to 900000 |
 | `config.memory_mb` | The manifest's `limits` | Memory of a run: 16 to 4096 |
 | `config.max_concurrency` | The manifest's `limits` | Runs at the same time: 1 to 100 |
@@ -515,7 +515,7 @@ Errors:
 | 400 | `CS_VALIDATION_MANIFEST_INVALID` | The manifest breaks a rule. The message names the field |
 | 400 | `CS_SIGNATURE_MISSING` | A signature is required and there is none |
 | 400 | `CS_SIGNATURE_INVALID` | The header is not `<kid>:<base64>`, the key is not the active one or was revoked, or the signature does not verify |
-| 403 | `CS_AUTHZ_DENIED` | The manifest names a Cadence domain that is not one of the tenant's (`cs_cadence_poller.tenant_domains`) |
+| 403 | `CS_AUTHZ_DENIED` | The request names an `alias` and the token lacks `cs:function:alias:set`; or the manifest names a Cadence domain that is not one of the tenant's (`cs_cadence_poller.tenant_domains`) |
 | 404 | `CS_NOT_FOUND` | The function does not exist or is deleted, also when the delete comes during the publish; or the draft does not exist or is gone |
 | 404 | `CS_SIGNATURE_KEY_NOT_FOUND` | You sent a signature and the tenant has no key yet |
 | 409 | `CS_IDEMPOTENCY_CONFLICT` | The draft was already published with other code or configuration |
