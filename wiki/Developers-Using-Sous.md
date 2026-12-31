@@ -1,181 +1,165 @@
 # Developers: Using Sous
 
-A developer who has never touched Sous before tends to ask the same opening questions: where does a function live, who is allowed to invoke it, and how does the platform decide which version actually runs when a request shows up.
+Three questions come up the first time you use Sous: where does a function live, who may call it, and which version runs? The answers are its address, the caller's identity and the alias. Read this page before or right after your first publish in [Getting Started](Developers-Getting-Started).
 
-Those three questions map cleanly onto three concepts the platform makes explicit — the resource address, the principal, and the alias — and the rest of the developer experience is built on top of them.
+## The model in one example
 
-This page explains the mental model. It does not enumerate every CLI flag, every REST verb, or every header on the HTTP invoke endpoint; the canonical references for those are [Developers CLI](Developers-CLI), [Developers REST API](Developers-REST-API), and [HTTP Invoke Path](Event-Sources-HTTP).
+```bash
+cs fn deploy reconcile --alias staging --invoke-http-roles cs:function:invoke:api
+cs invoke reconcile@staging --data '{"order_id":"o_42"}'
+cs alias set reconcile prod 1
+```
 
-What this page does is give a developer the lens through which those references make sense.
+1. The first command publishes the directory `reconcile` as **version** 1 of the **function** `reconcile`, and points the **alias** `staging` at it. It also says which role may call the version.
+2. The second calls whatever version `staging` points at. Sous records the run as an **activation**: its status, its result and its log.
+3. The third releases version 1 to production, by pointing `prod` at it. Nothing is uploaded again.
 
-## The addressing model
+## Where a function lives
 
-Every artifact in Sous lives under a hierarchical path that mirrors how teams already think about service ownership. Reading from the root toward the leaves:
+Every function belongs to a **tenant** and a **namespace**, and its URL names both. A tenant is the owner and the isolation boundary. Tikti creates tenants; Sous does not. A namespace groups the tenant's functions under a name you choose.
 
-- `/v1/tenants/{tenant}` identifies a billing and isolation boundary. Tenants are issued by Tikti and never assigned by Sous itself.
-- `/v1/tenants/{tenant}/namespaces/{namespace}` groups related functions under a name the team chose (`payments`, `growth`, `internal-tools`). Namespaces have no implicit hierarchy; they are flat under their tenant.
-- `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}` is the function record. A function is a long-lived logical name whose body — code, manifest, limits — is replaced by publishing a new version.
-- `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}/versions/{n}` is an immutable published artifact. Once `n` exists, its code and `manifest.json` cannot be modified. There is no route that reads a version by number: reading the function returns its latest version, and `.../versions/{n}/sbom` returns the SBOM of version `n`.
-- `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}/aliases/{alias}` is a mutable pointer to a version. Production traffic typically targets aliases like `prod` or `staging`, not raw version numbers.
-- `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}/draft` is the transient upload bucket. Drafts have a TTL configured by `cs_control.limits.draft_ttl_seconds` in `config.example.yaml`; once promoted to a version they are marked as consumed and expire.
+These paths start with `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}`:
 
-The HTTP invoke path uses a slightly different prefix that omits the lifecycle verbs and exposes only the public surface: `/v1/web/{tenant}/{namespace}/{function}/{ref}`, where `ref` is either an alias or a numeric version.
+| Path | What it is |
+|---|---|
+| (the path itself) | The function. Reading it returns its latest version and its aliases |
+| `/draft` | Where you upload a draft |
+| `/versions/{n}` | Version `n`. It never changes |
+| `/versions/{n}/sbom` | The version's SBOM, the list of what its bundle holds |
+| `/aliases/{alias}` | An alias: a pointer to a version, which you can move |
 
-This is the surface served by the HTTP gateway, the `gateway` role of `cs-server`. It is defined in `internal/roles/gateway/main.go` and described in [HTTP](Event-Sources-HTTP).
+You call a function over HTTP at a shorter address, on the HTTP gateway:
 
-Two consequences follow from this layout.
+```text
+/v1/web/{tenant}/{namespace}/{function}/{ref}
+```
 
-First, the tenant boundary is part of every URL, so an authorization mistake at the gateway cannot silently leak across tenants — the address itself disagrees with the principal.
+`{ref}` is an alias or a version number. [HTTP](Event-Sources-HTTP) describes this route, and [REST API](Developers-REST-API) all the others.
 
-Second, because aliases are versioned pointers rather than copy-on-write clones, a rollback is a single PUT against the alias resource, not a re-upload or a redeploy.
+### Choose a namespace
 
-## Identities come from Tikti
+Namespaces are flat, and Sous gives their names no meaning. Two layouts are common:
 
-Sous never issues credentials. Every principal that calls a control-plane endpoint or an invoke endpoint carries an access token from Tikti, which the server verifies with Tikti's published signing keys.
+- **One per area of the product:** `payments`, `notifications`, with the environment in the alias: `reconcile@staging`, `reconcile@prod`.
+- **One per environment:** `payments-dev`, `payments-prod`, with aliases left for trying new versions.
 
-The claims are documented in [IAM with Tikti](Enabled-Services-Tikti-IAM), but the load-bearing fields of the resulting principal are simple:
+A name has 3 to 64 characters: lowercase letters, digits, `_` and `-`, starting with a letter. The CLI uses `default` unless you pass `--namespace <name>` or set `CS_NAMESPACE`. Limits apply per tenant and per function, not per namespace: see [Capacity and Limits](Operators-Capacity-and-Limits).
 
-- `sub` — the subject identifier that ends up on every activation record for audit.
-- `tenant` — the tenant the principal belongs to; it must match the `{tenant}` segment of the request URL.
-- `roles[]` — the role names the principal carries: the scopes of the token and the entries of its `roles` claim. For a token of an API key these are actions such as `cs:function:invoke:http`. The service principals that schedules and the Cadence poller invoke as carry fixed roles (`role:worker`, `role:cadence`).
+## Who may call it
 
-### The CLI surface
+Every request carries an access token from [Tikti](Enabled-Services-Tikti-IAM). Sous verifies it and reads the caller, the **principal**, from it:
 
-`cs auth login` exchanges a Tikti API key of the tenant for an access token, asks the control plane whether it accepts that token, and then stores the profile: the API URL and the tenant in `config.json`, the token and the key in `credentials.json`, both under the user's configuration directory, `$XDG_CONFIG_HOME/sous/` on Linux. Every subsequent `cs` invocation builds its request URL from the stored tenant and attaches the stored token as a `Bearer` header. A token of an API key lasts ten minutes; the CLI replaces one that is about to expire before it sends a request.
+| Field | What it is |
+|---|---|
+| `sub` | Who the caller is. For an API key it is `apikey:<key id>` |
+| `tenant` | The caller's tenant. It must be the tenant in the URL |
+| `roles[]` | The token's scopes and the entries of its `roles` claim. For an API key these are actions such as `cs:function:invoke:http` |
 
-The CLI does not verify the token. The control plane does, and the tenant the CLI stores is the one the control plane read from the token. The CLI is in `internal/cli`, a shell over the Go SDK in `client`, and keeps its profiles with `internal/cli/profile`.
+A call to a function passes three checks:
 
-### The REST surface
+1. The tenant in the URL is the token's tenant.
+2. The token grants the action: `cs:function:invoke:http` on the gateway, `cs:function:invoke:api` on the control plane.
+3. The caller has one of the roles in the version's `authz.invoke_http_roles[]`. A version published without any accepts nobody.
 
-The control plane verifies the token of every request before touching the database. The action map (`cs:function:publish`, `cs:function:alias:set`, and so on) is enumerated under [IAM with Tikti](Enabled-Services-Tikti-IAM).
+Requests that manage functions pass the first two, each with its own action, such as `cs:function:publish` or `cs:function:alias:set`. [Functions: roles and capabilities](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities) explains the role lists.
 
-If the token is missing, invalid or expired, the control plane refuses the request with a `CS_AUTHN_*` code (HTTP 401); if it is valid but the principal's roles do not authorize the action, the control plane refuses with `CS_AUTHZ_DENIED` (HTTP 403).
+When Sous refuses a request, the code says which check failed:
 
-### The HTTP invoke surface
+| Response | Cause |
+|---|---|
+| `401 CS_AUTHN_*` | The token is missing, invalid or expired |
+| `403 CS_AUTHZ_RESOURCE_MISMATCH` | The URL names a tenant that is not the token's |
+| `403 CS_AUTHZ_DENIED` | The token does not grant the action. Also: a worker binding or a manifest names a Cadence domain that the tenant does not own |
+| `403 CS_AUTHZ_ROLE_MISSING` | The caller has none of the roles the version lists |
 
-The HTTP gateway validates the same token, then checks that the principal's roles intersect the function version's `authz.invoke_http_roles[]` allowlist before it hands the invocation to an invoker.
+### What each trigger does with the caller
 
-A version published with an empty HTTP role allowlist is unreachable through the gateway by design; this is documented under [Functions: roles and capabilities](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities).
+| Trigger | Runs as | Role list of the version | Path |
+|---|---|---|---|
+| HTTP request to the gateway | The caller | `authz.invoke_http_roles[]` | Straight to an invoker; the caller waits |
+| `cs invoke` | The caller | `authz.invoke_http_roles[]` | Straight to an invoker; the caller waits |
+| `cs invoke --async` | The caller | `authz.invoke_http_roles[]` | Queued on `cs.invoke`; returns `202` with the activation ID |
+| Schedule | `sp:cs-scheduler`, with the roles `role:worker` and `sp:cs-scheduler` | `authz.invoke_schedule_roles[]` | codeQ queues each tick; an invoker takes it |
 
-A developer who keeps the addressing model and the principal model side by side will find very few authorization surprises. If a request is refused with a `CS_AUTHZ_*` code (HTTP 403), the code says which of three it is: `CS_AUTHZ_RESOURCE_MISMATCH` for a tenant in the URL that is not the token's, `CS_AUTHZ_DENIED` for an action the token does not grant, or for a worker binding of a Cadence domain that the tenant does not own, and `CS_AUTHZ_ROLE_MISSING` for a caller that holds none of the roles on the version's allowlist.
+The function reads the caller's `sub` and roles in `ctx.principal`. When a schedule calls a version that does not allow it, the tick is skipped and the function does not run.
 
-## Choosing a namespace
+Cadence tasks use `authz.invoke_cadence_roles[]` and the role `role:cadence`: see [Cadence Activities](Event-Sources-Cadence-Activities).
 
-A namespace is a soft grouping that helps a team navigate its own functions. Quotas are not kept per namespace: the limits of the gateway and the invoker are per tenant and per function (described under [Capacity and Limits](Operators-Capacity-and-Limits)). Sous does not enforce any opinion about how namespaces map to teams, environments, or deployment units; the convention is whatever the tenant agrees on internally.
+## Which version runs
 
-A common pattern is one namespace per bounded context (`payments`, `notifications`, `audit`) with environments distinguished by alias (`reconcile@staging`, `reconcile@prod`).
+You release every change in the same three steps: draft, version, alias.
 
-Another pattern is one namespace per environment (`payments-dev`, `payments-prod`) with aliases reserved for canary slicing. Either pattern works, because Sous treats the namespace segment as opaque after authorization is resolved.
+### Draft
 
-The CLI default namespace is `default`. A developer can override it on any subcommand with `--namespace <name>` or by exporting it into a shell alias.
+A **draft** is a temporary upload of the function's files: `manifest.json`, the entry file of its runtime (`function.js`, `function.py` or `module.wasm`) and the files its imports name. Sous gives it an ID, `drf_...`, and the hash of its content. It checks the manifest when you publish the draft, not when you upload it.
 
-## Publishing a draft
+Each upload creates another draft. A draft expires after `cs_control.limits.draft_ttl_seconds`, 24 hours by default.
 
-The lifecycle a developer walks every time they ship a change is the same: draft, publish, alias.
+### Version
 
-### Drafts are temporary
+A **version** is a published draft, with its limits, role lists, variables and the names of its secrets. It never changes. To change anything, publish again; the number goes up by itself.
 
-A **draft** is a temporary upload pinned to a function name. `cs publish <name> .` first reads `manifest.json` and the entry file of the runtime the manifest names (`function.js`, `function.py` or `module.wasm`) from the current directory, base64-encodes the files, and PUTs them to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/draft`.
+```bash
+cs publish reconcile . --timeout-ms 3000 --memory-mb 64 --invoke-http-roles cs:function:invoke:http
+```
 
-The control plane computes a canonical bundle hash, stores the draft, and returns a draft identifier of the shape `drf_...`. The manifest is validated when the draft is published.
+`cs publish` uploads the draft and publishes it. [Schemas](Reference-Schemas) lists every setting of a version.
 
-Another upload against the same function creates another draft with its own identifier. Drafts that are never promoted expire silently after `draft_ttl_seconds`.
+### Alias
 
-### Versions are immutable
+An **alias** is a name that points at one version. Let your callers use an alias, not a number, so that you can change what they run:
 
-A **version** is an immutable artifact produced by promoting a draft. `cs publish <name> .` --timeout-ms 3000 --memory-mb 64 --invoke-http-roles cs:function:invoke:http` materialises a version record with the timeout, memory, and role allowlists embedded.
+```bash
+cs alias set reconcile staging 18   # try version 18
+cs alias set reconcile prod 18      # release it
+cs alias set reconcile prod 17      # roll back
+```
 
-Once the version exists, its content is frozen; any change requires a new version, which produces a new monotonically increasing version number. Reading the function returns the latest published version and the aliases.
+A move takes effect at once in the `cs-server` process that made it. Other processes see it within `server.invocation_reads.cache_ttl_ms`, 1 second by default.
 
-### Aliases are mutable pointers
+A schedule or a Cadence binding can name either. One that names an alias follows your releases. One that names a version always runs that version.
 
-An **alias** is a mutable pointer from a name like `prod` to a version number. `cs alias set <name> prod 17` points `prod` at version 17.
+[Promote Through Aliases](Tutorial-Promote-Through-Aliases) is a full walkthrough, and [Functions: draft, version, alias](Programming-Model-Functions#lifecycle-draft-version-alias) has the exact rules.
 
-Traffic that targeted `reconcile@prod` resolves to version 17 from that point forward: at once in the `cs-server` process that moved the alias, and within `server.invocation_reads.cache_ttl_ms` (1 s by default) in the others. Aliases are the platform's promotion primitive: rollouts, rollbacks, and canary patterns are all expressed by moving aliases, not by re-uploading code.
+## What happened in a run
 
-The state machine that governs these transitions is described under [Functions: draft, version, alias](Programming-Model-Functions#lifecycle-draft-version-alias), and the schema of `VersionConfig` (timeouts, memory, capabilities, allowlists) is enumerated under [Schemas](Reference-Schemas).
+Every run leaves an **activation**, with the same fields whatever started it: the function and version, the status, the result or the error, the times, and the trigger. The trigger's source holds the request path of an HTTP or API call, or the `schedule_name` and `tick_id` of a schedule.
 
-## Promoting through aliases
+The activation does not record who called. Changes to functions and triggers, such as `schedule.create`, are in the [audit history](Operators-Security#audit) with who made them.
 
-Because aliases are first-class resources rather than mutable copies of a version, promotion has a precise shape. A developer who wants to ship version 18 to production typically does it in two PUTs:
+To find an activation:
 
-1. `cs alias set <name> staging 18` makes the new code reachable through any trigger pinned to the `staging` alias.
-2. After verification, `cs alias set <name> prod 18` cuts production traffic over.
+| You have | Run |
+|---|---|
+| Its ID, which `cs invoke` prints | `cs activation get <id>`, and `cs logs <id>` for its log |
+| The function's name | `cs activation list --function <name> --status error`, newest first |
+| The activation that called it | `cs activation tree <id>` |
 
-Rollback is the inverse PUT — `cs alias set <name> prod 17` — and is instantaneous in the sense that the gateway resolves alias-to-version on every invocation, by reading the alias record.
+- The list holds finished activations only.
+- The gateway does not return the activation ID of an HTTP call. Use the list, or call with `cs invoke`.
+- The metric `cs_invocations_total` counts the runs. See [Observability](Operators-Observability#invocations).
 
-Schedule and Cadence triggers can be pinned to either an alias or a specific version. A schedule pinned to an alias follows promotions automatically; a schedule pinned to a version is locked. See [Schedule](Event-Sources-Schedule) and [Cadence Activities](Event-Sources-Cadence-Activities) for the trade-offs.
+[Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record) lists the fields.
 
-## What happens when the same identity hits three surfaces
+## Join a team that already runs Sous
 
-A developer who walks the same function through three trigger paths sees the platform enforce identity consistently in each.
+1. **Get an API key.** Ask your tenant's administrator in Tikti for a key for this Sous installation, and for the control plane's URL. The key belongs to one tenant, and its scopes are the actions you may perform. It has an expiry date, and an administrator can revoke it earlier.
+2. **Log in.** The CLI asks for the key, or reads it with `--credential-file <file>`:
 
-### HTTP invoke
+   ```bash
+   cs auth login --api-url https://sous.example.com
+   cs auth whoami
+   ```
 
-The HTTP gateway verifies the bearer token, builds a principal from its claims, and checks `authz.invoke_http_roles[]` on the version. It then hands the request straight to an invoker and waits for the outcome: the caller waits, so nothing is queued.
+   `cs auth whoami` prints your subject, your tenant and the actions your token grants. You log in once: the CLI renews the token. See [Logging in](Developers-CLI#logging-in).
+3. **Pick the namespace** your team uses, or `default` to experiment.
+4. **Write and test.** `cs fn init <name>` creates a function, and `cs fn test <name>` runs it on your machine without a server. A function that uses keys or topics needs [`--stack`](Developers-CLI#on-the-services-of-a-stack---stack), with a stack of your own.
+5. **Publish and call it** with `cs fn deploy` and `cs invoke`.
+6. **Promote it** by moving the team's aliases, usually `staging` first and `prod` after you have checked it.
 
-The activation record records the trigger source (the request path). It does not record the principal.
+## Next steps
 
-### CLI invoke
-
-`cs invoke <function>@<alias>` posts to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke` on the control plane. The control plane enforces `cs:function:invoke:api`, resolves the alias, and checks `authz.invoke_http_roles[]` on the version. In sync mode, the default, it hands the request straight to an invoker and answers with the outcome. With `--mode async` it puts the request on the `cs.invoke` queue and answers `202` with the activation ID; an invoker takes it from there.
-
-The function sees the CLI principal verbatim in `ctx.principal`, including the `sub` and `roles[]` from the token of the CLI's session. After a login with an API key the `sub` is `apikey:<key id>`. The activation record keeps the trigger, not the principal.
-
-### Schedule invoke
-
-When a schedule fires, codeQ puts a tick on the installation's queue, and the invoker that takes the tick runs the function as the schedules' own service principal, `sp:cs-scheduler` with the roles `role:worker` and `sp:cs-scheduler`. The version's `authz.invoke_schedule_roles[]` allowlist must include one of those roles; a tick for a version that does not allow them is answered as skipped and the function does not run.
-
-The activation records the schedule and the tick (`schedule_name`, `tick_id`) as the trigger source, not the human who created the schedule. Who configured the trigger is in the audit stream (`schedule.create`); what fired it is on the activation.
-
-In all three cases the activation record — read by its id through the `/v1/tenants/{tenant}/activations/{id}` endpoint, with its log through `cs logs <id>` — captures the same fields, so an operator chasing a bug does not need to know which surface produced the request to read its outcome. The activation model is documented in detail under [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
-
-## The lifecycle of a Sous user
-
-It is useful to walk through the experience of an engineer who joins a team that already runs Sous in production. The path is the same regardless of whether the user is human or an agent, and it touches every concept the previous sections introduced.
-
-### Day one: receiving an API key
-
-Someone with administrative access to the tenant in Tikti — typically the platform team — creates an API key for the new user: a key of the right tenant, for the audience of the Sous installation, whose scopes are the actions the user may perform. [Tikti IAM](Enabled-Services-Tikti-IAM) describes how. The key has an expiry date, and an administrator can revoke it in Tikti before that.
-
-The new user receives two values: the control-plane URL and the API key. There is no tenant identifier to hand over, because a key belongs to exactly one tenant, and no bearer token, because the CLI obtains its tokens with the key.
-
-### Day one: configuring the CLI
-
-The user runs `cs auth login --api-url <url>` and enters the key at the prompt, or names a file that holds it with `--credential-file <file>`. The CLI asks the control plane where Tikti is, exchanges the key for an access token, asks the control plane whether it accepts the token, and writes the profile under the platform's standard config directory. From that point forward, every CLI invocation uses the stored profile without further prompting, and the CLI renews the token when it is about to expire.
-
-`cs auth whoami` is the quickest way to confirm the login: it prints the subject, the tenant and the actions that the control plane reads from the token.
-
-### Day one: picking a namespace
-
-Before publishing anything, the user decides which namespace the new function belongs in. Most teams have a convention; new users typically inherit it. The CLI accepts `--namespace` on every subcommand, and the default value `default` works for ad-hoc experimentation.
-
-### Day two: drafting and publishing
-
-The user scaffolds a function with `cs fn init <name>`, edits `function.js` and `manifest.json`, and iterates locally with `cs fn test`. Each loop is offline; no server is involved. A function that keeps keys or publishes messages runs the same loop with `--stack`, against the storage and the queue of a stack of the user's own.
-
-When the function behaves, the user uploads it and publishes the draft with `cs publish`, and points an alias at the new version with `cs alias set`.
-
-### Day two: invoking the function
-
-The user can invoke the function through any trigger surface the version's allowlists permit. The most direct is HTTP: a `curl` against `/v1/web/{tenant}/{namespace}/{function}/{alias}` answers with the function's response. The gateway does not return the activation ID; `cs invoke <name>@<alias>` does.
-
-`cs logs <id>` prints the activation's logs; `GET /v1/tenants/{tenant}/activations/{id}` returns its status, result and error.
-
-### Day three: promoting through aliases
-
-Once the user is confident in the function, they typically wire it into the team's promotion process. The convention is that a `staging` alias rolls forward continuously while `prod` rolls forward after some verification window.
-
-Both promotions are single PUTs on the alias resource. Rollback is the inverse PUT and is instantaneous from the gateway's perspective.
-
-### Day four: observing activations
-
-The activation record is the unit of audit and the unit of debugging. Every invocation produces one, and every trigger family populates the same fields.
-
-A user who needs to investigate a failed invocation reads the activation by ID. The ID comes from the caller (`cs invoke` prints it), from the activation tree of a parent activation, or from the list of the finished activations of the function, newest first (`GET /v1/tenants/{tenant}/activations?namespace=<ns>&function=<name>&status=error`), and the recent traffic of a function shows in the metrics (`cs_invocations_total` by function, trigger and status). Reading an activation is documented in [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
-
-## Where to go next
-
-A developer who has internalised the addressing model and identity flow is ready to publish a function end-to-end. The walkthrough is in [Developers Getting Started](Developers-Getting-Started).
-
-The complete CLI surface is enumerated in [Developers CLI](Developers-CLI), and the REST contract is enumerated in [Developers REST API](Developers-REST-API). Authorization is detailed in [IAM with Tikti](Enabled-Services-Tikti-IAM).
+- [Getting Started](Developers-Getting-Started): do all of this on your machine.
+- [CLI](Developers-CLI): the commands, profiles and exit codes.
+- [REST API](Developers-REST-API): the requests behind them.
+- [Tikti IAM](Enabled-Services-Tikti-IAM): API keys and the list of actions.

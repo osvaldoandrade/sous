@@ -227,7 +227,7 @@ Then:
 | Returns the activation ID | No | Yes |
 | Asynchronous calls | No | Yes, with `--async` |
 
-Both check the version's `authz.invoke_http_roles[]`, and both pass a synchronous call straight to the invoker. The activation records the principal that `cs auth login` stored.
+Both check the version's `authz.invoke_http_roles[]`, and both pass a synchronous call straight to the invoker.
 
 With `--async`, the control plane puts the call on the codeQ topic `cs.invoke` and returns at once with the activation ID and the status `queued`. The invoker takes the call from the queue. You read the outcome from the activation.
 

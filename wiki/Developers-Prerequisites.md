@@ -1,122 +1,114 @@
 # Developers: Prerequisites
 
-Sous is an execution layer that runs on a small set of other services. Before a developer can publish a function and invoke it end-to-end, the workstation must be able to compile the Sous server and the CLI, run the infrastructure dependencies that the server expects to find on localhost, and present a valid Tikti identity at every call site.
+To run Sous on your machine you need Go, a few command-line tools, and three local services that one command starts. This page installs and checks them. [Getting Started](Developers-Getting-Started) then starts the server and publishes a function.
 
-This page walks through each prerequisite, explains why Sous depends on it, and ends with the commands that start the local stack. Items marked optional may be deferred until the developer first needs them.
+If you deploy Sous to a cluster, read [Deployment: Kubernetes](Operators-Deployment-Kubernetes) instead. The dependencies are the same, but production also needs TLS, a hardened Tikti and database backups.
 
-The intended audience is a contributor or an early integrator running the platform on their own machine. Production operators who deploy Sous to Kubernetes should also read [Deployment Kubernetes](Operators-Deployment-Kubernetes); the dependency list there is the same, but the operational shape — TLS, replicated codeQ, hardened Tikti, Vault HA, database backups — is different.
+## What you need
 
-## Go toolchain
+| Tool | Needed for |
+|---|---|
+| Go 1.26 or newer | Building the server, the `cs` CLI and the local services |
+| `git`, `redis-server` (with `redis-cli`), `openssl`, `curl`, `python3` | `make stack-up`, which starts the local services |
+| `python3` | Also for `cs fn test` of a `cs-python` function |
+| Docker | Optional: only for `make cadence-up` and `make quickstart` |
 
-Sous is a Go monorepo. The top-level `go.mod` pins `go 1.26.12`, which means the toolchain version on the developer machine must satisfy that minimum.
+`make stack-up` needs no container runtime: it runs the services as local processes.
 
-Older toolchains either refuse the module or download the pinned release on first use, depending on the `GOTOOLCHAIN` setting. The pin tracks a patched Go release because the standard library is part of what `govulncheck` scans in CI. Install Go 1.26 or newer from the upstream distribution, confirm with `go version`, and make sure `$GOPATH/bin` is on the shell `PATH` so the `cs` CLI ends up runnable after `make build`.
+### Go
 
-Sous does not require CGO. The default toolchain configuration is sufficient. A developer who has previously set `CGO_ENABLED=1` for unrelated projects may continue to do so; the build will still produce static binaries because none of the imported packages link against C libraries.
+`go.mod` requires Go 1.26.12. Check yours with `go version`. An older Go either downloads the required release on first use or refuses to build, depending on your `GOTOOLCHAIN` setting. Sous does not need CGO.
 
-The Makefile target `make build` is the canonical way to produce the server and the CLI. It builds `cs-server` and the `cs` CLI binary into the `bin/` directory at the repository root. One server binary does every job of the platform: its `--roles` flag chooses whether a process is the control plane (`control`), the HTTP gateway (`gateway`), the invoker that runs functions (`invoker`), the Cadence poller (`cadence`), or several of them. The default, `control,gateway,invoker`, is a whole installation in one process.
+`make build` writes the server, `bin/cs-server`, and the CLI, `bin/cs`. Run them from there, or add `bin/` to your `PATH`.
 
-## Local dependencies
+### Memory and network
 
-Three services need to run alongside the server: CefasDB for storage, Tikti for identity, and codeQ for queued work. `make stack-up` builds them from what `hack/stack/versions.env` pins, a release of Tikti and of CefasDB and the codeQ whose Go clients Sous is built with, the one in `go.mod`, and runs them as local processes. No container runtime is needed.
+- 8 GB of free RAM is more than enough for Sous and its services. They use almost no CPU while no function runs.
+- A function that calls an outside API needs outbound network access from your machine, usually HTTPS. No inbound port is needed.
+- A function reaches only the hosts in its manifest's `capabilities.http.allowHosts`, and only those that the tenant's [egress policy](Operators-Security#egress-allowlists) allows, when the tenant has one. `cs.http.fetch` to any other host fails.
 
-Besides Go, `make stack-up` needs these tools on the `PATH`: `git`, `redis-server`, `openssl`, `curl` and `python3`.
+## Start the local services
 
-### CefasDB
+Run these commands from the root of the repository.
 
-CefasDB is the database of Sous. It holds functions, drafts, versions, aliases, activations, trigger bindings, and what functions store through `cs.kv`. The local one listens on `127.0.0.1:18083` (gRPC) and `127.0.0.1:18084` (HTTP) and keeps its data in `.stack/run/cefasdb`. Like in production, it accepts only access tokens that Tikti issued. [CefasDB](Enabled-Services-CefasDB) describes a production installation.
+1. Build and start the services:
 
-### Tikti and codeQ
+   ```bash
+   make stack-up
+   ```
 
-codeQ is the task queue for the work that nobody waits for: API calls in async mode, the ticks of schedules, which codeQ's own cron produces, and the messages of the topics that functions subscribe to. The invoker leases this work, runs the function and answers the task. An invocation whose caller waits, such as an HTTP request, does not pass through codeQ. Tikti issues the access tokens that the CLI presents to Sous and that Sous presents to codeQ and CefasDB. The topics and messages are documented under [codeQ Topics](Event-Sources-codeQ-Topics).
+   The first run builds them from source and takes a few minutes. It ends with one line for each service that is ready, and one that names the file with your API key.
 
-Tikti listens on `127.0.0.1:18081` and codeQ on `127.0.0.1:18082`, with its gRPC streams for workers and producers on `18085` and `18086`. The stack also starts a Redis on port 16379, which is Tikti's own storage. Topics need no setup; a topic exists as soon as something publishes to it.
+2. Write the configuration that connects Sous to them:
 
-## A Tikti tenant and bearer token
+   ```bash
+   make stack-config
+   ```
 
-Sous delegates all identity decisions to Tikti. The platform never issues credentials of its own, never stores passwords, and never trusts an unverified principal.
+   It prints the path of the file, `.stack/run/sous.yaml`.
 
-Every authenticated request that reaches the control plane or the HTTP gateway carries a bearer token that the server verifies with Tikti's published signing keys. The token's claims shape the principal record (`sub`, `tenant`, `roles[]`) used downstream by authorization checks.
+3. Check that the services answer and that Tikti issues tokens:
 
-`make stack-up` provides this for local development. It creates the tenant `acme-dev` and a user whose tokens carry the actions the developer plans to exercise — `cs:function:create`, `cs:function:publish`, `cs:function:invoke:http`, and so on, as described in [Tikti IAM](Enabled-Services-Tikti-IAM). `make stack-token` prints an access token for that user. `make stack-up` also writes an API key of the tenant, with the same actions, to `.stack/run/sous-acme-dev.credential`; the CLI logs in with that key.
+   ```bash
+   curl -fsS http://127.0.0.1:18081/readyz
+   curl -fsS http://127.0.0.1:18084/readyz
+   curl -fsS -o /dev/null http://127.0.0.1:18082/metrics && echo codeQ is up
+   make -s stack-token
+   ```
 
-A team that already operates Tikti centrally can use it instead: set `plugins.authn.tikti.issuer_url` and `audience` to the team's installation, and have an administrator of a tenant there create an API key for that audience. CefasDB and codeQ must then trust the same Tikti.
+   The first two lines check Tikti and CefasDB. The last prints an access token.
 
-The CLI command `cs auth login --credential-file <file>` exchanges the key for an access token at Tikti, asks the control plane whether it accepts the token, and then stores the session in `auth.json` under the user's configuration directory (`$XDG_CONFIG_HOME/code-sous/` on Linux, `~/Library/Application Support/code-sous/` on macOS) for reuse by subsequent commands. The CLI replaces the token before it expires. The key and the token are held only on the developer's workstation, in a file that only the user can read; the key goes only to Tikti, and the server never persists the token.
+If all of them succeed, go on to [Getting Started](Developers-Getting-Started). Once the server runs, its `/readyz` confirms that CefasDB and codeQ accept its credentials.
 
-## Optional: Cadence cluster
+## What the stack runs
 
-Sous integrates with Cadence through the Cadence poller, the `cadence` role of `cs-server`. The poller long-polls for Activity tasks bound to registered tasklists and hands each one straight to an invoker, where it becomes a regular activation. The role is not among the defaults: a process has it only when `--roles` names it.
+| Service | What Sous uses it for |
+|---|---|
+| [CefasDB](Enabled-Services-CefasDB) | The database: functions, drafts, versions, aliases, activations, trigger bindings, and what functions store with `cs.kv` |
+| [Tikti](Enabled-Services-Tikti-IAM) | Identity: issues the access tokens that you present to Sous, and that Sous presents to CefasDB and codeQ. It keeps its own state in a local Redis |
+| [codeQ](Enabled-Services-codeQ) | The task queue for asynchronous work: API calls in async mode, schedule ticks, and messages on the topics that functions subscribe to. A synchronous call, such as an HTTP request, does not use it |
 
-A developer who is only exploring HTTP and schedule triggers can skip Cadence entirely; the rest of the stack runs cleanly without Cadence on the network.
+`hack/stack/versions.env` pins the version of each service. codeQ is the version whose Go clients Sous is built with, the one in `go.mod`. You do not create codeQ topics: a topic exists as soon as something publishes to it.
 
-The poller speaks the gRPC API of the Cadence frontend (`uber.cadence.api.v1`, port 7833) at the address in `cs_cadence_poller.cadence.addr`, with the Go code that `make proto` generates from the official IDL. For development, `make cadence-up` starts a Cadence server with Postgres in Docker Compose and registers the domain `sous-test`; `make cadence-down` stops it. The settings of the poller itself live under `cs_cadence_poller` in `config.example.yaml`; domain, tasklist, worker identity and poller counts are part of each worker binding.
+### Your tenant and API key
 
-The integration story, including how Activity Type maps to a Sous function ref, is described end-to-end in [Cadence Integration](Event-Sources-Cadence-Activities).
+Sous issues no credentials and stores no passwords. Every request to the control plane or the gateway carries a Tikti access token, which Sous verifies with Tikti's published signing keys.
 
-## Optional: HashiCorp Vault for secrets
+`make stack-up` creates what you need in Tikti:
 
-Sous loads function secrets through a pluggable provider interface. The default driver is `memory`, which reads from a seed map embedded in `config.yaml` and is sufficient for unit tests and local exploration.
+- the **tenant** `acme-dev`, which owns the functions you publish;
+- an API key of that tenant, in `.stack/run/sous-acme-dev.credential`. The CLI logs in with it. Its tokens carry the actions you need to create, publish and invoke functions, but not those to rotate or revoke signing keys;
+- a user with the same actions. `make stack-token` prints an access token for it.
 
-A second driver, `vault`, delegates secret resolution to a HashiCorp Vault cluster's KV v2 engine and is the recommended path for production.
+[Logging in](Developers-CLI#logging-in) explains what the CLI does with the key and where it keeps it.
 
-A developer who wants to validate their Vault integration locally should run the official `vault` container in dev mode, populate a few paths under the configured `kv_mount`, export `VAULT_TOKEN`, and flip `plugins.secrets.driver` to `vault` in `config.yaml`. The Vault wiring, including how an entry like `STRIPE_KEY=payments/stripe_key` in the secrets of a version's configuration is resolved at activation time, is documented under [Security](Operators-Security).
+### Use a Tikti you already run
 
-## Optional: A modern editor
+1. Set `plugins.authn.tikti.issuer_url` and `plugins.authn.tikti.audience` in the Sous configuration to your installation.
+2. Ask an administrator of a tenant there for an API key for that audience.
+3. Make CefasDB and codeQ trust the same Tikti.
 
-Functions on Sous ship as bundles of two files: `manifest.json` and the entry file of the runtime. For `cs-js` and `cs-python` the entry file is plain text (`function.js`, `function.py`) that the runtime parses on demand, so there is no build step and any editor that produces UTF-8 is sufficient. A `cs-wasm` function ships a compiled `module.wasm`, so it needs the toolchain of its source language (for example Rust or TinyGo) to build the module.
+## Ports
 
-Many developers reach for VS Code with the built-in JavaScript language service because it surfaces syntax issues before `cs fn test` is invoked. `cs-python` (the host's `python3`, which `cs fn test` also needs on the `PATH`) and `cs-wasm` are described under [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly), next to [JavaScript](Creating-Functions-JavaScript).
+These ports must be free on your machine:
 
-## Sizing the local stack
+| Port | Used by | Change it with |
+|---|---|---|
+| `16379` | Redis, for Tikti | `SOUS_STACK_REDIS_PORT` |
+| `18081` | Tikti | `SOUS_STACK_TIKTI_PORT` |
+| `18082` | codeQ | `SOUS_STACK_CODEQ_PORT` |
+| `18083` | CefasDB, gRPC | `SOUS_STACK_CEFASDB_PORT` |
+| `18084` | CefasDB, HTTP | `SOUS_STACK_CEFASDB_HTTP_PORT` |
+| `18085` | codeQ, gRPC stream for workers | `SOUS_STACK_CODEQ_WORKER_PORT` |
+| `18086` | codeQ, gRPC stream for producers | `SOUS_STACK_CODEQ_PRODUCER_PORT` |
+| `8080` | Sous control plane | `cs_control.http.addr` |
+| `8081` | Sous HTTP gateway | `cs_http_gateway.http.addr` |
+| `8082` | Sous invoker: health, metrics, and the endpoint that other processes call | `cs_invoker_pool.http.addr` |
+| `8084` | Sous Cadence poller: health and metrics. Only with the `cadence` role | `cs_cadence_poller.http.addr` |
 
-The local stack is sized for a single developer machine. Sous itself is one `cs-server` process with the control plane, the HTTP gateway and the invoker; next to it run Tikti with its Redis, CefasDB and codeQ.
+The `SOUS_STACK_*` names are environment variables of `make`. The others are settings of the Sous configuration, whose service addresses must match the stack's ports. Each role of the server keeps its own port, also when one process runs several roles, and serves `/healthz`, `/readyz` and `/metrics` there.
 
-A workstation with 8 GB of free RAM has substantial headroom. CPU usage is negligible at rest and bursts only while functions execute.
-
-## Ports the local stack expects to own
-
-Before starting the stack, a developer should confirm that nothing on the workstation already holds these ports:
-
-- `16379` — Redis, the storage of the local Tikti.
-- `18081` — Tikti.
-- `18082` — codeQ.
-- `18083` — CefasDB (gRPC).
-- `18084` — CefasDB (HTTP).
-- `18085` — codeQ's stream for workers.
-- `18086` — codeQ's stream for producers.
-- `8080` — the control plane's HTTP API.
-- `8081` — the HTTP gateway.
-- `8082` — the invoker: health, metrics, and the internal endpoint that the other roles call when the invoker runs in another process.
-- `8084` — the Cadence poller's health and metrics, only when the `cadence` role is started.
-
-Each role keeps its own listener, also when one process has several roles, and each listener serves `/healthz`, `/readyz` and `/metrics`. Nothing listens on `8083` any more: it was the port of the scheduler, which no longer exists. The ports of the server can be changed in the configuration (`cs_control.http.addr`, `cs_http_gateway.http.addr`, `cs_invoker_pool.http.addr` and `cs_cadence_poller.http.addr`). `SOUS_STACK_REDIS_PORT`, `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CEFASDB_PORT` and `SOUS_STACK_CEFASDB_HTTP_PORT` change those of the stack; the addresses in the configuration must match.
-
-## Network egress from user code
-
-Once the local stack is up, function code that calls outbound HTTP needs a path out. The runtime's egress story is gated by the manifest's capability list (`capabilities.http.allowHosts`), and by the tenant's egress policy when it has one; a `cs.http.fetch` to a host outside the list is denied at the runtime layer regardless of network topology. A `cs-python` function has no `cs.http` at all, and its audit hook refuses socket connections.
-
-A developer who wants to test a function that hits a third-party API should expect the workstation to need standard outbound HTTPS access on the usual ports. There is no inbound port mapping required for the function to make outbound calls.
-
-## Quickstart: bring up the dependency stack
-
-With the tools above installed and the repository checked out, a developer can start the local infrastructure with one command from the repository root:
-
-```bash
-make stack-up
-```
-
-It builds Tikti, CefasDB and codeQ on its first run, which takes a few minutes, starts them, and creates the development tenants. It ends with one line for each service that is ready.
-
-Then write the configuration that connects the Sous server to this stack:
-
-```bash
-make stack-config
-```
-
-It prints the path of the file, `.stack/run/sous.yaml`.
-
-A developer who needs to reset the local state — for example after experimenting with publish-time signing — can tear everything down and start fresh:
+## Reset the stack
 
 ```bash
 make stack-reset
@@ -124,35 +116,61 @@ make stack-up
 make stack-config
 ```
 
-`make stack-reset` stops the stack and removes `.stack/run`, which wipes the functions, versions and activations, the queues, the accounts and their keys. The API key of the CLI is one of those keys, so log in again with the new credential file afterwards. The Sous server itself keeps no on-disk state.
+> **Warning:** `make stack-reset` deletes `.stack/run`: every function, version and activation, the queues, the accounts and their keys.
 
-A stack that was created by an older version of `hack/stack/stack.sh` must be reset once, because its `sous` client in Tikti does not accept API keys; `make stack-up` says so when that is the case. A stack that was created before Sous moved to codeQ v0.6 must be reset as well: the client of its API key for the installation's queues does not allow the scope `codeq:schedules:manage`, which the key now has in place of `codeq:admin`, and Tikti cannot change a client. `make stack-up` stops and says that Tikti gave no API key. A stack that was created before Sous moved to codeQ's Go clients must be reset too: the codeQ it builds now does not take the data of the one before.
+Your API key is one of the deleted keys, so log in again with the new `.stack/run/sous-acme-dev.credential`. The Sous server keeps nothing on disk.
 
-After that, the workstation is ready for the server described in [Developers Getting Started](Developers-Getting-Started). The next page, [Developers Using Sous](Developers-Using-Sous), explains the mental model behind the addressing scheme and identity flow before the first function is published.
+## Optional tools
 
-## Verifying the dependency stack
+### Cadence
 
-A developer who wants to sanity-check the stack before bringing up the server can do so with a few short commands that exercise the network paths the server will use.
+You need Cadence only to run functions as Cadence activities or workflows. HTTP, schedules and subscriptions work without it.
 
-To confirm that Tikti, CefasDB and codeQ answer, and that Tikti issues tokens:
+1. Run `make cadence-up`. It starts a Cadence server and Postgres in Docker Compose and registers the domain `sous-test`. `make cadence-down` stops them and deletes the database.
+2. Check `cs_cadence_poller.cadence.addr` in the Sous configuration. It is the address of Cadence's gRPC API, port 7833.
+3. Give your tenant the domain in `cs_cadence_poller.tenant_domains`.
+4. Start the server with `cadence` among its `--roles`. The role is not one of the defaults.
 
-```bash
-curl -fsS http://127.0.0.1:18081/readyz
-curl -fsS http://127.0.0.1:18084/readyz
-curl -fsS -o /dev/null http://127.0.0.1:18082/metrics && echo codeQ is up
-make -s stack-token
-```
+The domain, the task list, the worker identity and the number of pollers belong to each worker binding, not to the configuration. See [Cadence Activities](Event-Sources-Cadence-Activities).
 
-If these commands succeed, the server started in [Developers Getting Started](Developers-Getting-Started) will find its dependencies on first connect. Its own `/readyz` then confirms that CefasDB and codeQ accept the installation's credentials.
+### Vault
 
-## Common pitfalls
+By default Sous reads function secrets from a map in its own configuration (`plugins.secrets.driver: memory`), which is enough for development. The driver `vault` reads them from the KV v2 engine of HashiCorp Vault and is the one for production.
 
-A small number of issues come up repeatedly when a developer brings the stack up for the first time:
+To try it on your machine:
 
-- **Wrong Go version.** Builds fail with confusing errors about `slog` or `errors.Is`. The fix is to install Go 1.26 or newer.
-- **Port already in use.** `make stack-up` stops with `port ... is in use by another process`. The fix is either to free the port or to choose another one.
-- **Stack not running.** `/readyz` of the server returns an error that names the dependency: `CS_STORAGE_UNAVAILABLE` (CefasDB), `CS_CODEQ_UNAVAILABLE` or `CS_IDENTITY_UNAVAILABLE` (Tikti). The fix is to start it with `make stack-up`.
-- **Expired token.** A session created with an API key replaces its token before it expires, so this happens only with a token obtained in another way. After a login with `--token`, commands stop with `the access token expired at ...`; a token passed to `curl` by hand is answered `CS_AUTHN_EXPIRED_TOKEN`. The fix is to log in with the API key, `cs auth login --credential-file .stack/run/sous-acme-dev.credential`, and to take tokens for `curl` from `cs auth token`.
-- **Wrong tenant.** The tenant of a session is the tenant of its API key, and `cs auth whoami` prints it. `cs auth login --tenant <tenant>` fails when the key belongs to another tenant, and a request whose URL names another tenant is answered `CS_AUTHZ_RESOURCE_MISMATCH`. The fix is to log in with a key of the intended tenant; for the local stack that is `acme-dev`.
+1. Run the official `vault` container in dev mode.
+2. Store a few secrets under the mount that `plugins.secrets.vault.kv_mount` names.
+3. Export `VAULT_TOKEN`.
+4. Set `plugins.secrets.vault.addr`, and set `plugins.secrets.driver` to `vault`.
 
-These pitfalls are covered in more detail under [Runbooks](Operators-Runbooks), which doubles as a quick-reference once the stack is in routine use.
+[Vault Secrets](Enabled-Services-Vault-Secrets) describes the paths and the settings.
+
+### Editor and language tools
+
+- **`cs-js` and `cs-python`:** any editor that writes UTF-8. The bundle is `manifest.json` and the source file, `function.js` or `function.py`. There is no build step.
+- **`cs-wasm`:** also the toolchain of your source language, for example Rust or TinyGo, because the bundle carries a compiled `module.wasm`.
+
+`cs fn init` writes type declarations for JavaScript and Python that editors can read.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| The build stops with `go.mod requires go >= 1.26.12` | Your Go is older and may not download a newer one | Install Go 1.26 or newer |
+| `make stack-up` stops with `port ... is in use by another process` | Another program holds a port of the stack | Stop it, or choose [another port](#ports) |
+| `make stack-up` stops with `Tikti gave no API key` | An older version of the script created the stack, with Tikti clients that do not allow what the keys need now | [Reset the stack](#reset-the-stack) |
+| `make stack-up` stops and says that the stack holds what another release of codeQ stored | codeQ opens only the data of its own release | [Reset the stack](#reset-the-stack) |
+| The server's `/readyz` returns `CS_STORAGE_UNAVAILABLE`, `CS_CODEQ_UNAVAILABLE` or `CS_IDENTITY_UNAVAILABLE` | CefasDB, codeQ or Tikti does not answer | Start the stack with `make stack-up` |
+| A command stops with `the access token of profile ... expired at ...` | You logged in with `--token`. Only a login with an API key renews its token | `cs auth login --credential-file .stack/run/sous-acme-dev.credential` |
+| A `curl` call returns `CS_AUTHN_EXPIRED_TOKEN` | The token you passed expired | Take a fresh one from `cs auth token` |
+| `cs auth login --tenant <tenant>` fails | The key belongs to another tenant | Log in with a key of the tenant you want. `cs auth whoami` prints the tenant of your session |
+| A request returns `CS_AUTHZ_RESOURCE_MISMATCH` | The URL names a tenant other than your token's | Use your own tenant in the URL, `acme-dev` on the local stack |
+
+[Runbooks](Operators-Runbooks) covers the problems of a running installation.
+
+## Next steps
+
+- [Getting Started](Developers-Getting-Started): start the server, publish a function and call it.
+- [Using Sous](Developers-Using-Sous): functions, versions, aliases and who may call them.
+- [CLI](Developers-CLI): profiles, local tests and scripting.
