@@ -1,186 +1,466 @@
 # Reference: Host Contract
 
-The host contract says what a function gets from the platform, the same in every runtime: the `ctx` it is called with, the event of each trigger, how what it answers becomes the response of the invocation, how it fails, and the host calls it can make. Its source is `spec/cs.host.v1.json`, which this page transcribes verbatim; `spec/host_test.go`, `spec/host_calls_test.go` and the tests of each runtime keep it true to the code: the Go types, `cs.d.ts`, `cs_python.pyi` and the imports a cs-wasm module may have. The packages for function authors in `sdk/function` are held to the same files: the npm package and the PyPI distribution ship `cs.d.ts` and `cs_python.pyi`, and the crate `sous-function` declares the imports of `spec/wasm/cs_host.h`.
+The host contract is what Sous gives a function and expects back. It is the same in every runtime: `cs-js`, `cs-python` and `cs-wasm`. Use this page to look up what your handler receives, what its return value becomes, how it can fail, and which calls to the platform (**host calls**) it can make.
 
-The contract is versioned by runtime: a runtime keeps to the version its key in `runtimes` names, `cs-js@1`, `cs-python@1` and `cs-wasm@1`. A change that would break a function written against a version is a new version of the runtime.
+| You want to know | Section |
+|---|---|
+| Who called the function, and by when it must end | [The ctx](#the-ctx) |
+| What `event` holds for each trigger | [Triggers and their events](#triggers-and-their-events) |
+| What the caller gets for a return value | [Response](#response) |
+| What an error type means, and how to fail with your own code | [Errors](#errors) |
+| The name of a host call in your language, what it needs and how it fails | [Host calls](#host-calls) |
+| How `cs.invoke` and `cs.kv` behave | [Calling another function](#calling-another-function), [Keys and values](#keys-and-values) |
+| The exact arguments and results, in machine-readable form | [The contract](#the-contract) |
 
-Every runtime adapts one Go implementation of the host calls, `runtime.Host` (`internal/runtime/host*.go`): one per invocation, which checks each call against the manifest, confines it to the tenant of the invocation, takes the secrets of the version out of the log and of the error, and fails with a typed error. cs-js binds its methods to the global `cs`; cs-wasm to the `cs_*` imports; cs-python serves the functions of the module `cs` over the bridge between the runner and the interpreter (see [Creating Functions: Python](Creating-Functions-Python#the-bridge)). Besides the host calls, the contract names what else a runtime gives a function: the class it fails with a code of its own with, and [helpers](#helpers) that run in the function.
+This `cs-js` function uses most parts of the contract:
+
+```js
+export default async function handle(event, ctx) {
+  cs.log.info("called by", ctx.trigger.type);
+  if (!event || !event.order) {
+    throw new CsError("ORDER_MISSING", "no such order", { retryable: false });
+  }
+  return { statusCode: 200, headers: { "x-order": String(event.order) }, body: "ok" };
+}
+```
+
+Each runtime calls the handler and offers the host calls in the form of its language:
+
+| Runtime | The handler | The host calls |
+|---|---|---|
+| `cs-js` | The default export of `function.js`, called as `handler(event, ctx)` | Functions of the global `cs` |
+| `cs-python` | `handler(event, ctx)`, at the top level of `function.py` | Functions of the module `cs`, over [the bridge](Creating-Functions-Python#the-bridge) |
+| `cs-wasm` | The export `handle(ptr, len)`, which reads `{"event", "ctx"}` as JSON from its memory | The `cs_*` imports of the module `env` |
+
+The contract is versioned by runtime: `cs-js@1`, `cs-python@1` and `cs-wasm@1`. A change that would break a function written against a version becomes a new version of the runtime.
 
 ## The ctx
 
-The second argument of the handler, or the `ctx` of the request a cs-wasm function reads, is the same document in every runtime (`runtime.ContextDoc`): `activation_id`, `deadline_ms` (Unix milliseconds), `tenant`, `namespace`, `function`, `ref` (`alias`, `version`), `trigger` (`type`, `source`) and `principal` (`sub`, `roles`); a function that another called with `cs.invoke` is invoked as that function, `{sub: "function:<namespace>/<function>", roles: []}`. New fields may be added; none of these goes away within a version. [Creating Functions: JavaScript](Creating-Functions-JavaScript#the-ctx-object) says what each holds.
+`ctx` is the second argument of the handler. In `cs-wasm` it is the `ctx` field of the request. New fields may be added, but none of these goes away within a version.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `activation_id` | string | The activation of this run: the record that holds its result and its log |
+| `deadline_ms` | integer | When the run must end, in Unix milliseconds |
+| `tenant` | string | The function's tenant |
+| `namespace` | string | The function's namespace |
+| `function` | string | The function's name |
+| `ref` | object | `alias` and `version`: the alias or version the call named, and the version that runs |
+| `trigger` | object | `type` and `source`: what started the run. See [Triggers and their events](#triggers-and-their-events) |
+| `principal` | object | `sub` and `roles`: who the function is invoked as |
+
+When another function calls this one with `cs.invoke`, the principal is the calling function: `{sub: "function:<namespace>/<function>", roles: []}`.
+
+[Creating Functions: JavaScript](Creating-Functions-JavaScript#the-ctx-object) shows how to use each field.
 
 ## Triggers and their events
 
-| `trigger.type` | Started by | The event | Keys of `trigger.source` |
-| --- | --- | --- | --- |
-| `api` | `POST .../functions/{name}:invoke` on the control plane | The `event` of the request body, any JSON value | `path`, `mode` |
-| `http` | A request to `/v1/web/...` on the HTTP gateway | The request as an HTTP API payload, version 2.0: `version`, `routeKey`, `rawPath`, `rawQueryString`, `headers` (without `Authorization`), `requestContext.http` (`method`, `path`), `body` in base64, `isBase64Encoded: true` | `path`, `traceparent`, and `parent_activation_id` when another function made the request |
-| `schedule` | A tick of a schedule | The `payload` of the schedule | `schedule_name`, `tick_id` |
-| `subscription` | A message of a codeQ topic a subscription binds | The message decoded from JSON, or a string when it is not JSON | `binding`, `topic`, `envelope_id`, `delivery` |
-| `cadence` | A task of a Cadence activity a worker binding takes, or a local activity of a workflow | `{type: "cadence.activity", cadence: {...}, input: {raw_base64, codec, content_type}}`; the input is not decoded | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt`, and `local`, `true`, in a local activity |
-| `invoke` | A call of [`cs.invoke`](#calling-another-function) by another function of the tenant | The event of the call, as JSON; `null` when it has none | `parent_activation_id`, `root_activation_id`, `depth` |
+`ctx.trigger.type` tells you what `event` holds and which keys `ctx.trigger.source` has.
 
-Queued work — an async API call, a tick, a message of a subscription — also carries `attempt`, the number of the attempt from 1, and from the second attempt on `retry_of`, the activation of the first. No trigger has the type `codeq`: a message of a codeQ topic reaches a function as `subscription`, and a queued API call keeps `api`. The name is reserved.
+| `trigger.type` | Started by | The event | Keys of `trigger.source` |
+|---|---|---|---|
+| `api` | `POST .../functions/{name}:invoke` on the control plane | The `event` of the request body, any JSON value | `path`, `mode` |
+| `http` | A request to `/v1/web/...` on the HTTP gateway | The request, in the shape shown below | `path`, `traceparent`, and `parent_activation_id` when another function made the request |
+| `schedule` | A tick of a schedule | The schedule's `payload` | `schedule_name`, `tick_id` |
+| `subscription` | A message on a codeQ topic that a subscription binds | The message decoded from JSON, or a string when it is not JSON | `binding`, `topic`, `envelope_id`, `delivery` |
+| `cadence` | A task of a Cadence activity that a worker binding takes, or a local activity of a workflow | The activity, in the shape shown below | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt`; and `local`, set to `true`, in a local activity |
+| `invoke` | Another function of the tenant, with [`cs.invoke`](#calling-another-function) | The event of the call, as JSON; `null` when the call has none | `parent_activation_id`, `root_activation_id`, `depth` |
+
+**The `http` event** is an HTTP API payload, version 2.0. The body is always base64, and `headers` leaves out `Authorization`:
+
+```json
+{
+  "version": "2.0",
+  "routeKey": "$default",
+  "rawPath": "/v1/web/acme-dev/default/reconcile/dev",
+  "rawQueryString": "",
+  "headers": { "content-type": "application/json" },
+  "requestContext": { "http": { "method": "POST", "path": "/v1/web/acme-dev/default/reconcile/dev" } },
+  "body": "eyJoZWxsbyI6IndvcmxkIn0=",
+  "isBase64Encoded": true
+}
+```
+
+**The `cadence` event** is `{type: "cadence.activity", cadence: {...}, input: {raw_base64, codec, content_type}}`. `cadence` has the same keys as `trigger.source`. Sous does not decode the input: `raw_base64` holds the bytes that Cadence delivered.
+
+**Queued work** is an asynchronous API call, a schedule tick or a subscription message. Its `trigger.source` has two more keys:
+
+- `attempt`: the number of the attempt, from 1.
+- `retry_of`: from the second attempt on, the activation of the first attempt.
+
+In a Cadence activity, `attempt` is Cadence's own count, from 0.
+
+No trigger has the type `codeq`; the name is reserved. A codeQ message arrives as `subscription`, and a queued API call keeps the type `api`.
 
 ## Response
 
-What a function answers becomes the response of the invocation by one rule, `runtime.ResponseOf`, in every runtime. cs-js applies it to the value the handler returns or resolves to; cs-python to the value `handler` returns, sent as JSON over the bridge, so that what the function prints never changes it; cs-wasm to the JSON that `handle` returns.
+One rule turns what your function returns into the response, in every runtime.
 
-| The function answers | The response |
-| --- | --- |
-| Nothing: `undefined` or `null` in cs-js, `None` in cs-python, JSON `null`, `0` or no bytes in cs-wasm | `200`, no headers, no body |
-| An object whose `statusCode` is a number | That response: `statusCode` (an integer from 100 to 599), `headers` (an object of strings), `body` (a string), `isBase64Encoded`. Other fields are dropped. |
-| Any other value: a string, a number, an array, an object without a numeric `statusCode` | `200`, `content-type: application/json`, the value as JSON in the body |
-| An answer that breaks the rule, or a value JSON cannot hold | The invocation fails with error type `ValidationError` and code `CS_RUNTIME_EXCEPTION` |
+| The function returns | The response |
+|---|---|
+| Nothing: `undefined` or `null` in `cs-js`, `None` in `cs-python`; JSON `null`, `0` or no bytes in `cs-wasm` | `200`, no headers, no body |
+| An object whose `statusCode` is a number | That HTTP response, with the fields below |
+| Any other value: a string, a number, an array, an object without a numeric `statusCode` | `200`, `content-type: application/json`, and the value as JSON in the body |
+| Something that breaks the rule, or a value that JSON cannot hold | The invocation fails with the error type `ValidationError` and the code `CS_RUNTIME_EXCEPTION` |
 
-Two edge cases follow from the rule. `{ "body": "x" }` has no `statusCode`, so it is a value: the response is `200` with the body `{"body":"x"}`, not `x`. `{ "statusCode": "200" }` has a status that is not a number, so it is a value too. A function that means an HTTP response always sets a numeric `statusCode`.
+The fields of an HTTP response:
 
-cs-wasm, which gets its answer as bytes, differs in one point: it sends bytes that are not JSON as the body, with `200` and no headers, for guests without a JSON encoder. In cs-python a value `json.dumps` cannot encode, such as `bytes`, a `set` or `NaN`, is a value JSON cannot hold.
+| Field | Type | Required |
+|---|---|---|
+| `statusCode` | integer from 100 to 599 | yes |
+| `headers` | object of strings | no |
+| `body` | string | no |
+| `isBase64Encoded` | boolean: `body` is base64 | no |
 
-A response larger than `max_result_bytes` of the invoker (256 KiB by default), encoded as JSON, keeps its status and headers and loses the end of its body, and the activation is marked truncated.
+Other fields are dropped.
+
+To send an HTTP response, always set a numeric `statusCode`. Without it, the object itself becomes the body:
+
+- `{ "body": "x" }` gives `200` with the body `{"body":"x"}`, not `x`.
+- `{ "statusCode": "200" }` gives `200` with the object as JSON, because the status is a string.
+
+Two runtimes have a case of their own:
+
+- **`cs-wasm`:** bytes that are not JSON become the body as they are, with `200` and no headers. A guest without a JSON encoder can use this.
+- **`cs-python`:** a value that `json.dumps` cannot encode, such as `bytes`, a `set` or `NaN`, is a value that JSON cannot hold. What the function prints goes to the log and never changes the response.
+
+**Size limit.** A response may take up to `max_result_bytes` of the invoker, encoded as JSON: 256 KiB by default. A larger one keeps its status and headers and loses the end of its body. If the headers alone exceed the limit, only the status is kept. The activation is marked truncated, and the response carries the header `X-CS-Truncated: response`.
 
 ## Errors
 
-A failed invocation records an `InvocationError`, which its caller gets too: `type`, `message`, `stack`, and, for a failure the function chose, `code` and `retryable`. The type says what happened, and is set where the platform detects it, never from the text of an error: a function that throws `Error("timeout")` fails with `Exception`.
+A failed invocation has an `InvocationError`. The activation records it, and the caller receives it.
+
+| Field | Meaning |
+|---|---|
+| `type` | What happened: one of the types below |
+| `message` | What the function or the platform said, cut to `max_error_bytes` (64 KiB by default). The values of the version's secrets are replaced by `[redacted]` |
+| `stack` | Reserved. The runtimes do not set it: a stack trace, when there is one, is in `message` |
+| `code` | The code of a [failure the function chose](#failures-a-function-chooses). Absent for a failure that the platform detected |
+| `retryable` | Whether the function said that running the work again may succeed. Absent when it did not say |
+
+The platform sets `type` where it detects the failure, never from the text of an error. A function that throws `Error("timeout")` fails with `Exception`, not `Timeout`.
 
 | Type | Status | When |
-| --- | --- | --- |
-| `Exception` | `error` | The function threw, failed with an error of its own, or its cs-python interpreter could not load `function.py`, exited with an error or ended without an answer. |
-| `Timeout` | `timeout` | The function did not finish by its deadline. |
-| `Canceled` | `error` | The caller stopped waiting and the function was stopped. |
-| `MemoryLimitExceeded` | `error` | The function held more memory than its `memory_mb`. |
-| `CPULimitExceeded` | `error` | The process of the function used up its processor time. |
-| `IsolationUnavailable` | `error` | The system refused the namespaces a cs-python interpreter runs in; the function did not run. |
-| `StackOverflow` | `error` | A cs-js function nested more than 10,000 calls, or the stack of a function process was full. |
-| `RuntimeCrashed` | `error` | The process of the function ended without an answer for another reason. |
-| `RuntimePanic` | `error` | The runtime itself failed while it ran the function. |
-| `ValidationError` | `error` | The answer breaks the [response rule](#response). |
-| `ResponseDecodeError` | `error` | cs-python: the interpreter sent over its bridge what is not a frame of its protocol, and was ended at once. |
-| `ImportError` | `error` | cs-js: the function imported what its bundle does not have. |
-| `EgressDenied` | `error` | A request the tenant's egress policy refused ended the function. |
-| `CapabilityDenied` | `error` | cs-python: a refusal of the audit hook ended the function. |
-| `ForbiddenImport` | `error` | cs-wasm: the module imports a function that is not a host call. |
-| `ActivityCanceled` | `error` | The function ended on the cancellation of its Cadence activity that a heartbeat reported. |
+|---|---|---|
+| `Exception` | `error` | The function threw or failed with its own error; or its `cs-python` interpreter could not load `function.py`, exited with an error or ended without an answer |
+| `Timeout` | `timeout` | The function did not finish by its deadline. A request that ran out of its own shorter timeout does not count |
+| `Canceled` | `error` | The caller stopped waiting, and the function was stopped |
+| `MemoryLimitExceeded` | `error` | The function held more memory than its `memory_mb` |
+| `CPULimitExceeded` | `error` | The function's process used up its processor time |
+| `IsolationUnavailable` | `error` | The system refused the namespaces that a `cs-python` interpreter runs in. The function did not run |
+| `StackOverflow` | `error` | A `cs-js` function nested more than 10,000 calls, or the stack of a function process was full |
+| `RuntimeCrashed` | `error` | The function's process ended without an answer for another reason |
+| `RuntimePanic` | `error` | The runtime itself failed while it ran the function |
+| `ValidationError` | `error` | The return value breaks the [response rule](#response) |
+| `ResponseDecodeError` | `error` | `cs-python`: the interpreter sent something over its bridge that is not a frame of the protocol. The runtime ends it at once |
+| `ImportError` | `error` | `cs-js`: the function imported something its bundle does not have |
+| `EgressDenied` | `error` | The tenant's egress policy refused a request, and that ended the function |
+| `CapabilityDenied` | `error` | `cs-python`: the audit hook refused an operation, and that ended the function |
+| `ForbiddenImport` | `error` | `cs-wasm`: the module imports a function that is not a host call |
+| `ActivityCanceled` | `error` | A heartbeat reported that the Cadence activity was canceled, and that ended the function |
 
 ### Failures a function chooses
 
-A function may fail on purpose with a code of its own and say whether running the work again may succeed: `{"code": "CARD_DECLINED", "message": "the card was declined", "retryable": false}`. In Go this is `runtime.FunctionError`, which a runtime hands over in that shape. The invocation fails as an `Exception` whose error carries `code` and `retryable`. A code is a letter followed by up to 63 letters, digits, `_`, `.` or `-` (`domain.ValidateFunctionErrorCode`); codes that start with `CS_` are the platform's, and a function cannot choose one.
+A function can fail on purpose with its own code, and say whether running the work again may succeed. The invocation then fails as an `Exception` whose error carries `code` and `retryable`.
 
-Queued work — an async API call, a tick of a schedule, a message of a subscription — honours `retryable`: `false` never runs again, `true` runs again while the retry policy has attempts left, and without it the policy decides by the names of the failure, the code the function chose among them (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)). Where a caller waits, repeating stays the caller's decision.
+| Runtime | How to fail |
+|---|---|
+| `cs-js` | `throw new CsError("ORDER_MISSING", "no such order", { retryable: false })` |
+| `cs-python` | `raise cs.CsError("ORDER_MISSING", "no such order", retryable=False)` |
+| `cs-wasm` | `cs_fail` with the JSON `{"code": "ORDER_MISSING", "message": "no such order", "retryable": false}`. It does not return |
 
-cs-js gives a function the class `CsError`, a global that is also `cs.CsError`:
+**The code** is a letter followed by up to 63 letters, digits, `_`, `.` or `-`. It cannot start with `CS_`, in upper or lower case: those codes belong to the platform.
 
-```js
-throw new CsError("ORDER_MISSING", "no such order", { retryable: false })
-```
+**What `retryable` does** depends on the caller:
 
-A `CsError` is an `Error` whose `name` is `CsError`, with the fields `code` and `retryable`, which cannot be changed once it is made; `retryable` is absent when it is not given, and `cause` is kept as an `Error` keeps it. It may be thrown from a function or an async one, and a subclass of it fails the same way. A code the schema refuses, or a `retryable` that is not a boolean, makes the constructor throw a `CsError` of the platform, `CS_VALIDATION_FAILED`. cs-wasm gives a module the import `cs_fail`, which takes the failure in that shape as JSON and does not return; a code of the platform is not one it takes. cs-python gives a function the class `cs.CsError`, which it raises: `raise cs.CsError("ORDER_MISSING", "no such order", retryable=False)`; `retryable` is `None` when it is not given. A code the schema refuses fails the invocation as an `Exception` without it.
+- **Queued work** (an asynchronous API call, a schedule tick, a subscription message): `false` never runs again. `true` runs again while the retry policy has attempts left. Without it, the policy decides by the names of the failure, and your code is one of them. See [Retries](Managing-Functions-Retries#what-counts-as-a-failure).
+- **A caller that waits** gets the failure and decides whether to repeat the call.
+
+**An invalid code:**
+
+| Runtime | Result |
+|---|---|
+| `cs-js` | The constructor throws a `CsError` with the code `CS_VALIDATION_FAILED`. A `retryable` that is not a boolean does the same |
+| `cs-python` | The invocation fails as an `Exception` without the code |
+| `cs-wasm` | The invocation ends with `CS_VALIDATION_FAILED`. Bytes that are not JSON do the same |
+
+**In `cs-js`,** `CsError` is a global and also `cs.CsError`. It is an `Error` whose `name` is `CsError`. Its `code` and `retryable` cannot be changed after it is made, and `retryable` is absent when you do not give it. `cause` works as in any `Error`. You can throw it from an async function, and a subclass fails the same way.
+
+**In `cs-python`,** `retryable` is `None` when you do not give it.
 
 ## Host calls
 
-| Call | cs-js | cs-python | cs-wasm | Fails with |
-| --- | --- | --- | --- | --- |
-| `log` | `cs.log.info`, `cs.log.warn`, `cs.log.error` | `cs.log.info`, `cs.log.warn`, `cs.log.error`, and what it prints | `cs_log_write` | — |
-| `kv.get` | `cs.kv.get` | `cs.kv.get` | `cs_kv_get2`, `cs_kv_get` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE` |
-| `kv.set` | `cs.kv.set` | `cs.kv.set` | `cs_kv_set` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
-| `kv.del` | `cs.kv.del` | `cs.kv.delete` | `cs_kv_del` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
-| `kv.incr` | `cs.kv.incr` | `cs.kv.incr` | `cs_kv_incr` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
-| `kv.setIf` | `cs.kv.setIf` | `cs.kv.set_if` | `cs_kv_set_if` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
-| `codeq.publish` | `cs.codeq.publish` | `cs.codeq.publish` | `cs_codeq_publish` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` |
-| `http.fetch` | `cs.http.fetch` | `cs.http.fetch` | `cs_http_fetch2`, `cs_http_fetch` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
-| `env.get` | `cs.env.get` | `cs.env.get` | `cs_env_get` | — |
-| `env.list` | `cs.env.list` | `cs.env.list` | `cs_env_list` | — |
-| `cadence.heartbeat` | `cs.cadence.heartbeat` | `cs.cadence.heartbeat` | `cs_cadence_heartbeat` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED`, and in cs-wasm `CS_VALIDATION_FAILED` for details that are not JSON |
-| `cadence.scheduleActivity` | `cs.cadence.scheduleActivity` | — | — | always `CS_RUNTIME_CAPABILITY_DENIED`: workflows only |
-| `cadence.startWorkflow` | `cs.cadence.startWorkflow` | `cs.cadence.start_workflow` | `cs_cadence_start_workflow` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_ALREADY_EXISTS`, `CS_NOT_FOUND`, `CS_CADENCE_UNAVAILABLE` |
-| `cadence.signalWorkflow` | `cs.cadence.signalWorkflow` | `cs.cadence.signal_workflow` | `cs_cadence_signal_workflow` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_UNAVAILABLE` |
-| `cadence.signalWithStartWorkflow` | `cs.cadence.signalWithStartWorkflow` | `cs.cadence.signal_with_start_workflow` | `cs_cadence_signal_with_start_workflow` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_ALREADY_EXISTS`, `CS_NOT_FOUND`, `CS_CADENCE_UNAVAILABLE` |
-| `cadence.queryWorkflow` | `cs.cadence.queryWorkflow` | `cs.cadence.query_workflow` | `cs_cadence_query_workflow` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_QUERY_FAILED`, `CS_CADENCE_UNAVAILABLE` |
-| `cadence.cancelWorkflow` | `cs.cadence.cancelWorkflow` | `cs.cadence.cancel_workflow` | `cs_cadence_cancel_workflow` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_UNAVAILABLE` |
-| `cadence.terminateWorkflow` | `cs.cadence.terminateWorkflow` | `cs.cadence.terminate_workflow` | `cs_cadence_terminate_workflow` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_UNAVAILABLE` |
-| `cadence.describeWorkflow` | `cs.cadence.describeWorkflow` | `cs.cadence.describe_workflow` | `cs_cadence_describe_workflow` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_UNAVAILABLE` |
-| `cadence.workflowResult` | `cs.cadence.workflowResult` | `cs.cadence.workflow_result` | `cs_cadence_workflow_result` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_WORKFLOW_FAILED`, `CS_RUNTIME_TIMEOUT`, `CS_CADENCE_UNAVAILABLE` |
-| `invoke` | `cs.invoke` | `cs.invoke` | `cs_invoke` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_INVOKE_FAILED`, `CS_INVOKE_DEPTH_EXCEEDED`, `CS_RUNTIME_TIMEOUT`, `CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_INVOKER_UNAVAILABLE`, and the failures of reading the function (see [Calling another function](#calling-another-function)) |
+A host call is checked against the function's manifest, runs within the function's tenant, and fails with a typed error. This section gives the names, then the errors, then details of single calls. The exact arguments and results are in [The contract](#the-contract).
 
-A dash marks a call a runtime does not offer; the contract says so with `"offered": false`, and the tests fail when a runtime offers a call the contract does not name for it. `cadence.scheduleActivity` is the only one: it belongs to workflows, which are written in cs-js.
+### Names in each runtime
 
-The calls of the workflow API of Cadence, `cadence.startWorkflow` to `cadence.workflowResult`, start and talk to the workflows of the domains that `capabilities.cadence.domains` lists, each of which must be a domain of the tenant (`cs_cadence_poller.tenant_domains`). The invoker makes them, also for a function in a process of its own. [Workflow Clients](Programming-Model-Workflow-Clients) describes them, with an example in each runtime.
+| Call | What it does | `cs-js` | `cs-python` | `cs-wasm` |
+|---|---|---|---|---|
+| `log` | Writes a line of the log | `cs.log.info`, `cs.log.warn`, `cs.log.error` | `cs.log.info`, `cs.log.warn`, `cs.log.error`, and what the function prints | `cs_log_write` |
+| `kv.get` | Reads a key | `cs.kv.get` | `cs.kv.get` | `cs_kv_get2`, `cs_kv_get` |
+| `kv.set` | Stores a value | `cs.kv.set` | `cs.kv.set` | `cs_kv_set` |
+| `kv.del` | Deletes a key | `cs.kv.del` | `cs.kv.delete` | `cs_kv_del` |
+| `kv.incr` | Adds to a counter, atomically | `cs.kv.incr` | `cs.kv.incr` | `cs_kv_incr` |
+| `kv.setIf` | Stores a value if a condition holds, atomically | `cs.kv.setIf` | `cs.kv.set_if` | `cs_kv_set_if` |
+| `codeq.publish` | Publishes a message on a codeQ topic of the tenant | `cs.codeq.publish` | `cs.codeq.publish` | `cs_codeq_publish` |
+| `http.fetch` | Makes an HTTP request | `cs.http.fetch` | `cs.http.fetch` | `cs_http_fetch2`, `cs_http_fetch` |
+| `env.get` | Reads a secret of the version | `cs.env.get` | `cs.env.get` | `cs_env_get` |
+| `env.list` | Lists the names of the version's secrets | `cs.env.list` | `cs.env.list` | `cs_env_list` |
+| `cadence.heartbeat` | Records the progress of a Cadence activity | `cs.cadence.heartbeat` | `cs.cadence.heartbeat` | `cs_cadence_heartbeat` |
+| `cadence.scheduleActivity` | Always fails in a function: it belongs to workflows | `cs.cadence.scheduleActivity` | — | — |
+| `cadence.startWorkflow` | Starts a workflow | `cs.cadence.startWorkflow` | `cs.cadence.start_workflow` | `cs_cadence_start_workflow` |
+| `cadence.signalWorkflow` | Sends a signal to a workflow | `cs.cadence.signalWorkflow` | `cs.cadence.signal_workflow` | `cs_cadence_signal_workflow` |
+| `cadence.signalWithStartWorkflow` | Sends a signal, and starts the workflow first if no run is open | `cs.cadence.signalWithStartWorkflow` | `cs.cadence.signal_with_start_workflow` | `cs_cadence_signal_with_start_workflow` |
+| `cadence.queryWorkflow` | Queries a workflow | `cs.cadence.queryWorkflow` | `cs.cadence.query_workflow` | `cs_cadence_query_workflow` |
+| `cadence.cancelWorkflow` | Asks a workflow to cancel itself | `cs.cadence.cancelWorkflow` | `cs.cadence.cancel_workflow` | `cs_cadence_cancel_workflow` |
+| `cadence.terminateWorkflow` | Ends a workflow at once | `cs.cadence.terminateWorkflow` | `cs.cadence.terminate_workflow` | `cs_cadence_terminate_workflow` |
+| `cadence.describeWorkflow` | Returns what Cadence knows of a run | `cs.cadence.describeWorkflow` | `cs.cadence.describe_workflow` | `cs_cadence_describe_workflow` |
+| `cadence.workflowResult` | Waits for a run to close and returns its result | `cs.cadence.workflowResult` | `cs.cadence.workflow_result` | `cs_cadence_workflow_result` |
+| `invoke` | Calls another function of the tenant | `cs.invoke` | `cs.invoke` | `cs_invoke` |
 
-`log` writes the line `[level] message` in every runtime: a string is the message as it is, any other value is the message as JSON, so `cs.log.info("reading counter")` in cs-js and cs-python and `cs_log_write(0, "reading counter")` in cs-wasm all write `[info] reading counter`. The values of the version's secrets are replaced by `[redacted]`, and the log is cut at `max_log_bytes` (1 MiB by default). In cs-js and cs-python a call takes several values, which it writes on one line joined by a space, each by the same rule: `cs.log.info("order", 42, { ok: true })` in cs-js and `cs.log.info("order", 42, {"ok": True})` in cs-python write `[info] order 42 {"ok":true}`. An `Error`, wherever it is in a value, is written as `{name, message, stack}` with its own fields, such as the `code` and `retryable` of a `CsError`, and its `cause`. A line a cs-python function prints is a line at `info`, and one it writes to standard error a line at `error`.
+A dash marks a call that the runtime does not offer. In the contract, that is `"offered": false`.
 
-In cs-js `http.fetch` takes a body as a string, as bytes (an `ArrayBuffer`, a typed array or a `DataView`) or as any other value, sent as JSON with `content-type: application/json` unless the headers name a content-type. Its answer also has `ok`, and the methods `text()`, `json()`, `bytes()` and `arrayBuffer()`, which read the body as the `Response` of the Fetch API does and return at once. The checks and the limits of the request are those of every runtime.
+### What each call needs, and how it fails
 
-A host call fails with a typed error: a code of the platform and whether making the call again may succeed. A service behind a call that fails without a code — a driver that answers a plain error, a pipe that breaks — fails the call with the code of the call's failure, with its error as the cause: `CS_STORAGE_READ_FAILED` for `kv.get`, `CS_STORAGE_WRITE_FAILED` for `kv.set`, `kv.del`, `kv.incr` and `kv.setIf`, `CS_CODEQ_PUBLISH_FAILED` for `codeq.publish`, `CS_HTTP_FETCH_FAILED` for `http.fetch`, `CS_CADENCE_HEARTBEAT_FAILED` for `cadence.heartbeat`, `CS_CADENCE_UNAVAILABLE` for `cadence.startWorkflow` and the other calls of the workflow API of Cadence, and `CS_INVOKER_UNAVAILABLE` for `invoke`. The host of the invocation does this (`runtime.Host`), so every runtime gives a function the same code for the same failure; `CS_INTERNAL` is left for an error nothing gave a code to.
+"Needs" is what the manifest must grant. A call without it fails with `CS_RUNTIME_CAPABILITY_DENIED`.
+
+| Call | Needs | Fails with |
+|---|---|---|
+| `log` | Nothing | — |
+| `kv.get` | `capabilities.kv`: a prefix of the key, and the op `get` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.set` | The same, with the op `set` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.del` | The same, with the op `del` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.incr` | The same, with the op `incr` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.setIf` | The same, with the op `setIf` | The same as `kv.incr` |
+| `codeq.publish` | The topic in `capabilities.codeq.publishTopics`, or an entry that ends in `*` and matches it | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` |
+| `http.fetch` | The host in `capabilities.http.allowHosts` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
+| `env.get`, `env.list` | Nothing in the manifest: they read the secrets that the version's configuration names in `config.secrets` | — |
+| `cadence.heartbeat` | A run started by a Cadence activity | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED`; in `cs-wasm` also `CS_VALIDATION_FAILED`, for details that are not JSON |
+| `cadence.scheduleActivity` | — | Always `CS_RUNTIME_CAPABILITY_DENIED` |
+| `cadence.startWorkflow`, `cadence.signalWithStartWorkflow` | The domain in `capabilities.cadence.domains` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_ALREADY_EXISTS`, `CS_NOT_FOUND`, `CS_CADENCE_UNAVAILABLE` |
+| `cadence.signalWorkflow`, `cadence.cancelWorkflow`, `cadence.terminateWorkflow`, `cadence.describeWorkflow` | The same | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_UNAVAILABLE` |
+| `cadence.queryWorkflow` | The same | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_QUERY_FAILED`, `CS_CADENCE_UNAVAILABLE` |
+| `cadence.workflowResult` | The same | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_CADENCE_WORKFLOW_FAILED`, `CS_RUNTIME_TIMEOUT`, `CS_CADENCE_UNAVAILABLE` |
+| `invoke` | The function in `capabilities.invoke.functions` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_INVOKE_FAILED`, `CS_INVOKE_DEPTH_EXCEEDED`, `CS_RUNTIME_TIMEOUT`, `CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_INVOKER_UNAVAILABLE`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE`, `CS_SIGNATURE_INVALID`, `CS_SECRET_NOT_FOUND`, `CS_SECRET_UNAVAILABLE` |
+
+### Error codes of host calls
+
+"Retryable" says whether making the call again may succeed.
 
 | Code | Retryable | When |
-| --- | --- | --- |
-| `CS_RUNTIME_CAPABILITY_DENIED` | no | The manifest does not grant the call: the op or the prefix of a key, a topic, a host, a scheme or a Cadence domain; also the platform's own topics, private addresses, a response body over the limit, a heartbeat outside a Cadence activity, a Cadence domain that is no longer the tenant's. |
-| `CS_EGRESS_DENIED` | no | The tenant's egress policy refuses the host. |
-| `CS_VALIDATION_FAILED` | no | An argument the call cannot take. |
-| `CS_STORAGE_READ_FAILED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` | yes | The storage of keys failed or cannot be reached. |
-| `CS_STORAGE_CAS_FAILED` | yes | `kv.incr` or `kv.setIf` gave up because the key kept changing under it. |
-| `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE` | yes | codeQ did not take the message or cannot be reached. |
-| `CS_CODEQ_NOT_CONNECTED` | no | The tenant has no codeQ credential, or it was refused. |
-| `CS_HTTP_FETCH_FAILED` | yes | The request could not be completed: the host could not be resolved or reached, the connection or TLS failed, too many redirects, or the request ran out of its timeout. |
-| `CS_CADENCE_HEARTBEAT_FAILED` | yes | Cadence could not be told. |
-| `CS_CADENCE_CANCELED` | no | The workflow asked to cancel the activity. |
-| `CS_ALREADY_EXISTS` | no | `cadence.startWorkflow`, `cadence.signalWithStartWorkflow`: an open run holds the workflow ID, or the `workflowIdReusePolicy` of the start refuses it. The message names the run. |
-| `CS_CADENCE_QUERY_FAILED` | no | `cadence.queryWorkflow`: the workflow answered the query with a failure, its own message. |
-| `CS_CADENCE_WORKFLOW_FAILED` | no | `cadence.workflowResult`: the run failed, timed out, was canceled or was terminated. The message says which, with the reason and the details Cadence recorded. |
-| `CS_CADENCE_UNAVAILABLE` | yes | The calls of the workflow API: Cadence could not be reached, did not answer in time, was too busy or failed; also a runtime that reaches no Cadence. |
-| `CS_NOT_FOUND` | no | `invoke`: the function, the alias or the version does not exist, or the function was deleted. The calls of the workflow API: Cadence has no such domain, workflow or run, or the run a signal, a cancellation or a termination names closed already. |
-| `CS_INVOKE_FAILED` | no, unless the called function said so | `invoke`: the called function failed. The error carries the code and the word on retrying of a failure it chose. |
-| `CS_INVOKE_DEPTH_EXCEEDED` | no | `invoke`: the chain of calls would go deeper than `cs_invoker_pool.limits.invoke_depth`. |
-| `CS_RUNTIME_TIMEOUT` | yes | `invoke`: the called function did not finish by its deadline. `cadence.workflowResult`: the run is still open when the wait ends. |
-| `CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT` | yes | `invoke`: no room in the invoker, in the tenant's share of it or in the function's `max_concurrency` now; the call does not wait for one. |
-| `CS_INVOKER_UNAVAILABLE` | yes | `invoke`: the function could not be given to an invoker or a process. |
-| `CS_SIGNATURE_INVALID`, `CS_SECRET_NOT_FOUND` | no | `invoke`: the signature of the version no longer verifies, or a secret of the version does not exist. |
-| `CS_SECRET_UNAVAILABLE` | yes | `invoke`: the secrets of the version could not be read. |
-| `CS_INTERNAL` | yes | The call failed with an error that neither the platform nor the call gave a code to, as every error without a code of its own is in the platform. |
+|---|---|---|
+| `CS_RUNTIME_CAPABILITY_DENIED` | no | The manifest does not grant the op, the key prefix, the topic, the host, the scheme or the Cadence domain. Also: the platform's own topics (`cs.*`), private addresses, a response body over the limit, a heartbeat outside a Cadence activity, and a Cadence domain that is no longer the tenant's |
+| `CS_EGRESS_DENIED` | no | The tenant's egress policy refuses the host |
+| `CS_VALIDATION_FAILED` | no | The call cannot accept an argument |
+| `CS_STORAGE_READ_FAILED` | yes | The key-value store could not be read |
+| `CS_STORAGE_WRITE_FAILED` | yes | The key-value store could not be written, or the value is too large |
+| `CS_STORAGE_UNAVAILABLE` | yes | The key-value store cannot be reached |
+| `CS_STORAGE_CAS_FAILED` | yes | `kv.incr` or `kv.setIf` gave up because the key kept changing |
+| `CS_CODEQ_PUBLISH_FAILED` | yes | codeQ did not accept the message |
+| `CS_CODEQ_UNAVAILABLE` | yes | codeQ cannot be reached |
+| `CS_CODEQ_NOT_CONNECTED` | no | The tenant has no codeQ credential, or codeQ refused it |
+| `CS_HTTP_FETCH_FAILED` | yes | The request could not be completed: the host could not be resolved or reached, the connection or TLS failed, there were too many redirects, or the request timed out |
+| `CS_CADENCE_HEARTBEAT_FAILED` | yes | The heartbeat did not reach Cadence |
+| `CS_CADENCE_CANCELED` | no | The workflow asked to cancel the activity |
+| `CS_ALREADY_EXISTS` | no | A workflow start: an open run holds the workflow ID, or the start's `workflowIdReusePolicy` refuses it. The message names the run |
+| `CS_CADENCE_QUERY_FAILED` | no | `cadence.queryWorkflow`: the workflow answered the query with a failure. The message is the workflow's |
+| `CS_CADENCE_WORKFLOW_FAILED` | no | `cadence.workflowResult`: the run failed, timed out, was canceled or was terminated. The message says which, with the reason and details that Cadence recorded |
+| `CS_CADENCE_UNAVAILABLE` | yes | A workflow call: Cadence could not be reached, did not answer in time, was too busy or failed; or the runtime has no Cadence |
+| `CS_NOT_FOUND` | no | `invoke`: the function, alias or version does not exist, or the function was deleted. A workflow call: Cadence has no such domain, workflow or run, or the run to signal, cancel or terminate has already closed |
+| `CS_INVOKE_FAILED` | no, unless the called function said so | `invoke`: the called function failed. The error carries the code and `retryable` of a failure that function chose |
+| `CS_INVOKE_DEPTH_EXCEEDED` | no | `invoke`: the chain of calls would be deeper than `cs_invoker_pool.limits.invoke_depth` |
+| `CS_RUNTIME_TIMEOUT` | yes | `invoke`: the called function did not finish by its deadline. `cadence.workflowResult`: the run is still open when the wait ends |
+| `CS_CONCURRENCY_LIMIT` | yes | `invoke`: there is no room now in the invoker or in the function's `max_concurrency` |
+| `CS_TENANT_INFLIGHT_LIMIT` | yes | `invoke`: the tenant already uses its share of the invoker |
+| `CS_INVOKER_UNAVAILABLE` | yes | `invoke`: the function could not be given to an invoker or a process |
+| `CS_SIGNATURE_INVALID` | no | `invoke`: the version's signature no longer verifies |
+| `CS_SECRET_NOT_FOUND` | no | `invoke`: a secret of the version does not exist |
+| `CS_SECRET_UNAVAILABLE` | yes | `invoke`: the version's secrets could not be read |
+| `CS_INTERNAL` | yes | An error that nothing gave a code to |
 
-How the function gets the error depends on the runtime. cs-js throws a `CsError` whose `code` is the code above, `retryable` what the table says of it, and message `CODE: what happened`, so that a function tells failures apart by their code: `catch (e) { if (e.code === "CS_STORAGE_CAS_FAILED") ... }`. A function that does not catch it, or throws it again, fails as the error would: an `Exception` without a code of its own, or the type the error sets, such as `ActivityCanceled`. cs-python raises `cs.HostError`, a `cs.CsError` with the same `code`, `retryable` and text, and a function that does not catch it, or raises it again, fails the same way. cs-wasm returns a status from every call — `0` for success, `1` for a success with nothing to answer (a key without a value), `-1` for an argument the host cannot take, `-2` for a refusal (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`), `-3` for any other failure, and `-4`, from `cs_cadence_heartbeat` alone, once the workflow asked to cancel the activity (`CS_CADENCE_CANCELED`) — and `cs_last_error` answers the last failure as `{"code", "message", "retryable"}`. A module that does not handle that failure fails with it through `cs_fail_last()`, which does not return, as a cs-js function fails that does not catch the error: the same type, such as `EgressDenied` or `ActivityCanceled`, the same code it resolves to, the message `CODE: what happened`, and, for a function `cs_invoke` called that failed on purpose, that function's code and word on retrying. The calls that answer bytes write them through a buffer descriptor the module passes. `cs_kv_get` and `cs_http_fetch`, of the first ABI, still answer bytes packed in an `i64`, and `0` when there is nothing or the call failed; `cs_kv_get` ends the invocation when the storage fails, so that a missing key is never taken for a failure. A module keeps the imports it was built against: cs-wasm adds imports and does not change them.
+Every runtime reports the same code for the same failure. When a service fails without a code of its own, the call decides the code:
+
+| Call | Code |
+|---|---|
+| `kv.get` | `CS_STORAGE_READ_FAILED` |
+| `kv.set`, `kv.del`, `kv.incr`, `kv.setIf` | `CS_STORAGE_WRITE_FAILED` |
+| `codeq.publish` | `CS_CODEQ_PUBLISH_FAILED` |
+| `http.fetch` | `CS_HTTP_FETCH_FAILED` |
+| `cadence.heartbeat` | `CS_CADENCE_HEARTBEAT_FAILED` |
+| `cadence.startWorkflow` and the other workflow calls | `CS_CADENCE_UNAVAILABLE` |
+| `invoke` | `CS_INVOKER_UNAVAILABLE` |
+
+### Handling a failed call
+
+**In `cs-js`** the call throws a `CsError` with the `code` and `retryable` of the table above, and the message `CODE: what happened`:
+
+```js
+try {
+  cs.kv.incr("ctr:orders", 1);
+} catch (e) {
+  if (e.code !== "CS_STORAGE_CAS_FAILED") throw e;
+  cs.log.warn("the counter is busy", e);
+}
+```
+
+**In `cs-python`** the call raises `cs.HostError`, a subclass of `cs.CsError` with the same `code`, `retryable` and text.
+
+If you do not catch the error, or throw it again, the invocation fails as an `Exception` without a `code`, or with the type that the error sets, such as `ActivityCanceled` or `EgressDenied`.
+
+**In `cs-wasm`** every call returns a status:
+
+| Status | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Success with nothing to return: for example, the key has no value, or the condition of `cs_kv_set_if` did not hold |
+| `-1` | The host cannot accept an argument (`CS_VALIDATION_FAILED`) |
+| `-2` | Refused: `CS_RUNTIME_CAPABILITY_DENIED` or `CS_EGRESS_DENIED` |
+| `-3` | Any other failure |
+| `-4` | Only from `cs_cadence_heartbeat`: the workflow asked to cancel the activity (`CS_CADENCE_CANCELED`) |
+
+After a negative status, a module can use two more imports:
+
+- `cs_last_error` returns the last failure as `{"code", "message", "retryable"}`.
+- `cs_fail_last()` fails the invocation with that failure and does not return. The invocation fails as it does in `cs-js` when nothing catches the error: the same type, the message `CODE: what happened`, and the code and `retryable` of a called function that failed on purpose.
+
+Calls that return bytes write them through a buffer descriptor that the module passes. Two imports of the first ABI work differently: `cs_kv_get` and `cs_http_fetch` return bytes packed in an `i64`, and `0` when there is nothing or the call failed. `cs_kv_get` ends the invocation when the storage fails, so a missing key is never confused with a failure. Imports are added to `cs-wasm@1` and never changed, so a module keeps the imports it was built against.
+
+### Log lines
+
+`log` writes `[level] message` in every runtime. A string is written as it is, and any other value as JSON.
+
+| Call | Line |
+|---|---|
+| `cs.log.info("reading counter")` in `cs-js` and `cs-python`, `cs_log_write(0, "reading counter")` in `cs-wasm` | `[info] reading counter` |
+| `cs.log.info("order", 42, { ok: true })` in `cs-js`, `cs.log.info("order", 42, {"ok": True})` in `cs-python` | `[info] order 42 {"ok":true}` |
+
+- **Several values.** In `cs-js` and `cs-python` a call accepts several values and writes them on one line, joined by a space.
+- **Errors, in `cs-js`.** An `Error` anywhere in a value is written as `{name, message, stack}`, with its own fields, such as a `CsError`'s `code` and `retryable`, and its `cause`.
+- **Printed output, in `cs-python`.** A printed line is logged at `info`, and a line written to standard error at `error`.
+- **Secrets.** The values of the version's secrets are replaced by `[redacted]`.
+- **Limit.** The log is cut at `max_log_bytes`: 1 MiB by default.
+
+### HTTP requests
+
+`http.fetch` returns the status, the headers with lower-case names, and the body: in base64 in `cs-js` and `cs-wasm`, as `bytes` in `cs-python`. These rules hold in every runtime:
+
+- Only `http` and `https` are allowed.
+- The host must be in `capabilities.http.allowHosts` and allowed by the tenant's egress policy, and must not be a private address. Sous checks it before the request, at every redirect and when it connects.
+- The timeout is the manifest's `capabilities.http.timeoutMs`, at most 30,000 ms. `timeoutMs` in the call can only shorten it.
+- A request follows at most 5 redirects.
+- A response body can have up to 16 MiB. A larger one fails with `CS_RUNTIME_CAPABILITY_DENIED`.
+
+In `cs-js`:
+
+- **The request body** is a string, bytes (an `ArrayBuffer`, a typed array or a `DataView`), or any other value. Another value is sent as JSON, with `content-type: application/json` unless your headers name a content type.
+- **The result** also has `ok` (the status is from 200 to 299) and the methods `text()`, `json()`, `bytes()` and `arrayBuffer()`. They read the body as the Fetch API's `Response` does, but return at once instead of returning a promise.
+
+### Cadence workflow calls
+
+The calls from `cadence.startWorkflow` to `cadence.workflowResult` work on the Cadence domains in `capabilities.cadence.domains`. Each must also be a domain of the tenant (`cs_cadence_poller.tenant_domains`). [Workflow Clients](Programming-Model-Workflow-Clients) describes them, with an example in each runtime.
 
 ## Calling another function
 
-`invoke(ref, event, options)` calls a function of the tenant and waits for its answer. In cs-js it is `cs.invoke("billing/charge@prod", {amount: 7}, {timeoutMs: 2000})`; in cs-wasm `cs_invoke` takes `{"ref", "event", "timeoutMs"}` as JSON and answers JSON through a buffer descriptor, or a negative status when the call is refused or fails, and `cs_last_error` says why, with the failure the called function chose as `functionError`. In cs-python it is `cs.invoke("billing/charge@prod", {"amount": 7}, timeout_ms=2000)`, which returns a `cs.InvokeResponse` and raises `cs.HostError`, whose `function_error` is the failure the called function chose, a `cs.CsError`.
+`invoke(ref, event, options)` calls a function of the same tenant and waits for its result.
 
-- **The ref** is `function`, `namespace/function`, and `@alias` or `@version` after it, such as `notify`, `notify@3` or `billing/charge@prod`. A function without a namespace is one of the caller's namespace; one without an alias or a version runs the latest version.
-- **The capability.** The function must be one of `capabilities.invoke.functions` of the caller's manifest, by its name in the caller's namespace or as `namespace/function`; any of its aliases and versions may be called. A function that is not listed is refused with `CS_RUNTIME_CAPABILITY_DENIED` before anything is read, and so is every call of a manifest without the section. The called function's `authz` does not apply: the caller's manifest decides.
-- **The run.** The function runs as an activation of its own, with its own manifest, limits and secrets, never the caller's. Its trigger is `invoke`, and `ctx.trigger.source` holds `parent_activation_id`, the caller's activation, `root_activation_id`, the first activation of the chain, and `depth`, how many calls of `cs.invoke` lead to it from there. Its `ctx.principal` is the caller: `{sub: "function:<namespace>/<function>", roles: []}`; a function that needs the end user's identity gets it in the event. The activation is a child of the caller's in [the tree of activations](Operators-Observability#tracing).
-- **The deadline** is the earliest of the caller's deadline, the called function's timeout and `timeoutMs` of the call. When the caller stops — its deadline passes, or whoever waited for it went away — the called function stops too.
-- **The depth.** A chain of calls goes at most `cs_invoker_pool.limits.invoke_depth` calls deep from its first function, 8 by default and at most 32; the call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and nothing runs, so that functions that call each other, A to B to A, end.
-- **Room.** The caller keeps its place in the invoker while the called function runs, so the call does not wait for a place of its own: without room in the invoker, in the tenant's share or in the function's `max_concurrency` it fails at once with `CS_CONCURRENCY_LIMIT` or `CS_TENANT_INFLIGHT_LIMIT`, and calling again later may succeed.
-- **The event** is any JSON value, at most 6 MiB of it; the called function gets it as a caller of the API would send it.
-- **The result** is what the function answered, under the [response rule](#response), and the activation that ran it: `{activationId, statusCode, headers, body, isBase64Encoded}`. An answer with any status, `500` among them, is a result. In cs-js `json()` returns the body decoded from JSON, `null` for no body, and `text()` the body as text, decoded from base64 when it is; neither is a field of the result, so a function may return it as its own response. In cs-python the result is a `dict` with the same fields and the same `json()` and `text()`, which a function may return as its own response too.
-- **Failures.** A called function that failed fails the call with `CS_INVOKE_FAILED`; one that ran out of time with `CS_RUNTIME_TIMEOUT`. The error names the function and its activation. A failure the called function chose carries its code and its word on retrying, so that a caller that does not catch it fails with that code: an uncaught `CARD_DECLINED` of `billing/charge` is the caller's `CARD_DECLINED`. A failure to read the function or its secrets keeps its code: `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE`, `CS_SIGNATURE_INVALID`, `CS_SECRET_NOT_FOUND` or `CS_SECRET_UNAVAILABLE`.
+| Runtime | Call | Result | Failure |
+|---|---|---|---|
+| `cs-js` | `cs.invoke("billing/charge@prod", {amount: 7}, {timeoutMs: 2000})` | An object | Throws a `CsError` |
+| `cs-python` | `cs.invoke("billing/charge@prod", {"amount": 7}, timeout_ms=2000)` | A `cs.InvokeResponse`, which is a `dict` | Raises `cs.HostError`. Its `function_error` is the failure that the called function chose, a `cs.CsError` |
+| `cs-wasm` | `cs_invoke` with the JSON `{"ref", "event", "timeoutMs"}` | JSON, through a buffer descriptor | Returns a negative status. `cs_last_error` says why, with the failure that the called function chose as `functionError` |
+
+**The ref** is `function` or `namespace/function`, with an optional `@alias` or `@version`: `notify`, `notify@3`, `billing/charge@prod`. Without a namespace, it is a function of the caller's namespace. Without an alias or version, it is the latest version.
+
+**The permission** comes from the caller's manifest. `capabilities.invoke.functions` must list the function, by its name in the caller's namespace or as `namespace/function`. That allows all its aliases and versions. Any other call fails with `CS_RUNTIME_CAPABILITY_DENIED`. The called function's `authz` does not apply.
+
+**The event** is any JSON value, up to 6 MiB of JSON.
+
+**The result** is what the function returned, under the [response rule](#response), and the activation that ran it: `{activationId, statusCode, headers, body, isBase64Encoded}`. Any status is a result, `500` included; only a failure of the function is an error. In `cs-js` and `cs-python` the result has two methods, and you can return it as your own response:
+
+- `json()` returns the body decoded from JSON, and `null` (`None`) when there is no body.
+- `text()` returns the body as text, decoded from base64 when needed.
+
+### How the called function runs
+
+- **Its own activation.** It runs with its own manifest, limits and secrets, never the caller's. Its activation is a child of the caller's in [the tree of activations](Operators-Observability#tracing).
+- **Its trigger** is `invoke`. `ctx.trigger.source` holds `parent_activation_id` (the caller's activation), `root_activation_id` (the first activation of the chain) and `depth` (the number of `cs.invoke` calls from the first one). `root_activation_id` is absent when the chain passed through an HTTP request between functions.
+- **Its principal** is the caller: `{sub: "function:<namespace>/<function>", roles: []}`. If it needs the end user's identity, pass that in the event.
+- **Its deadline** is the earliest of the caller's deadline, the called function's timeout and the call's `timeoutMs`. When the caller stops, the called function stops too.
+
+### Limits and failures
+
+- **Depth.** A chain can be `cs_invoker_pool.limits.invoke_depth` calls deep: 8 by default, 32 at most. A deeper call fails with `CS_INVOKE_DEPTH_EXCEEDED`, and nothing runs. This stops functions that call each other in a loop.
+- **Room.** The caller keeps its place in the invoker while it waits, so the call does not wait for room. Without room in the invoker, in the tenant's share or in the function's `max_concurrency`, it fails at once with `CS_CONCURRENCY_LIMIT` or `CS_TENANT_INFLIGHT_LIMIT`. Calling again later may succeed.
+- **The called function failed:** `CS_INVOKE_FAILED`. The error names the function and its activation.
+- **The called function ran out of time:** `CS_RUNTIME_TIMEOUT`.
+- **The function or its secrets could not be read:** `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE`, `CS_SIGNATURE_INVALID`, `CS_SECRET_NOT_FOUND` or `CS_SECRET_UNAVAILABLE`.
+
+A failure that the called function chose passes through a caller that does not catch it, with its code and `retryable`. If `billing/charge` fails with `CARD_DECLINED` and you do not catch the error, your function fails with `CARD_DECLINED` too.
 
 ## Keys and values
 
-`kv.*` is the key-value store of the tenant, which all its functions share. A key starts with one of `capabilities.kv.prefixes` of the manifest (at most 64), and each call needs its op in `capabilities.kv.ops`: `get`, `set`, `del`, `incr` or `setIf`. Values are JSON text in every runtime: cs-js and cs-python store a value as JSON, compact and with the keys of its objects in order, and read it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing, expired or empty key has no value. A value can have up to 3.5 MiB. `ttlSeconds` keeps a value for that many seconds; 0 or less keeps it until it is deleted.
+`kv.*` is the tenant's key-value store. All functions of the tenant share it.
 
-`kv.get` followed by `kv.set` is not atomic: two invocations that overlap both read the old value, and one update is lost. Two calls are:
+- **Keys.** A key must start with one of the prefixes in `capabilities.kv.prefixes` (at most 64). Each call needs its op in `capabilities.kv.ops`: `get`, `set`, `del`, `incr` or `setIf`.
+- **Values** are JSON text, up to 3.5 MiB. `cs-js` and `cs-python` encode and decode them for you, as compact JSON with sorted object keys. `cs-wasm` stores the bytes the module gives, which should be JSON, and reads back what is stored.
+- **No value.** A missing, expired or empty key has no value.
+- **Lifetime.** `ttlSeconds` keeps a value for that many seconds. 0 or less keeps it until you delete it.
 
-- `kv.incr(key, by, ttlSeconds)` adds `by`, a whole number, 1 when left out, to the integer under the key, 0 when it has none, stores the sum as a JSON integer and returns it. Increments at once all count. The integer stays within 2^53-1 either way, the largest a JavaScript number holds exactly; past it, or on a value that is not a JSON integer, the call fails with `CS_VALIDATION_FAILED`. `ttlSeconds` is how long a key it creates lives; a key that has a value keeps its expiry, so a counter with a lifetime counts in a fixed window.
-- `kv.setIf(key, value, condition)` stores the value only where the key has no value (`{ifAbsent: true}`) or only where it holds a value equal to an expected one (`{equals: expected}`), and returns whether it did. Values are compared as JSON: the order of the keys of an object, the spaces and the way a number is written do not matter. With `ifAbsent` and a `ttlSeconds` it is a lock that expires; with `equals` it is a compare-and-swap.
+> **Warning:** `kv.get` followed by `kv.set` is not atomic. When two invocations overlap, both can read the old value, and one update is lost. Use `kv.incr` or `kv.setIf` instead.
 
-In CefasDB both read the key and write it on the condition that it did not change in between, and try again when it did: CefasDB v0.9.4 keeps a conditional put of one row under contention, and nothing else that would do. After a bounded number of tries the call fails with `CS_STORAGE_CAS_FAILED`, and calling again may succeed.
+**`kv.incr(key, by, ttlSeconds)`** adds `by` to the integer under the key and returns the sum. Increments that run at the same time all count.
+
+- `by` is a whole number, 1 by default. A key without a value counts as 0.
+- The integer stays within 2^53-1 in either direction, the largest that a JavaScript number holds exactly. Beyond that, or on a value that is not a JSON integer, the call fails with `CS_VALIDATION_FAILED`.
+- `ttlSeconds` applies only to a key that the call creates. A key that has a value keeps its expiry, so a counter with a lifetime counts in a fixed window.
+
+**`kv.setIf(key, value, condition)`** stores the value only when the condition holds, and returns whether it did.
+
+| Condition | Stores the value when | Use it for |
+|---|---|---|
+| `{ifAbsent: true}` | The key has no value | A lock that expires, with `ttlSeconds` |
+| `{equals: expected}` | The key holds a value equal to `expected` | A compare-and-swap |
+
+Give exactly one of the two. Values are compared as JSON: the order of object keys, spaces and the way a number is written do not matter.
+
+Both calls read the key, write it on the condition that it did not change in between, and try again when it did. After a bounded number of tries they fail with `CS_STORAGE_CAS_FAILED`. Calling again may succeed.
 
 ## Helpers
 
-A runtime also gives a function code that runs in the function, reaches nothing of the platform and needs no capability. Each helper has the name and the behaviour other runtimes of its language give it, so that a function that uses one runs there unchanged. They are what the bodies of HTTP need: the event of the `http` trigger and the input of a Cadence activity hold their bytes in base64, `http.fetch` answers its body in base64, and a response with `isBase64Encoded` carries base64.
+Helpers run inside the function and need no capability. You use them for base64 bodies: the event of the `http` trigger, the input of a Cadence activity, the body that `http.fetch` returns, and a response with `isBase64Encoded`.
 
-| Helper | cs-js | cs-python | cs-wasm |
-| --- | --- | --- | --- |
+| Conversion | `cs-js` | `cs-python` | `cs-wasm` |
+|---|---|---|---|
 | base64 and a string of bytes | `atob`, `btoa` | the standard library | the module's own |
-| UTF-8 | `TextEncoder`, `TextDecoder` (UTF-8 alone) | the standard library | the module's own |
+| UTF-8 | `TextEncoder`, `TextDecoder` (UTF-8 only) | the standard library | the module's own |
 | base64 and bytes | `Uint8Array.fromBase64`, `Uint8Array.prototype.toBase64` | the standard library | the module's own |
 
-In cs-js `atob`, `btoa`, `TextEncoder` and `TextDecoder` are the globals of the Web, with the behaviour of the WHATWG standards; `Uint8Array.fromBase64` and `toBase64` are the base64 of ECMAScript (the arraybuffer-base64 proposal), with their options: `alphabet` (`base64` or `base64url`), `lastChunkHandling` (`loose`, `strict` or `stop-before-partial`) and `omitPadding`. The body of an HTTP request as JSON is `JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.body)))`, and bytes answered are `{ statusCode: 200, body: bytes.toBase64(), isBase64Encoded: true }`.
+In `cs-js`, read the JSON body of an HTTP request and return bytes like this:
+
+```js
+const order = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.body)));
+const bytes = new TextEncoder().encode(JSON.stringify(order));
+return { statusCode: 200, body: bytes.toBase64(), isBase64Encoded: true };
+```
+
+`atob`, `btoa`, `TextEncoder` and `TextDecoder` behave as the WHATWG standards define them. `Uint8Array.fromBase64` and `toBase64` are ECMAScript's (the arraybuffer-base64 proposal), with these options:
+
+| Option | Of | Values |
+|---|---|---|
+| `alphabet` | both | `base64`, `base64url` |
+| `lastChunkHandling` | `fromBase64` | `loose`, `strict`, `stop-before-partial` |
+| `omitPadding` | `toBase64` | a boolean |
 
 ## The contract
 
-Source: `spec/cs.host.v1.json`.
+This is `spec/cs.host.v1.json`, the source of this page. Tests compare it with the code of each runtime. For each entry of `calls` it gives:
+
+- `args` and `result`: what you pass and what you get;
+- `capability`: what the call needs;
+- `errors` and `limits`;
+- `runtimes`: the signature in each runtime.
+
+The packages for function authors follow the same contract: `cs.d.ts` for `cs-js`, `cs_python.pyi` for `cs-python`, and the Rust crate `sous-function` for `cs-wasm`. The C header `spec/wasm/cs_host.h` declares the `cs-wasm` imports.
 
 ```json
 {

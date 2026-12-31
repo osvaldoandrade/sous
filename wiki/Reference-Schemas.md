@@ -1,12 +1,61 @@
 # Reference: Schemas
 
-This page consolidates the JSON schemas Sous uses for persisted records and on-the-wire messages. The function manifest has a JSON Schema file, `spec/cs.function.script.v1.json`, which this page transcribes verbatim and whose test keeps it true to the validator of the control plane. The requests and answers of the HTTP API are described by the OpenAPI document `api/openapi/openapi.yaml` and by the Go types of package `api`, which tests keep equal (see [REST API](Developers-REST-API)). The other shapes are Go structs in `internal/domain`, and this page documents the JSON each produces with `encoding/json`. All schemas target JSON Schema draft 2020-12. When a field is appended to a schema, the change is additive — existing producers and consumers round-trip the new schema unchanged.
+These are the JSON documents that Sous stores and passes between its parts. Use this page to check a field's name, type or limits.
+
+| Schema | What it describes | Source |
+|---|---|---|
+| [Function manifest](#1-function-manifest) | `manifest.json`: what you write for each function | `spec/cs.function.script.v1.json` |
+| [InvocationRequest](#2-invocationrequest) | One call of a function, as an invoker receives it | `internal/domain/invocation.go` |
+| [InvocationResult](#3-invocationresult) | The outcome of that call | `internal/domain/invocation.go` |
+| [Audit event](#4-audit-event-envelope) | One change made through the control plane | `internal/domain/audit.go` |
+| [WorkerBinding](#5-workerbinding) | A Cadence task list and the functions that serve it | `internal/domain/cadence.go` |
+| [Schedule](#6-schedule) | A rule that runs a function periodically | `internal/domain/schedule.go` |
+
+How to read them:
+
+- All schemas use JSON Schema draft 2020-12.
+- Only the manifest has a schema file in the repository. This page copies it verbatim, and tests keep it equal to the control plane's validator. The other schemas here describe the JSON that the Go structs produce.
+- New fields may be added to a schema. Accept fields that you do not know.
+- For the bodies of the HTTP API, use the [REST API](Developers-REST-API) and its OpenAPI document, `api/openapi/openapi.yaml`.
 
 ## 1. Function manifest
 
-The function manifest (`manifest.json` inside the bundle) declares the runtime, entry, handler, limits, and capabilities a function needs at activation time. The control plane validates the manifest at draft upload and again at publish, refusing any value outside the schema. Capability fields are the operative authorisation surface — the runtime enforces them at invoke time. Consumers: [Functions: lifecycle](Programming-Model-Functions#lifecycle-draft-version-alias), [JavaScript](Creating-Functions-JavaScript), [Security](Operators-Security).
+`manifest.json`, in the function's bundle, declares the function's runtime, entry file, limits and capabilities. The control plane validates it when you publish a version, and refuses an invalid one with `CS_VALIDATION_MANIFEST_INVALID`. The runtime enforces the capabilities on every host call.
 
-Source: `spec/cs.function.script.v1.json`.
+Required fields:
+
+| Field | Value |
+|---|---|
+| `schema` | `cs.function.script.v1` |
+| `entry` | The file that holds the function: letters, digits, `.`, `_`, `/` and `-` |
+| `handler` | `default` |
+| `limits.timeoutMs` | 1 to 900,000 |
+| `limits.memoryMb` | 16 to 4,096 |
+| `limits.maxConcurrency` | 1 to 100 |
+| `capabilities.kv` | `prefixes` (up to 64) and `ops`: `get`, `set`, `del`, `incr`, `setIf` |
+| `capabilities.codeq` | `publishTopics`, up to 64. Topics that start with `cs.` are the platform's |
+| `capabilities.http` | `allowHosts` (up to 128) and `timeoutMs` (1 to 30,000) |
+
+A function that uses no keys, topics or hosts still declares the three capabilities, with empty lists.
+
+Optional fields:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `name` | none | The function's name. `cs fn init` writes it, and a deploy without a name uses it. The control plane does not read it |
+| `runtime` | `cs-js` | `cs-js`, `cs-python` or `cs-wasm` |
+| `runtimeVersion` | the latest installed | A pin of the runtime's version, such as `cs-js@1` or `python3.12` |
+| `capabilities.invoke` | no functions | The functions it may call. See [Calling another function](Programming-Model-Functions#calling-another-function) |
+| `capabilities.cadence` | no domains | The Cadence domains whose workflows it may start and talk to. See [Workflow Clients](Programming-Model-Workflow-Clients) |
+| `imports` | none | The JavaScript dependencies frozen into the bundle at publish |
+| `cadence.kind` | `activity` | `workflow` turns on the determinism check at publish |
+| `durability` | `sync` | When the activation of a synchronous call is written. See [Durability](Programming-Model-Functions#durability-of-activations) |
+| `sampling` | keep all | Which activations are kept in full. See [Activation sampling](Operators-Observability#activation-sampling) |
+| `logs` | `end` | `live` also writes the log while the function runs. See [Live logs](Programming-Model-Functions#live-logs) |
+
+The control plane ignores fields that it does not know, so check your spelling: a misspelled optional field has no effect and gives no error.
+
+The full schema:
 
 ```json
 {
@@ -195,13 +244,20 @@ Source: `spec/cs.function.script.v1.json`.
 }
 ```
 
-The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `capabilities.cadence` (the Cadence domains of the tenant whose workflows the function may start and talk to, see [Workflow Clients](Programming-Model-Workflow-Clients)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check), `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), `logs` (whether the lines of the log are also written while the function runs; see [Functions](Programming-Model-Functions#live-logs)) and `sampling` (which activations are kept in full; see [Observability](Operators-Observability#activation-sampling)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
-
 ## 2. InvocationRequest
 
-Every invocation is described by an `InvocationRequest`. The schema is the contract between whatever starts an invocation and the invoker, which is its sole consumer. For a caller that waits, the HTTP gateway, the control plane (a synchronous `:invoke`), and the Cadence poller build the request and hand it straight to an invoker: a function call when the `invoker` role is in the same process, `POST /internal/v1/invoke` on the invoker's listener otherwise. For an API call in async mode the control plane puts the request on the topic `cs.invoke`. For a tick of a schedule and a message of a subscription the invoker builds the request itself, from the tick or the message it took from codeQ, and for a call of `cs.invoke` from the function that made it. Consumers: [HTTP](Event-Sources-HTTP), [Schedule](Event-Sources-Schedule), [Cadence Activities](Event-Sources-Cadence-Activities), [codeQ Topics](Event-Sources-codeQ-Topics).
+Every call of a function becomes an `InvocationRequest`, whatever the trigger. The invoker is its only consumer.
 
-Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON file; the schema below is the transcribed contract).
+| The call | Who builds the request | How it reaches the invoker |
+|---|---|---|
+| An HTTP request | The HTTP gateway | Directly |
+| A synchronous `:invoke` | The control plane | Directly |
+| A Cadence activity | The Cadence poller | Directly |
+| An asynchronous `:invoke` | The control plane | Through the codeQ topic `cs.invoke` |
+| A schedule tick, a subscription message | The invoker, from what it took from codeQ | Already there |
+| `cs.invoke` in a function | The invoker, from the calling function | Already there |
+
+"Directly" is a function call when the `invoker` role runs in the same process. Otherwise it is `POST /internal/v1/invoke` on the invoker's listener.
 
 ```json
 {
@@ -222,14 +278,14 @@ Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON
   "properties": {
     "activation_id": { "type": "string", "format": "uuid" },
     "request_id": { "type": "string", "minLength": 8, "maxLength": 64 },
-    "tenant": { "type": "string", "minLength": 3, "maxLength": 64 },
+    "tenant": { "type": "string", "minLength": 2, "maxLength": 63 },
     "namespace": { "type": "string", "minLength": 1, "maxLength": 64 },
     "ref": {
       "type": "object",
       "required": ["function"],
       "properties": {
         "function": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "alias": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "alias": { "type": "string", "minLength": 2, "maxLength": 32 },
         "version": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false
@@ -239,7 +295,19 @@ Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON
       "required": ["type", "source"],
       "properties": {
         "type": { "enum": ["http", "schedule", "cadence", "api", "subscription", "invoke"] },
-        "source": { "type": "object" }
+        "source": { "type": "object" },
+        "sampling": {
+          "type": "object",
+          "description": "Which activations are kept in full. It takes the place of the version's own policy.",
+          "properties": {
+            "mode": { "enum": ["always", "head", "tail", "probabilistic"] },
+            "head_per_minute": { "type": "integer" },
+            "tail_on_error": { "type": "boolean" },
+            "tail_on_slow_ms": { "type": "integer" },
+            "probability": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": false
     },
@@ -258,35 +326,43 @@ Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON
     },
     "deadline_ms": { "type": "integer", "minimum": 1 },
     "event": {},
+    "cadence_task_token": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "The token of the Cadence activity that the invocation runs. The invoker records heartbeats with it. The function does not see it."
+    },
     "keyed": {
       "type": "boolean",
-      "description": "The caller named the activation, as a call with an Idempotency-Key does, and may call again under that name: the activation is recorded before the answer whatever the durability of the function."
+      "description": "The caller named the activation, as a call with an Idempotency-Key does, and may call again under that name. The activation is recorded before the caller gets the response, whatever the function's durability."
     }
   },
   "additionalProperties": false
 }
 ```
 
-The `event` field is intentionally open: each trigger type fills it with the input the user code will see (the HTTP request, the schedule payload, the message of a subscription, the Cadence activity input). The runtime decodes `event` through the per-binding codec when the trigger is Cadence.
+**`event`** can be any JSON value: each trigger fills it with what the function receives. For a Cadence activity it carries the input as undecoded bytes in base64, with the name of the binding's codec. See [Triggers and their events](Reference-Host-Contract#triggers-and-their-events).
 
-The `trigger.source` object says where the invocation came from, and the function reads it as `ctx.trigger.source`. Its keys depend on the trigger type:
+**`trigger.source`** says where the call came from. The function reads it as `ctx.trigger.source`.
 
 | `trigger.type` | Keys of `trigger.source` |
-|----------------|--------------------------|
+|---|---|
 | `http` | `path`, `traceparent`, and `parent_activation_id` when the request carried `X-CS-Parent-Activation` |
 | `api` | `path`, `mode` (`sync` or `async`) |
 | `schedule` | `schedule_name`, `tick_id` |
 | `subscription` | `binding`, `topic`, `envelope_id`, `delivery` |
-| `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `attempt` |
-| `invoke` | `parent_activation_id`, the activation of the function that called this one with `cs.invoke`; `root_activation_id`, the root of its tree; `depth`, how many `cs.invoke` calls lead from that root to this activation |
+| `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt`; and `local`, set to `true`, in a local activity |
+| `invoke` | `parent_activation_id`: the activation that called `cs.invoke`; `root_activation_id`: the root of its tree; `depth`: how many `cs.invoke` calls lead from that root to this activation |
 
-Work that came from a queue (an API call in async mode, a tick, a message) also carries `attempt`, the number of the attempt, and from the second attempt on `retry_of`, the activation ID of the first attempt. See [Retries and dead letters](Managing-Functions-Retries).
+Queued work (an asynchronous API call, a tick, a message) also carries `attempt`, the number of the attempt from 1. From the second attempt on it carries `retry_of`, the activation ID of the first. See [Retries and Dead Letters](Managing-Functions-Retries).
 
 ## 3. InvocationResult
 
-After user code runs (or the activation times out), the invoker returns an `InvocationResult`. A caller that waits (the HTTP gateway, the control plane for a synchronous `:invoke`, the Cadence poller) receives it as the answer of its direct call, after the activation was recorded. For work that came from a queue the invoker submits it to codeQ as the result of the task, where whoever created the task reads it. There is no results topic and no stored result that a caller polls for: `cs.results.v1` is only the name of the schema. Consumers: [HTTP](Event-Sources-HTTP), [codeQ Topics](Event-Sources-codeQ-Topics), [Observability](Operators-Observability).
+When the function ends or times out, the invoker returns an `InvocationResult`.
 
-Source: `InvocationResult` in `internal/domain/invocation.go` (no separate JSON file; the schema below is the transcribed contract). The control plane answers a synchronous `:invoke` with the `InvokeResult` of the OpenAPI document (`api.InvokeResult`), which carries `activation_id`, `status`, `duration_ms`, `result` and `error`, the last two `null` when absent.
+- **A caller that waits** (the gateway, the control plane for a synchronous `:invoke`, the Cadence poller) receives it as the response to its direct call.
+- **For queued work** the invoker submits it to codeQ as the result of the task.
+
+`cs.results.v1` is only the schema's name. There is no topic of results to read.
 
 ```json
 {
@@ -325,13 +401,16 @@ Source: `InvocationResult` in `internal/domain/invocation.go` (no separate JSON 
 }
 ```
 
-The `result` and `error` fields are mutually exclusive: a `success` status carries `result`, an `error` or `timeout` status carries `error`. `error.code` and `error.retryable` are there only for a failure the function chose: the code it chose and whether it said the work may succeed when it runs again (see [Host Contract](Reference-Host-Contract#errors)). The status code inside `result.statusCode` is the value the function returned, not the HTTP status of the gateway's response.
+- `result` and `error` exclude each other. The status `success` has a `result`; `error` and `timeout` have an `error`.
+- `result.statusCode` is the status that the function returned.
+- `error.code` and `error.retryable` appear only when the function chose its failure. See [Errors](Reference-Host-Contract#errors).
+- `error.stack` is reserved. The runtimes put a stack trace in `error.message`.
+
+The control plane answers a synchronous `:invoke` with a slightly different shape, `InvokeResult` in the OpenAPI document: `activation_id`, `status`, `duration_ms`, `result` and `error`. There the last two are `null` when absent, and there is no `request_id`.
 
 ## 4. Audit event envelope
 
-Audit events are emitted by the control plane on the success path of every mutation and shipped to one or more sinks (stdout JSON, codeQ topic, HMAC-signed webhook). The envelope is the wire shape the sinks marshal — the in-process Go view is `audit.Event` in `internal/audit/event.go`, and the schema below documents the JSON it produces. The contract is append-only: new fields may be added but existing ones are never renamed or removed. The `schema_version` field exists so consumers can fan out on the wire schema independently of the Go struct. Consumers: [ledgerDB-Audit](Enabled-Services-ledgerDB-Audit), [Security](Operators-Security), [Observability](Operators-Observability).
-
-Source: `internal/audit/event.go` (no separate JSON file; the schema below is the transcribed contract).
+The control plane emits an audit event after each change that succeeds. It sends the event to the one sink you configure in `plugins.audit.sink`: standard output, a codeQ topic or a webhook signed with HMAC. See [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the sinks and [Security](Operators-Security#audit) for how to use the events.
 
 ```json
 {
@@ -343,7 +422,7 @@ Source: `internal/audit/event.go` (no separate JSON file; the schema below is th
     "schema_version": { "const": "1" },
     "event_id": { "type": "string", "minLength": 1, "maxLength": 128 },
     "ts": { "type": "string", "format": "date-time" },
-    "tenant": { "type": "string", "minLength": 3, "maxLength": 64 },
+    "tenant": { "type": "string", "minLength": 2, "maxLength": 63 },
     "actor": { "type": "string", "maxLength": 256 },
     "action": { "type": "string", "minLength": 1, "maxLength": 128 },
     "resource": { "type": "string", "minLength": 1, "maxLength": 512 },
@@ -358,11 +437,21 @@ Source: `internal/audit/event.go` (no separate JSON file; the schema below is th
 }
 ```
 
-`action` follows the dotted form `<entity>.<verb>` — for example `function.publish`, `function.alias.set`, `cadence.worker.create`. `resource` is a URN-style identifier such as `fn://tenant/ns/name@v3` or `fn://tenant/ns/name/alias/prod`. `detail` is an open map for additional structured context (`draft_id`, `version`, `alias`); the audit recorder never places secret material or bundle bytes there.
+| Field | Meaning |
+|---|---|
+| `schema_version` | `1`. Fields may be added within a version, but none is renamed or removed |
+| `event_id` | Identifies the event. Use it to drop duplicates |
+| `ts` | When the event was emitted, after the change was stored |
+| `actor` | The subject of the principal who made the change |
+| `action` | `<entity>.<verb>`, such as `function.publish`, `function.alias.set` or `cadence.worker.create` |
+| `resource` | What changed, as a URN: `fn://tenant/ns/name@v3`, `fn://tenant/ns/name/alias/prod`, `schedule://tenant/ns/name` |
+| `outcome` | `success`. The schema also has `denied` and `error`, which the control plane does not emit today |
+| `request_id` | The request's `X-Request-Id` |
+| `detail` | More context, such as `draft_id`, `version` or `alias`. It never holds secrets or bundle bytes |
 
 ## 5. WorkerBinding
 
-A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (the `cadence` role of `cs-server`) reads bindings to learn which domain and task list to long-poll, how to map activity names to function refs, and which codecs to apply on the wire. The Go struct is `WorkerBinding` in `internal/domain/cadence.go`; the schema below documents the JSON form. Consumers: [Cadence activities](Event-Sources-Cadence-Activities), [REST-API](Developers-REST-API).
+A `WorkerBinding` ties a Cadence task list to functions. The Cadence poller reads it to learn which domain and task list to poll, which function runs each activity type, and which codecs to use. See [Cadence Activities](Event-Sources-Cadence-Activities#worker-bindings).
 
 ```json
 {
@@ -382,7 +471,7 @@ A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (th
     "enabled"
   ],
   "properties": {
-    "tenant": { "type": "string", "minLength": 3, "maxLength": 64 },
+    "tenant": { "type": "string", "minLength": 2, "maxLength": 63 },
     "namespace": { "type": "string", "minLength": 1, "maxLength": 64 },
     "name": { "type": "string", "minLength": 3, "maxLength": 64 },
     "domain": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -390,12 +479,13 @@ A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (th
     "worker_id": { "type": "string", "minLength": 1, "maxLength": 128 },
     "activity_map": {
       "type": "object",
+      "minProperties": 1,
       "additionalProperties": {
         "type": "object",
         "required": ["function"],
         "properties": {
           "function": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "alias": { "type": "string", "minLength": 1, "maxLength": 32 },
+          "alias": { "type": "string", "minLength": 2, "maxLength": 32 },
           "version": { "type": "integer", "minimum": 1 }
         },
         "additionalProperties": false
@@ -424,13 +514,31 @@ A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (th
 }
 ```
 
-`kind` selects which Cadence task surface the binding polls: `activity` (the default, also used when omitted) long-polls ActivityTasks and routes them through `activity_map`; `workflow` long-polls DecisionTasks and dispatches them to the workflow executor. Workflow bundles are subject to the determinism linter at publish time and fail with `CS_WORKFLOW_NON_DETERMINISTIC` if they call banned APIs.
+`kind` selects what the binding polls:
 
-The request shape of `POST` and `PUT .../cadence/workers`, `CreateWorkerBindingRequest`, omits the server-owned fields (`tenant`, `namespace`): the path carries them. Its `enabled` is optional and defaults to true. The control plane stores the request's `kind` (`activity` when it is left out) and its `input_codec` and `output_codec`, and refuses a codec it does not know with `CS_VALIDATION_UNSUPPORTED_CODEC`. See [REST API](Developers-REST-API#110-cadence-worker-bindings).
+| `kind` | Polls | Runs |
+|---|---|---|
+| `activity`, the default | Activity tasks | The function that `activity_map` names for the activity type |
+| `workflow` | Decision tasks | The workflow executor |
+
+Workflow code must be deterministic. A publish that calls a banned API fails with `CS_WORKFLOW_NON_DETERMINISTIC`.
+
+**To create or change a binding,** send a `CreateWorkerBindingRequest` to `POST` or `PUT .../cadence/workers`. It differs from the record:
+
+| Field | In the request |
+|---|---|
+| `tenant`, `namespace` | Not accepted: the path carries them |
+| `enabled` | Optional, `true` by default |
+| `kind` | Optional, stored as `activity` when left out |
+| `pollers.activity` | Optional. 0 means 1 |
+| `limits.max_inflight_tasks` | Optional. 0 means `cs_cadence_poller.limits.max_inflight_tasks_default` |
+| `input_codec`, `output_codec` | Optional. Empty means `json`. An unknown codec fails with `CS_VALIDATION_UNSUPPORTED_CODEC` |
+
+See [REST API](Developers-REST-API#110-cadence-worker-bindings).
 
 ## 6. Schedule
 
-A `ScheduleRecord` makes a function run periodically: the control plane registers it as a rule on codeQ, codeQ produces a tick at every slot of the rule, and the invoker runs the function for each tick. The v0.1 form uses `every_seconds`; the E4.01 form adds cron expressions with timezone and jitter. An overlap policy controls what happens when the previous tick is still running. The Go struct is `Schedule` in `internal/domain/schedule.go`; the schema below documents the JSON form. Consumers: [Schedule](Event-Sources-Schedule), [REST API](Developers-REST-API).
+A `Schedule` runs a function periodically. The control plane registers it as a rule on codeQ, codeQ produces a tick at every slot of the rule, and the invoker runs the function for each tick. See [Schedule](Event-Sources-Schedule).
 
 ```json
 {
@@ -448,7 +556,7 @@ A `ScheduleRecord` makes a function run periodically: the control plane register
     "created_at_ms"
   ],
   "properties": {
-    "tenant": { "type": "string", "minLength": 3, "maxLength": 64 },
+    "tenant": { "type": "string", "minLength": 2, "maxLength": 63 },
     "namespace": { "type": "string", "minLength": 1, "maxLength": 64 },
     "name": { "type": "string", "minLength": 3, "maxLength": 64 },
     "every_seconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
@@ -458,7 +566,7 @@ A `ScheduleRecord` makes a function run periodically: the control plane register
       "required": ["function"],
       "properties": {
         "function": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "alias": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "alias": { "type": "string", "minLength": 2, "maxLength": 32 },
         "version": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false
@@ -467,16 +575,26 @@ A `ScheduleRecord` makes a function run periodically: the control plane register
     "enabled": { "type": "boolean" },
     "created_at_ms": { "type": "integer", "minimum": 0 },
     "kind": { "enum": ["", "interval", "cron"] },
-    "cron": { "type": "string", "maxLength": 128 },
-    "tz": { "type": "string", "maxLength": 64 },
-    "jitter_ms": { "type": "integer", "minimum": 0 }
+    "cron": { "type": "string" },
+    "tz": { "type": "string" },
+    "jitter_ms": { "type": "integer", "minimum": 0, "maximum": 3600000 }
   },
   "additionalProperties": false
 }
 ```
 
-Validation rejects schedules that mix `every_seconds` and `cron` — a schedule is either interval-based (`kind: "interval"`, default when `every_seconds` is set) or cron-based (`kind: "cron"`, used when `cron` is set). `tz` defaults to UTC when empty. A cron rule must also be one that codeQ accepts: in particular Sunday is `0`, not `7`. `jitter_ms` delays every tick of a schedule by the same part of that many milliseconds, which differs from schedule to schedule, so that schedules with the same rule do not all start at once.
+A schedule is either an interval or a cron rule, never both. A request that sets `every_seconds` and `cron` is refused with `CS_VALIDATION_FAILED`.
 
-Sous stores no tick state for a schedule. The former `ScheduleState` (`next_tick_ms`, `tick_seq`) no longer exists, because codeQ produces the ticks. The message of a tick names only the schedule (`tenant`, `namespace`, `name`); what runs is read from the record when the tick is handled, so a schedule that changed in between runs as it is now.
+| Field | Meaning |
+|---|---|
+| `kind` | `interval` or `cron`. When you leave it out, it is `cron` if `cron` is set, and `interval` otherwise |
+| `every_seconds` | The interval, 1 to 86,400. It is 0 in a cron schedule |
+| `cron` | A cron expression of five fields. Sunday is `0` or `7`. codeQ must accept the rule too |
+| `tz` | The IANA time zone of the cron rule, UTC when empty |
+| `overlap_policy` | What a tick does while the previous run has not finished: `skip` (the default), `queue` or `parallel` |
+| `jitter_ms` | Delays every tick of the schedule by the same amount, below this many milliseconds. The amount differs between schedules, so schedules with the same rule do not all start at once |
+| `payload` | The event that the function receives |
 
-The create-time request shape, `CreateScheduleRequest`, omits the server-owned fields (`tenant`, `namespace`, `enabled`, `created_at_ms`) and otherwise mirrors the record.
+A tick names only the schedule (`tenant`, `namespace`, `name`). Sous reads the record when it handles the tick, so a schedule that changed in between runs as it is now.
+
+**To create a schedule,** send a `CreateScheduleRequest`. It has the fields of the record without `tenant`, `namespace`, `enabled` and `created_at_ms`, which the server sets.
