@@ -61,11 +61,17 @@ func TestTheSparesFollowTheFreshProcessesTaken(t *testing.T) {
 // An idle pool keeps few spare processes; a burst of functions without a
 // process of their own grows the spares to the bound, for the next burst;
 // and once the burst is past the history, they go back to the least.
+//
+// The pool counts the processes taken by its clock, and the test holds that
+// clock: how long the processes take to start, which a busy machine
+// stretches, is no time of the history.
 func TestThePoolSizesItsSparesByTheProcessesTaken(t *testing.T) {
-	h := newHarness(t, func(c *Config) { c.Spare, c.Keep, c.KeptIdle = 4, 0, 2*time.Second })
+	const history = 3 * time.Second
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	h := newHarness(t, func(c *Config) { c.Spare, c.Keep, c.KeptIdle, c.now = 4, 0, history, clock.Now })
 	waitFor := func(what string, done func() bool) {
 		t.Helper()
-		deadline := time.Now().Add(15 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for !done() {
 			if time.Now().After(deadline) {
 				t.Fatalf("%s: %d spare processes ready", what, len(h.pool.spares))
@@ -98,9 +104,13 @@ func TestThePoolSizesItsSparesByTheProcessesTaken(t *testing.T) {
 		}
 	}
 	waitFor("the second burst is replaced too", func() bool { return len(h.pool.spares) == 4 })
-	lastBurst := time.Now()
-	waitFor("once the bursts are past the history, the spares go back to the least", func() bool { return len(h.pool.spares) == 0 })
-	if quiet := time.Since(lastBurst); quiet < time.Second {
-		t.Fatalf("the spares of a burst went after %v, within the history of 2s", quiet)
+
+	// The last second of the history still knows of the bursts.
+	clock.advance(history - time.Second)
+	h.pool.trimSpares()
+	if ready := len(h.pool.spares); ready != 4 {
+		t.Fatalf("within the history of %v, %d spare processes are left of the 4 of the bursts", history, ready)
 	}
+	clock.advance(time.Second)
+	waitFor("once the bursts are past the history, the spares go back to the least", func() bool { return len(h.pool.spares) == 0 })
 }
