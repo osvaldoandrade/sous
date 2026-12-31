@@ -1,44 +1,87 @@
 # Event Sources: Cadence Activities
 
-The Cadence poller runs Sous functions as Cadence activities. It long-polls a Cadence task list for activity tasks, runs the function that each task's activity type maps to, and answers Cadence with the function's outcome. The workflow that schedules the activity can be a Sous workflow (see [Cadence Workflows](Event-Sources-Cadence-Workflows)) or a workflow written with any Cadence client library; to Cadence, Sous is one more worker of the task list.
+The Cadence poller runs Sous functions as Cadence activities. An **activity** is one step of a workflow: it can do I/O, take long, fail and be retried. Use this when a workflow, written in Sous or with any Cadence client library, needs a Sous function to do some of its work.
 
-The poller is the `cadence` role of `cs-server`, the package `internal/roles/poller`. It is not a default role: a process runs it only when `--roles` names it. Cadence waits for the outcome of an activity, so the poller hands each activity straight to an invoker, as the HTTP gateway does with a request, and no queue sits in between. A process that has the `cadence` role and not the `invoker` role reaches the invoker processes at `cs_invoker_pool.url`.
+The **Cadence poller** is the `cadence` role of `cs-server`. It long-polls a Cadence task list, runs the function that each activity type maps to, and reports the outcome to Cadence. To Cadence, Sous is one more worker of the task list.
 
-## How Sous reaches Cadence
+## Before you start
 
-Sous speaks the gRPC API of the Cadence frontend, `uber.cadence.api.v1`. No proxy or bridge sits between them.
+- A Cadence server that Sous can reach. For local work, [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) starts one.
+- A process that runs the `cadence` role. It is not a default role: name it in `--roles`. A process with `cadence` and without `invoker` reaches the invokers at `cs_invoker_pool.url`.
+- `cs_cadence_poller.cadence.addr` in the configuration of every process with the `cadence` or the `invoker` role.
+- A Cadence domain for your tenant, in `cs_cadence_poller.tenant_domains` (see [Domains](#domains)).
 
-- **The API.** The `.proto` files are vendored from [cadence-idl](https://github.com/cadence-workflow/cadence-idl) at commit `9d5deb7`, the IDL of Cadence server v1.4.6, under `internal/cadence/apiv1/idl`, whose README records the source. `make proto` generates the Go code into `internal/cadence/apiv1`.
-- **The client.** `internal/cadence/frontend` implements the port `cadence.Frontend` (`internal/cadence/frontend.go`). A long poll has a deadline of 70 seconds; every other call has 10 seconds. Every call carries the headers the frontend's RPC layer requires: `rpc-service: cadence-frontend`, `rpc-caller: sous`, `rpc-encoding: proto`. Payloads are the bytes Cadence holds, with no further wrapping.
-- **The address.** `cs-server` builds the client when `cs_cadence_poller.cadence.addr` is set (`cmd/cs-server/cadence.go`) and hands it to the roles of the process. The `cadence` role refuses to start without it. The invoker processes need it too, because they record the heartbeats of the activities they run (see [Heartbeats](#heartbeats)).
+## Example
+
+1. Write a function that serves the activity type `Reconcile`:
+
+   ```js
+   // reconcile/function.js: the activity
+   export default async function handle(event, ctx) {
+     const { orderId } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)))
+     const receipt = await reconcile(orderId)
+     return { statusCode: 200, body: JSON.stringify({ receipt }) }
+   }
+   ```
+
+   `reconcile(orderId)` stands for your own code. `cs fn init <dir> --template cadence-activity` writes a complete starting point.
+
+2. Publish it, and allow the poller to run it:
+
+   ```bash
+   ./bin/cs fn create reconcile
+   ./bin/cs publish reconcile reconcile --alias prod --invoke-cadence-roles role:cadence
+   ```
+
+3. Bind the task list to the function:
+
+   ```bash
+   ./bin/cs worker create payments-activities --domain payments --tasklist payments \
+     --worker-id sous-payments --activity Reconcile=reconcile@prod
+   ```
+
+4. Schedule the activity from a workflow on the same task list. This one is a Sous workflow:
+
+   ```js
+   // order-workflow/function.js: the workflow
+   export default async function order(input, ctx) {
+     const response = await cs.workflow.scheduleActivity("Reconcile", { orderId: input.orderId }, {
+       startToCloseTimeoutSeconds: 120,
+       retryPolicy: { initialIntervalSeconds: 1, backoffCoefficient: 2, maximumAttempts: 5 },
+     })
+     return JSON.parse(response.body)
+   }
+   ```
+
+[Sample App: Cadence Activity](Sample-Apps-Cadence-Activity) is a complete activity with heartbeats and cancellation.
+
+## How an activity runs
+
+```mermaid
+sequenceDiagram
+  participant C as Cadence
+  participant P as Cadence poller
+  participant I as Invoker
+  P->>C: PollForActivityTask(domain, task list, worker_id)
+  C-->>P: activity task (token, type, input)
+  P->>P: resolve the function, check its roles
+  P->>I: InvocationRequest (trigger cadence)
+  I-->>C: RecordActivityTaskHeartbeat (from cs.cadence.heartbeat)
+  I-->>P: InvocationResult
+  alt success
+    P->>C: RespondActivityTaskCompleted(response)
+  else error or timeout
+    P->>C: RespondActivityTaskFailed(reason, details)
+  else canceled
+    P->>C: RespondActivityTaskCanceled(details)
+  end
+```
+
+Cadence waits for the outcome of an activity, so the poller calls an invoker directly. No queue sits in between.
 
 ## Worker bindings
 
-A worker binding ties a Cadence domain and task list to Sous functions. An activity binding, the default `kind`, maps each activity type of the task list to a function reference. Bindings belong to a namespace and are managed through the REST API; [REST API: Cadence worker bindings](Developers-REST-API#110-cadence-worker-bindings) has the routes, the validation rules and the answers.
-
-| Route | Action | Answer |
-|---|---|---|
-| `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` | `cs:cadence:worker:create` | `201` and the binding; `409 CS_ALREADY_EXISTS` when the name is taken; `403 CS_AUTHZ_DENIED` for a domain the tenant does not own |
-| `GET .../cadence/workers` | `cs:cadence:worker:read` | `200` and `{items, next_cursor}`, paged by `limit` and `cursor` |
-| `GET .../cadence/workers/{name}` | `cs:cadence:worker:read` | `200` and the binding |
-| `PUT .../cadence/workers/{name}` | `cs:cadence:worker:update` | `200` and the binding; `404` when it does not exist; `403 CS_AUTHZ_DENIED` for a domain the tenant does not own |
-| `DELETE .../cadence/workers/{name}` | `cs:cadence:worker:delete` | `204` |
-
-The fields of a binding:
-
-| Field | Meaning |
-|---|---|
-| `name` | Name of the binding in its namespace, by the rule of function names. |
-| `domain`, `tasklist` | The Cadence domain and task list the poller polls. The domain is one of the tenant's (see [Domains](#domains)). |
-| `worker_id` | The identity the poller gives in its polls of this binding. |
-| `kind` | `activity` (the default) or `workflow`. A workflow binding polls decision tasks; see [Cadence Workflows](Event-Sources-Cadence-Workflows). |
-| `activity_map` | Activity type to function reference: `{ "function": ..., "alias": ... }` or `{ "function": ..., "version": ... }`. For a workflow binding, the keys are workflow types. |
-| `pollers.activity` | How many long polls of the task list the poller keeps open for the binding. Default `1`, at most `256`. |
-| `limits.max_inflight_tasks` | How many tasks of the binding may be in flight at once in one poller process. Default `cs_cadence_poller.limits.max_inflight_tasks_default`. |
-| `input_codec`, `output_codec` | `json` (the default), `msgpack` or `raw`. See [Codecs](#codecs). Another name is refused with `400 CS_VALIDATION_UNSUPPORTED_CODEC`. |
-| `enabled` | Default `true`. A binding with `false` is kept and not polled; `PUT` it with `true` to resume. |
-
-A binding that serves two activity types of a task list:
+A **worker binding** ties a Cadence domain and task list to functions. It belongs to a namespace. This one serves two activity types:
 
 ```json
 {
@@ -55,9 +98,7 @@ A binding that serves two activity types of a task list:
 }
 ```
 
-One activity binding of a task list maps every activity type that Cadence sends there. Two activity bindings on the same task list take each other's tasks, and each fails the types it does not map with `mapping_not_found`. A task list may have one activity binding and one workflow binding: the first takes the activity tasks, the second the decision tasks.
-
-`cs worker create` creates the binding above, with an `--activity` for each type; `--kind`, `--pollers`, `--max-inflight`, `--input-codec`, `--output-codec` and `--disabled` set the other fields, which take their defaults when left out. `cs worker update` replaces a binding the same way, and `cs worker list`, `get` and `delete` read and remove them:
+The same binding with the CLI:
 
 ```bash
 ./bin/cs worker create payments-activities --domain payments --tasklist payments --worker-id sous-payments \
@@ -65,40 +106,56 @@ One activity binding of a task list maps every activity type that Cadence sends 
 ./bin/cs worker list
 ```
 
+| Field | CLI flag | Meaning |
+|---|---|---|
+| `name` | The argument | The binding's name in its namespace. It follows the rule of function names. |
+| `domain`, `tasklist` | `--domain`, `--tasklist` | The Cadence domain and task list to poll. The domain must be your tenant's (see [Domains](#domains)). |
+| `worker_id` | `--worker-id` | The identity that the poller gives when it polls for this binding. |
+| `kind` | `--kind` | `activity` (the default) or `workflow`. See [Cadence Workflows](Event-Sources-Cadence-Workflows#the-workflow-binding). |
+| `activity_map` | `--activity`, once per type | Activity type to function: `{ "function": ..., "alias": ... }` or `{ "function": ..., "version": ... }`. In a workflow binding, the keys are workflow types. |
+| `pollers.activity` | `--pollers` | How many long polls the poller keeps open. Default `1`, at most `256`. |
+| `limits.max_inflight_tasks` | `--max-inflight` | How many of the binding's tasks one poller process runs at once. Default `cs_cadence_poller.limits.max_inflight_tasks_default`. |
+| `input_codec`, `output_codec` | `--input-codec`, `--output-codec` | `json` (the default), `msgpack` or `raw`. See [Codecs](#codecs). Any other name fails with `400 CS_VALIDATION_UNSUPPORTED_CODEC`. |
+| `enabled` | `--disabled` sets `false` | Default `true`. A binding with `false` is kept and not polled. |
+
+> **Note:** Use one activity binding per task list, and map every activity type in it. Two activity bindings on one task list take each other's tasks, and each fails the types that it does not map with `mapping_not_found`. One activity binding and one workflow binding can share a task list.
+
+### Manage bindings
+
+| Command | Route, under `/v1/tenants/{tenant}/namespaces/{namespace}` | Action | Response |
+|---|---|---|---|
+| `cs worker create` | `POST /cadence/workers` | `cs:cadence:worker:create` | `201`; `409 CS_ALREADY_EXISTS` when the name is taken; `403 CS_AUTHZ_DENIED` for a domain that is not the tenant's |
+| `cs worker list` | `GET /cadence/workers` | `cs:cadence:worker:read` | `200` and `{items, next_cursor}`, paged by `limit` and `cursor` |
+| `cs worker get` | `GET /cadence/workers/{name}` | `cs:cadence:worker:read` | `200` |
+| `cs worker update` | `PUT /cadence/workers/{name}` | `cs:cadence:worker:update` | `200`; `404` when it does not exist; `403 CS_AUTHZ_DENIED` as for a create |
+| `cs worker delete` | `DELETE /cadence/workers/{name}` | `cs:cadence:worker:delete` | `204` |
+
+An update **replaces** the binding: a field that you leave out gets its default. To pause a binding, update it with `--disabled` and all its other flags. To resume it, update it without `--disabled`.
+
+The [REST API](Developers-REST-API#110-cadence-worker-bindings) has the validation rules.
+
 ### Domains
 
-Cadence knows nothing of the tenants of Sous: a domain is what it keeps apart. So a tenant binds only its own domains, which the operator gives in `cs_cadence_poller.tenant_domains` (see [Configuration](#configuration)). A create or an update of a binding that names another domain is refused with `403 CS_AUTHZ_DENIED`, whose message names the domain; the answer is the same whether another tenant has the domain or none does. A tenant that the setting leaves out has no domain, and binds none.
+A Cadence **domain** is what keeps workflows apart from each other. Cadence has no notion of Sous tenants, so an operator assigns domains to tenants in `cs_cadence_poller.tenant_domains`:
 
-An update is also how a paused binding is enabled again, so a binding stored with a domain its tenant does not own, such as one created before tenants had domains, is not enabled by it: such a binding is updated to a domain of its tenant, or deleted. The poller does not poll it in the meantime (see below).
+```yaml
+cs_cadence_poller:
+  tenant_domains:
+    acme: [orders, billing]
+```
 
-### How the poller follows the bindings
+- A domain belongs to one tenant at most. A tenant that is not listed has none and cannot create bindings.
+- Creating or updating a binding with another domain fails with `403 CS_AUTHZ_DENIED`. The message names the domain, and is the same whether another tenant has it or nobody does.
+- A stored binding whose tenant does not own its domain is not polled. Update it to a domain of the tenant, delete it, or give the tenant the domain.
+- The poller reads `tenant_domains` when it starts. Restart it after a change.
 
-The poller reads the bindings of every tenant when it starts and then every `cs_cadence_poller.refresh_seconds`. It starts the poll loops of an enabled binding that has none, stops those of a binding that was deleted or disabled, and restarts those of a binding whose settings changed. Activities already accepted are not affected: each answers Cadence on its own, even when its binding is gone. A binding restarted with the same `limits.max_inflight_tasks` keeps its count of activities in flight.
+### When a change takes effect
 
-A binding whose tenant does not own its domain is left out as a disabled one is: no poll loop runs for it, and no task of it is taken. The poller logs it when it first leaves it out, and counts it in `cs_cadence_bindings_unowned` (see [Observability](#observability)). It reads the domains when it starts, so a binding whose tenant is given its domain is polled once the process starts again with that configuration.
+The poller reads the bindings when it starts and then every `cs_cadence_poller.refresh_seconds`. It starts, stops or restarts the polls of the bindings that changed.
 
-## Polling and concurrency
+Activities already in progress are not affected. Each reports to Cadence, even when its binding is gone. They still count against `limits.max_inflight_tasks`, unless you changed that limit.
 
-Each binding has `pollers.activity` poll loops. A loop takes a slot of the binding's semaphore, which has `limits.max_inflight_tasks` slots, and then long-polls the task list. An activity holds its slot until the poller has answered Cadence. So one poller process has at most `max_inflight_tasks` activities of a binding in flight, however many loops the binding has. A long poll that ends without a task gives the slot back and polls again. A poll that fails is logged as `cadence poll failed: ...` and repeated after 200 ms.
-
-Every poller process polls every enabled binding whose tenant owns its domain. N replicas multiply the long polls and the activities in flight of each binding by N.
-
-## The activity contract
-
-### Resolution
-
-When a task arrives, the poller resolves its function with the resolver that the gateway and the control plane use (`resolveActivity` in `internal/roles/poller/resolve.go`). A task that fails a check is answered at once with `RespondActivityTaskFailed`, the reason below, and a detail:
-
-| Check | Reason |
-|---|---|
-| The activity type is a key of `activity_map`. | `mapping_not_found` |
-| The alias or version resolves. | `resolve_version_failed` |
-| The version's record can be read. | `version_not_found` |
-| The version's `authz.invoke_cadence_roles` names a role of the poller. | `role_missing` |
-
-The poller runs functions as `sp:cs-cadence-poller`, with the roles `role:cadence` and `sp:cs-cadence-poller`. A version allows it by naming one of them, for example with `cs publish ... <dir> --invoke-cadence-roles role:cadence`.
-
-### What the function receives
+## What the function receives
 
 The function's `event`:
 
@@ -123,80 +180,108 @@ The function's `event`:
 }
 ```
 
-`input.raw_base64` holds the bytes of the activity's input as Cadence holds them, in base64. The poller does not decode them. `codec` and `content_type` name the binding's `input_codec`. A workflow that passes a JSON value, as a Sous workflow does, gives JSON bytes, which a cs-js function reads with the helpers of the runtime: `JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)))` (see [Base64 and UTF-8](Creating-Functions-JavaScript#base64-and-utf-8)).
+- **The input is not decoded.** `input.raw_base64` holds the bytes from Cadence, in base64. A Sous workflow sends JSON. In `cs-js`, read it as the [example](#example) does (see [Base64 and UTF-8](Creating-Functions-JavaScript#base64-and-utf-8)).
+- **`codec` and `content_type`** name the binding's `input_codec`.
+- **`attempt`** is `0` for the first attempt.
+- **`ctx.trigger.type`** is `"cadence"`, and `ctx.trigger.source` holds the same fields as `event.cadence`. The activation record keeps them, so you can find the workflow run of an activation.
 
-`ctx.trigger.type` is `"cadence"`, and `ctx.trigger.source` holds the same identifiers as `event.cadence`. `attempt` is `0` for the first attempt. The identifiers are stored on the activation record, so an activation can be tied to its workflow run.
+The function has its own timeout, counted from when the task arrived.
 
-The invocation's activation ID derives from the task token (a UUID v5 of the tenant and the SHA-256 of the token), so Cadence delivering the same task again continues the same activation. The invoker answers such a delivery from the activation's record once the first one finished. The invocation's deadline is the function's own timeout from the moment the task arrived. The invocation also carries the task token (`CadenceTaskToken` of the `InvocationRequest`), which the function does not see and its heartbeats use.
+## What Cadence receives
 
-### The answer
-
-The poller answers Cadence when the invocation ends (`completeActivity` in `internal/roles/poller/result.go`):
-
-| Outcome | Answer |
+| Outcome | Answer to Cadence |
 |---|---|
-| The function returned. | `RespondActivityTaskCompleted` with the function's response, encoded by `output_codec`. |
-| The function threw or failed. | `RespondActivityTaskFailed` with the reason `error` and, as details, the invocation's error as JSON: `{"type": ..., "message": ...}`. |
-| The function ran past its timeout. | `RespondActivityTaskFailed` with the reason `timeout`. |
-| The function ended on the cancellation a heartbeat reported. | `RespondActivityTaskCanceled`, with the error as JSON as details. See [Cancellation](#cancellation). |
-| The invocation could not run: the invoker had no room (`CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`), could not be reached (`CS_INVOKER_UNAVAILABLE`), or storage failed. | `RespondActivityTaskFailed` with the reason `error` and an error of type `InvokeFailed`. |
-| `output_codec` cannot encode the response. | `RespondActivityTaskFailed` with the reason `codec_encode_failed`. |
+| The function returned | `RespondActivityTaskCompleted`, with the response encoded by `output_codec` |
+| The function threw or failed | `RespondActivityTaskFailed`, reason `error`, with the error as details: `{"type": ..., "message": ...}` |
+| The function passed its timeout | `RespondActivityTaskFailed`, reason `timeout` |
+| The function ended on a cancellation that a heartbeat reported | `RespondActivityTaskCanceled`, with the error as details (see [Cancellation](#cancellation)) |
+| The function could not run: the invoker had no room (`CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`), could not be reached (`CS_INVOKER_UNAVAILABLE`), or storage failed | `RespondActivityTaskFailed`, reason `error`, with an error of type `InvokeFailed` |
+| `output_codec` cannot encode the response | `RespondActivityTaskFailed`, reason `codec_encode_failed` |
+| The function could not be resolved | `RespondActivityTaskFailed`, with a [resolution reason](#resolution) |
 
-With the default `json` codec, the result is the JSON of the function's response: `{"statusCode":200,"headers":{...},"body":"..."}`, with `isBase64Encoded` when it is set. It is not the value the function returned: what a function answers becomes a response by the rule of every runtime (see [the host contract](Reference-Host-Contract#response)), so an object with a numeric `statusCode` keeps only `statusCode`, `headers`, `body` and `isBase64Encoded`, and any other value, such as `{ receipt }`, becomes the `body` as JSON. The workflow reads the data from `body`. The poller does not look at `statusCode`: a function that returns 500 completes its activity. Only a throw, a timeout, a cancellation or an invocation that could not run fails it.
+With the default `json` codec, the result is the function's **response**, `{"statusCode":200,"headers":{...},"body":"..."}`, with `isBase64Encoded` when it is set. It is not the value you returned:
 
-Cadence may deliver a task again while its function still runs. Each delivery holds a slot of its own; the poller answers the task once and both deliveries give their slot back. When the process stops, the poller waits up to `server.shutdown_grace_ms` for the activities in flight to be answered. If the poller stops before it answers, Cadence times the activity out by its own timeouts and delivers it again or fails it, as the workflow's options say.
+- An object with a numeric `statusCode` keeps only `statusCode`, `headers`, `body` and `isBase64Encoded`.
+- Any other value, such as `{ receipt }`, becomes the `body`, as JSON.
 
-## Codecs
+The workflow reads the data from `body`. The [Host Contract](Reference-Host-Contract#response) has the full rule.
 
-A binding names one codec for each direction. The codecs are registered in `internal/cadence/codec.go`.
+> **Note:** The poller does not look at `statusCode`. A function that returns 500 **completes** its activity. To fail the activity, throw.
 
-| Codec | Content type | `output_codec`: what Cadence receives |
+### Resolution
+
+Before it runs a function, the poller makes these checks. A task that fails one is failed at once, with this reason:
+
+| Check | Reason |
+|---|---|
+| The activity type is in `activity_map` | `mapping_not_found` |
+| The alias or version resolves | `resolve_version_failed` |
+| The version's record can be read | `version_not_found` |
+| The version's `authz.invoke_cadence_roles` names a role of the poller | `role_missing` |
+
+The poller runs functions as `sp:cs-cadence-poller`, with the roles `role:cadence` and `sp:cs-cadence-poller`. Name one of them when you publish: `--invoke-cadence-roles role:cadence`.
+
+### Codecs
+
+A binding has one codec for each direction:
+
+| Codec | Content type | What Cadence receives with `output_codec` |
 |---|---|---|
-| `json` | `application/json` | The JSON of the function's response. The default. |
-| `msgpack` | `application/msgpack` | The same response, encoded as MessagePack. |
-| `raw` | `application/octet-stream` | The response's `body` alone, as bytes; base64-decoded first when the function set `isBase64Encoded`. |
+| `json` (the default) | `application/json` | The function's response as JSON |
+| `msgpack` | `application/msgpack` | The function's response as MessagePack |
+| `raw` | `application/octet-stream` | The response's `body` alone, as bytes. It is decoded from base64 first when the function set `isBase64Encoded` |
 
-`input_codec` does not change the input bytes. It only sets `event.input.codec` and `event.input.content_type`, so the function knows how to decode `raw_base64`.
-
-The details of a failed or canceled activity are always JSON, whatever the codec. A Sous workflow reads activity results as JSON (see [Cadence Workflows](Event-Sources-Cadence-Workflows#payloads)), so the activity binding that serves one keeps the `json` output codec.
+- `input_codec` does not change the input. It only sets `event.input.codec` and `event.input.content_type`, so that the function knows how to decode `raw_base64`.
+- The details of a failed or canceled activity are always JSON.
+- Keep the `json` output codec for a Sous workflow, which reads results as JSON (see [Payloads](Event-Sources-Cadence-Workflows#payloads)).
 
 ## Heartbeats
 
-An activity that runs long sends heartbeats, so that Cadence can tell a running activity from a lost one, and so that the workflow can cancel it. A cs-js function sends one with `cs.cadence.heartbeat(details)`:
+A **heartbeat** tells Cadence that a long activity is still running. It is also how the function learns that the workflow canceled it. Send one with `cs.cadence.heartbeat(details)`:
 
 ```js
 cs.cadence.heartbeat({ done: 40, total: 100 })
 ```
 
-- The call records `details`, encoded as JSON, with `RecordActivityTaskHeartbeat`, by the task token of the invocation. The details are what Cadence shows as the progress of the pending activity, for example in `DescribeWorkflowExecution`. `details` may be left out.
-- The invoker records the heartbeat. A function that runs in a process of its own sends it to its invoker over its pipe. Any process may record the heartbeat of any task, so heartbeats work with any number of poller and invoker replicas.
-- At most `cs_cadence_poller.heartbeat.max_per_second` heartbeats of one task go to Cadence each second. A call that comes sooner than that after the last one sent does not reach Cadence, and gets the answer that one got.
-- The call is synchronous. It returns `undefined` once Cadence has answered, or at once when the limit held the heartbeat back.
+`details` is optional. Cadence shows it as the progress of the pending activity, for example in `DescribeWorkflowExecution`.
 
-When the workflow gives the activity a heartbeat timeout (`heartbeatTimeoutSeconds` in a Sous workflow), the function must call `cs.cadence.heartbeat` more often than that, or Cadence times the activity out with the timeout type `HEARTBEAT`. A function that does not send heartbeats is bounded by the activity's start-to-close timeout.
+- **How often.** When the workflow sets a heartbeat timeout (`heartbeatTimeoutSeconds` in a Sous workflow), send heartbeats more often than that. Otherwise, Cadence times the activity out with the type `HEARTBEAT`. Without a heartbeat timeout, only the activity's other timeouts apply.
+- **Rate limit.** At most `cs_cadence_poller.heartbeat.max_per_second` heartbeats of one task go to Cadence each second. A call that comes sooner returns at once, with the answer of the last one sent. You can call it in a tight loop.
+- **Synchronous.** The call returns once Cadence has answered.
+- **Local activities.** A heartbeat in a [local activity](Programming-Model-Workflows#executelocalactivityactivitytype-input-options) does nothing and returns at once. `ctx.trigger.source.local` is `true` there.
 
-A heartbeat that cannot be recorded throws an error with the code `CS_CADENCE_HEARTBEAT_FAILED`: Cadence refused it or could not be reached, the invoker has no `cs_cadence_poller.cadence.addr`, or the invocation carries no task token. Under any trigger other than `cadence`, the call throws `CS_RUNTIME_CAPABILITY_DENIED`. A function may catch either and go on.
+Every runtime has the call:
 
-A function that runs as a [local activity](Programming-Model-Workflows#executelocalactivityactivitytype-input-options) of a workflow has no task in Cadence. Its heartbeats record nothing and return at once, in every runtime, so the same function runs both ways; `ctx.trigger.source.local` is `true` there.
-
-Every runtime has the call, with the same meaning and the same codes:
-
-| Runtime | The call | A heartbeat that fails |
+| Runtime | Call | When it fails |
 | --- | --- | --- |
-| cs-js | `cs.cadence.heartbeat(details)` | throws a `CsError` |
-| cs-python | `cs.cadence.heartbeat(details=None)` | raises `cs.HostError` |
-| cs-wasm | the import `cs_cadence_heartbeat(details_ptr, details_len)`, with the details as JSON, or no bytes for none | returns a negative status, and `cs_last_error` answers the code |
+| `cs-js` | `cs.cadence.heartbeat(details)` | Throws a `CsError` |
+| `cs-python` | `cs.cadence.heartbeat(details=None)` | Raises `cs.HostError` |
+| `cs-wasm` | The import `cs_cadence_heartbeat(details_ptr, details_len)`, with the details as JSON, or no bytes for none | Returns a negative status, and `cs_last_error` gives the code |
 
-In cs-wasm the status says what happened without more reading: `0` when the heartbeat is recorded, `-4` once the workflow asked to cancel the activity, `-2` outside a Cadence activity, `-1` for details that are not JSON, and `-3` when Cadence could not be told. [Creating Functions: WebAssembly](Creating-Functions-WebAssembly#heartbeats) describes the import, and the crate `sous-function` wraps it as `cadence::heartbeat`.
+The errors, and the status that `cs-wasm` returns:
+
+| Code | `cs-wasm` status | Cause |
+|---|---|---|
+| None | `0` | The heartbeat is recorded |
+| `CS_CADENCE_CANCELED` | `-4` | The workflow asked to cancel the activity |
+| `CS_RUNTIME_CAPABILITY_DENIED` | `-2` | The trigger is not `cadence` |
+| `CS_CADENCE_HEARTBEAT_FAILED` | `-3` | Cadence refused the heartbeat or could not be reached, the invoker has no `cs_cadence_poller.cadence.addr`, or the invocation has no task token |
+| `CS_VALIDATION_FAILED` | `-1` | `cs-wasm` only: the details are not JSON |
+
+A function can catch any of them and go on. In `cs fn test --trigger cadence`, a heartbeat fails with `CS_CADENCE_HEARTBEAT_FAILED`, because there is no task.
+
+[WebAssembly](Creating-Functions-WebAssembly#heartbeats) describes the import. The crate `sous-function` wraps it as `cadence::heartbeat`.
 
 ### Cancellation
 
-A workflow may request the cancellation of an activity. Cadence tells the worker in its answer to the next heartbeat, and `cs.cadence.heartbeat` then throws an error with the code `CS_CADENCE_CANCELED` (error type `ActivityCanceled`).
+When a workflow cancels an activity, the function's next heartbeat fails with `CS_CADENCE_CANCELED` (error type `ActivityCanceled`). What you do then decides how the activity ends:
 
-- A function that does not catch the error ends, and the poller answers `RespondActivityTaskCanceled`.
-- A function that catches it to clean up and throws it again ends the same way.
-- A function that catches it and returns a response ends normally, and the poller completes the activity with that response.
-- A function that sends no heartbeats does not learn of the cancellation. It runs to its end, and the poller answers as it would otherwise.
+| The function | The activity ends |
+|---|---|
+| Does not catch the error | Canceled |
+| Catches it, cleans up and throws it again | Canceled |
+| Catches it and returns a response | Completed, with that response |
+| Sends no heartbeats | As it would without the cancellation, because it never learns of it |
 
 ```js
 try {
@@ -210,112 +295,94 @@ try {
 }
 ```
 
-A cs-python function learns of it the same way: `cs.cadence.heartbeat` raises `cs.HostError` with that code, and a function that does not catch it, or raises it again, ends canceled. A cs-wasm module learns of it from the status of `cs_cadence_heartbeat`, `-4` (`CS_ERR_CANCELED`): it cleans up and calls `cs_fail_last()`, which ends the invocation as canceled, as letting the error through does in the other two. A module that answers instead completes the activity.
+`cs-python` works the same way, with `cs.HostError`. A `cs-wasm` module gets the status `-4` (`CS_ERR_CANCELED`). It cleans up and calls `cs_fail_last()` to end as canceled. If it answers instead, the activity completes.
 
 ## Retries
 
-Sous never retries an activity. Cadence does, by the retry policy the workflow gives the activity when it schedules it; without a policy, a failed activity is reported to the workflow at once. Each attempt is a new task, and runs the function again with `ctx.trigger.source.attempt` one higher. A policy may name reasons it does not retry (`nonRetriableErrorReasons`); the reasons Sous fails an activity with are `error`, `timeout`, `codec_encode_failed`, and the resolution reasons above.
+Cadence retries activities, by the retry policy that the workflow gives when it schedules them. Sous never retries one itself. Without a policy, the first failure goes to the workflow.
+
+Each attempt runs the function again, with `ctx.trigger.source.attempt` one higher. A policy can list reasons that are not retried (`nonRetriableErrorReasons`). The reasons that Sous gives are `error`, `timeout`, `codec_encode_failed` and the [resolution reasons](#resolution).
+
+### Repeated deliveries and restarts
+
+- **Cadence delivers the same task twice.** Both deliveries share one activation, because its ID derives from the task token. The poller answers the task once. If the first delivery has finished, the invoker answers the second from its record and does not run the function.
+- **The poller stops.** It waits up to `server.shutdown_grace_ms` for activities in progress.
+- **The poller dies before it answers.** Cadence times the activity out, and retries or fails it as the workflow's options say. The function can therefore run more than once: make it safe to repeat.
+
+## Concurrency
+
+One poller process runs at most `limits.max_inflight_tasks` activities of a binding at once, however many `pollers.activity` it has. A long poll counts against the limit while it waits, and an activity counts until the poller has answered Cadence.
+
+Every poller process polls every enabled binding. With N replicas, multiply the long polls and the activities of each binding by N.
 
 ## Configuration
 
-The settings are in `cs_cadence_poller`; [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller) describes each.
+The settings are in `cs_cadence_poller`. The [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller) describes each.
 
-- `cadence.addr`: the frontend's gRPC API, `host:port` (port 7833 when left out). `CS_CADENCE_ADDR` overrides it. Every process that runs the `cadence` or the `invoker` role needs it.
-- `cadence.identity`: the name the process gives Cadence in its answers and heartbeats. Polls carry the binding's `worker_id`.
-- `cadence.tls`: TLS to the frontend.
-- `tenant_domains`: the Cadence domains of each tenant, `acme: [orders, billing]`. A tenant's bindings name only its domains. A domain belongs to one tenant at most, and a tenant left out has none.
-- `http.addr`: where the poller listens, `:8084` when left out.
-- `refresh_seconds`, `heartbeat.max_per_second`, `limits.max_inflight_tasks_default`.
+| Setting | Meaning |
+|---|---|
+| `cadence.addr` | The gRPC API of the Cadence frontend, `host:port`. Port 7833 when you leave it out. `CS_CADENCE_ADDR` overrides it. The `cadence` role does not start without it. |
+| `cadence.identity` | The name this process gives Cadence in its answers and heartbeats. Polls carry the binding's `worker_id`. |
+| `cadence.tls` | TLS to the frontend. |
+| `tenant_domains` | The Cadence domains of each tenant (see [Domains](#domains)). |
+| `http.addr` | Where the poller serves `/healthz`, `/readyz` and `/metrics`. Default `:8084`. |
+| `refresh_seconds` | How often the poller reads the bindings. |
+| `heartbeat.max_per_second` | The most heartbeats of one task sent to Cadence each second. |
+| `limits.max_inflight_tasks_default` | The limit of a binding that sets none. |
 
-The poller serves `/healthz`, `/readyz` and `/metrics` at `cs_cadence_poller.http.addr`, port 8084 unless the configuration names another. `/readyz` checks the storage and the queue; it does not call Cadence.
+`/readyz` checks the storage and the queue. It does not call Cadence.
+
+### How Sous reaches Cadence
+
+Sous speaks the gRPC API of the Cadence frontend, `uber.cadence.api.v1`, with no proxy in between.
+
+- **Who connects.** The poller polls and answers. The invokers record the heartbeats of the activities they run, so they need `cadence.addr` too.
+- **Timeouts.** A long poll has a deadline of 70 seconds, and every other call has 10 seconds.
+- **Headers.** Every call carries `rpc-service: cadence-frontend`, `rpc-caller: sous` and `rpc-encoding: proto`.
+- **API version.** The `.proto` files are those of Cadence server v1.4.6, copied from [cadence-idl](https://github.com/cadence-workflow/cadence-idl) at commit `9d5deb7` into `internal/cadence/apiv1/idl`. `make proto` generates the Go code from them.
 
 ## Observability
 
-One metric is the poller's own: `cs_cadence_bindings_unowned`, a gauge of the enabled bindings it leaves out because their tenant does not own their domain. It should be `0`. Activities show in the series of the invoker, with the trigger `cadence`:
+Each run of an activity is an activation. Read it by its ID, `ctx.activation_id` in the function, with the [REST API](Developers-REST-API#18-activations) or `cs activation get`.
 
-- `cs_invocations_total{trigger="cadence",status}` counts the runs that reached an outcome (`success`, `error`, `timeout`).
-- `cs_invocation_duration_seconds{trigger="cadence"}` is how long they took.
-- `cs_invoker_refused_total{reason}` counts the invocations with a caller waiting that the invoker refused for lack of room, activities among them.
+| Metric | Meaning |
+|---|---|
+| `cs_cadence_bindings_unowned` | Enabled bindings that the poller leaves out because their tenant does not own their domain. It should be `0`. |
+| `cs_invocations_total{trigger="cadence",status}` | Runs that reached an outcome: `success`, `error` or `timeout`. |
+| `cs_invocation_duration_seconds{trigger="cadence"}` | How long they took. |
+| `cs_invoker_refused_total{reason}` | Invocations with a waiting caller that the invoker refused for lack of room, activities among them. |
 
-The poller logs with `service="cs-cadence-poller"` and writes nothing for an activity that completed. The warnings:
+The poller logs with `service="cs-cadence-poller"`. It logs nothing for an activity that completed. Its warnings:
 
-- `binding refresh failed: ...`: the bindings could not be read from storage.
-- `worker binding <tenant>/<namespace>/<name> is not polled: its tenant does not own the Cadence domain "<domain>" (cs_cadence_poller.tenant_domains)`: the binding names a domain that the configuration does not give its tenant. It is written when the poller first leaves the binding out, not at every refresh. Give the domain to the tenant, or update the binding to a domain of its tenant, or delete it.
-- `cadence poll failed: ...`: a long poll failed.
-- `activation <id> did not run: ...`: the invoker refused the invocation or could not be reached.
-- `cadence did not accept the result of activation <id>: ...`: the answer to Cadence failed (`CS_CADENCE_RESPOND_FAILED`), for example because the activity had timed out there.
-- `codec encode failed: ...`: the response could not be encoded with the output codec.
+| Warning | Meaning |
+|---|---|
+| `binding refresh failed: ...` | The bindings could not be read from storage. |
+| `worker binding <tenant>/<namespace>/<name> is not polled: its tenant does not own the Cadence domain "<domain>" (cs_cadence_poller.tenant_domains)` | See [Domains](#domains). Logged when the poller first leaves the binding out, not at every refresh. |
+| `cadence poll failed: ...` | A long poll failed. The poller polls again after 200 ms. |
+| `activation <id> did not run: ...` | The invoker refused the invocation or could not be reached. |
+| `cadence did not accept the result of activation <id>: ...` | The answer to Cadence failed (`CS_CADENCE_RESPOND_FAILED`), for example because the activity had timed out there. |
+| `codec encode failed: ...` | The output codec could not encode the response. |
 
-Each run of an activity is an activation, which the [REST API](Developers-REST-API#18-activations) reads by its ID, the `ctx.activation_id` the function saw.
+## Troubleshooting
 
-## Error scenarios
-
-| Scenario | Answer to Cadence | Where to look |
+| Symptom | Cause | Where to look |
 |---|---|---|
-| Cadence unreachable | None; the poll is repeated | `cadence poll failed` |
-| The binding's tenant does not own its domain | None; no task of the binding is taken, and Cadence times the activity out before it starts | `is not polled`; `cs_cadence_bindings_unowned` |
-| Activity type not in `activity_map` | Failed, `mapping_not_found` | The workflow history |
-| Alias or version does not resolve | Failed, `resolve_version_failed` or `version_not_found` | The workflow history |
-| Version does not allow the poller | Failed, `role_missing` | The version's `invoke_cadence_roles` |
-| Invoker full or unreachable | Failed, `error`, type `InvokeFailed` | `did not run`; `cs_invoker_refused_total` |
-| Function throws | Failed, `error`, the error as details | The activation record |
-| Function runs past its timeout | Failed, `timeout` | `cs_invocations_total{status="timeout"}` |
-| Function stops on a cancellation | Canceled | The activation record, type `ActivityCanceled` |
-| No heartbeat within the heartbeat timeout | None; Cadence times the activity out (`HEARTBEAT`) | The workflow history |
-| Activity timed out at Cadence before the answer | The answer is refused | `did not accept the result` |
-| Poller stopped before it answered | None; Cadence times the activity out and may retry it | Process restarts |
+| No activity runs | Cadence cannot be reached. The poller keeps trying | The log: `cadence poll failed` |
+| Cadence times activities out before they start | The binding's tenant does not own its domain, so its tasks are not taken | The log: `is not polled`; the metric `cs_cadence_bindings_unowned` |
+| Failed with `mapping_not_found` | The activity type is not in `activity_map` | The workflow history |
+| Failed with `resolve_version_failed` or `version_not_found` | The alias or version does not resolve | The workflow history |
+| Failed with `role_missing` | The version does not allow the poller | The version's `invoke_cadence_roles` |
+| Failed with `error`, type `InvokeFailed` | The invoker is full or cannot be reached | The log: `did not run`; the metric `cs_invoker_refused_total` |
+| Failed with `error`, any other type | The function threw | The activation record |
+| Failed with `timeout` | The function passed its own timeout | `cs_invocations_total{status="timeout"}` |
+| Canceled | The function stopped on a cancellation | The activation record, type `ActivityCanceled` |
+| Timed out with `HEARTBEAT` | The function sent no heartbeat within the heartbeat timeout | The workflow history |
+| Timed out, and the function finished | The activity had timed out at Cadence before the answer | The log: `did not accept the result` |
+| Timed out, and the poller logged nothing | The poller stopped before it answered | Restarts of the process |
 
-## Example
+## Next steps
 
-A function that serves the activity type `Reconcile`, the binding above, and a Sous workflow that schedules it:
-
-```js
-// reconcile/function.js: the activity
-export default async function handle(event, ctx) {
-  const { orderId } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)))
-  const receipt = await reconcile(orderId)
-  return { statusCode: 200, body: JSON.stringify({ receipt }) }
-}
-```
-
-```js
-// order-workflow/function.js: the workflow
-export default async function order(input, ctx) {
-  const response = await cs.workflow.scheduleActivity("Reconcile", { orderId: input.orderId }, {
-    startToCloseTimeoutSeconds: 120,
-    retryPolicy: { initialIntervalSeconds: 1, backoffCoefficient: 2, maximumAttempts: 5 },
-  })
-  return JSON.parse(response.body)
-}
-```
-
-```mermaid
-sequenceDiagram
-  participant C as Cadence
-  participant P as Cadence poller
-  participant I as Invoker
-  P->>C: PollForActivityTask(domain, task list, worker_id)
-  C-->>P: activity task (token, type, input)
-  P->>P: resolve the function, check its roles
-  P->>I: InvocationRequest (trigger cadence)
-  I-->>C: RecordActivityTaskHeartbeat (from cs.cadence.heartbeat)
-  I-->>P: InvocationResult
-  alt success
-    P->>C: RespondActivityTaskCompleted(response)
-  else error or timeout
-    P->>C: RespondActivityTaskFailed(reason, details)
-  else canceled
-    P->>C: RespondActivityTaskCanceled(details)
-  end
-```
-
-[Sample App: Cadence Activity](Sample-Apps-Cadence-Activity) is a complete activity with heartbeats and cancellation, and [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) runs a workflow and its activities end to end on a local Cadence.
-
-## Related pages
-
-- [Cadence Workflows](Event-Sources-Cadence-Workflows): workflow bindings and the decision loop.
-- [Programming Model: Workflows](Programming-Model-Workflows): the workflow API and its replay model.
-- [Workflow Clients](Programming-Model-Workflow-Clients): starting and talking to workflows from any function.
-- [REST API](Developers-REST-API#110-cadence-worker-bindings): the routes of worker bindings.
-- [Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller): the settings.
-- [Error Codes](Reference-Error-Codes): `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED`, `CS_CADENCE_RESPOND_FAILED`, and `CS_CADENCE_UNAVAILABLE`, `CS_CADENCE_QUERY_FAILED` and `CS_CADENCE_WORKFLOW_FAILED` of the calls to workflows.
+- [Cadence Workflows](Event-Sources-Cadence-Workflows): bind and operate a Sous workflow.
+- [Programming Model: Workflows](Programming-Model-Workflows): schedule activities, and handle their failures.
+- [Workflow Clients](Programming-Model-Workflow-Clients): start workflows, and talk to them, from any function.
+- [Error Codes](Reference-Error-Codes): every `CS_CADENCE_*` code.

@@ -1,10 +1,17 @@
 # Programming Model: Workflow Clients
 
-A function may be a client of Cadence: it starts runs of workflows, signals them, queries them, cancels and terminates them, describes them and waits for their results. The workflows may be Sous workflows ([Workflows](Programming-Model-Workflows)) or those of any other worker of the domain: the calls are those of the workflow API of Cadence, which the invoker makes for the function, in cs-js, cs-python and cs-wasm alike.
+Any function can act as a client of Cadence: it can start workflows, signal, query, cancel, terminate and describe their runs, and wait for their results. Use this to start a workflow from an HTTP request, a schedule or a message.
 
-## The domains a function may use
+The workflows can be [Sous workflows](Programming-Model-Workflows) or those of any other worker of the domain. The calls work the same in `cs-js`, `cs-python` and `cs-wasm`. The function does not have to be a Cadence activity.
 
-Cadence knows no tenants: a domain is what it keeps apart, and whoever may use a domain may start, signal and end any workflow of it. So a function lists in its manifest the domains it uses, and each must be a domain of its tenant.
+## Before you start
+
+- The invoker reaches a Cadence: `cs_cadence_poller.cadence.addr` is set in its configuration. Without it, every call fails with `CS_CADENCE_UNAVAILABLE`.
+- An operator has given your tenant a Cadence domain, in `cs_cadence_poller.tenant_domains` ([Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). A domain belongs to one tenant at most.
+
+## Allow a function to use a domain
+
+List the domains in the function's manifest:
 
 ```json
 "capabilities": {
@@ -15,39 +22,18 @@ Cadence knows no tenants: a domain is what it keeps apart, and whoever may use a
 }
 ```
 
-- An operator gives each tenant its domains in `cs_cadence_poller.tenant_domains` ([Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). A domain belongs to one tenant at most.
-- The control plane refuses the publish of a version whose `capabilities.cadence.domains` names a domain that is not one of its tenant's, with `403 CS_AUTHZ_DENIED`, naming the domain.
-- The invoker checks every call again: a domain the manifest does not list, or that the configuration no longer gives the tenant, is refused with `CS_RUNTIME_CAPABILITY_DENIED` before Cadence is asked. It checks the calls of a function in a process of its own too, which cross the pipe to the invoker.
-- A manifest without `capabilities.cadence` uses no domain. The configuration of a version names `cadence` only when the manifest lists a domain, so a version that lists none keeps the configuration, and the signature, it had ([Schemas](Reference-Schemas)).
+A function that can use a domain can start, signal and end **any** workflow in it, because Cadence itself has no notion of tenants. Sous checks the domain twice:
 
-The invoker reaches the Cadence of `cs_cadence_poller.cadence.addr`, as it does to record heartbeats. An invoker without it fails every call with `CS_CADENCE_UNAVAILABLE`.
+| When | A domain that is refused | Error |
+|---|---|---|
+| At publish | One that is not your tenant's | `403 CS_AUTHZ_DENIED`, which names the domain |
+| At every call | One that the manifest does not list, or that your tenant no longer has | `CS_RUNTIME_CAPABILITY_DENIED`. Cadence is not contacted |
 
-## The calls
+A manifest without `capabilities.cadence` can use no domain.
 
-Each call takes the members below, by these names in every runtime: one object in cs-js, arguments and keyword arguments in snake_case in cs-python, and a request as JSON in cs-wasm. The [host contract](Reference-Host-Contract#host-calls) has them all, with their types. A call names a run by `workflowId` and, optionally, `runId`; without `runId` it is the open run of the workflow ID, or else its last one.
+## Start a workflow from cs-js
 
-| Call | Members | Answer |
-| --- | --- | --- |
-| `startWorkflow` | `domain`, `workflowId`, `workflowType`, `taskList`, `input`, `executionStartToCloseTimeoutSeconds`, and optionally `taskStartToCloseTimeoutSeconds` (10 when left out), `workflowIdReusePolicy`, `retryPolicy`, `cronSchedule`, `memo`, `searchAttributes` | `{workflowId, runId}` |
-| `signalWorkflow` | `domain`, `workflowId`, `runId`, `signalName`, `input` | nothing |
-| `signalWithStartWorkflow` | the members of a start, `signalName`, `signalInput` | `{workflowId, runId}` of the run the signal went to |
-| `queryWorkflow` | `domain`, `workflowId`, `runId`, `queryType`, `args` | what the workflow answered |
-| `cancelWorkflow` | `domain`, `workflowId`, `runId`, `cause` | nothing |
-| `terminateWorkflow` | `domain`, `workflowId`, `runId`, `reason`, `details` | nothing |
-| `describeWorkflow` | `domain`, `workflowId`, `runId` | `{workflowId, runId, workflowType, taskList, status, closeStatus, startTimeMs, closeTimeMs, memo, searchAttributes}` |
-| `workflowResult` | `domain`, `workflowId`, `runId`, `timeoutMs` | what the run completed with |
-
-- **Payloads.** `input`, `signalInput`, `args`, `details` and the values of `memo` and of `searchAttributes` are any JSON value. Cadence gets each as JSON, compact and with the keys of its objects in order, whatever the runtime wrote, as a value of `cs.kv` is stored; `null`, or a payload left out, sends none. What a workflow answers, to a query or as its result, reaches a cs-js or a cs-python function decoded from JSON, as text when it is not JSON, and as `null` (`None`) when there is none; a cs-wasm module gets the bytes. A workflow of another worker should read and write JSON.
-- **A start** is a request of its own: a call made again starts another run, or is refused, as `workflowIdReusePolicy` says: `AllowDuplicateFailedOnly`, which Cadence applies when it is left out, `AllowDuplicate`, `RejectDuplicate` or `TerminateIfRunning`. A workflow ID that an open run holds is refused with `CS_ALREADY_EXISTS`, whose message names the run, but by `TerminateIfRunning`. `retryPolicy` is written as the retry policy of `cs.workflow.scheduleActivity`: `{initialIntervalSeconds, backoffCoefficient, maximumIntervalSeconds, maximumAttempts, nonRetriableErrorReasons, expirationIntervalSeconds}`. With `cronSchedule`, Cadence starts a run at every time it names.
-- **Search attributes** are what Cadence indexes a run by: `searchAttributes`, in cs-python the keyword argument `search_attributes`, is an object of attribute names, each with its value, which the run starts with. Cadence takes the names registered in its cluster, each with a value of the type of the attribute: by default `CustomKeywordField` and `CustomStringField`, a string; `CustomIntField`, an integer; `CustomDoubleField`, a number; `CustomBoolField`, `true` or `false`; and `CustomDatetimeField`, a string in RFC 3339. It refuses a start that names another, or gives one a value of another type, and no run starts: the call fails with `CS_VALIDATION_FAILED` and what Cadence said, such as `NoSuchField is not a valid search attribute key` or `"seven" is not a valid search attribute value for key CustomIntField`. A description shows the search attributes of the run, those of its start with what its workflow set since ([Workflows](Programming-Model-Workflows#search-attributes)). No call lists or counts runs by them: that is done with the tools of Cadence, on a Cadence with advanced visibility ([Cadence Workflows](Event-Sources-Cadence-Workflows#search-attributes)).
-- **A query** is answered by a worker of the workflow; the call waits ten seconds at the most for the answer. A query the workflow answers with a failure, such as one of a type it has no handler for, fails with `CS_CADENCE_QUERY_FAILED`, with the workflow's message.
-- **A cancellation** asks the run to cancel itself; the workflow decides what it does. Asking twice is no failure.
-- **A termination** ends the run at once; the workflow runs no more code.
-- **A description** says whether the run is `OPEN` or `CLOSED`; how a closed run ended, `COMPLETED`, `FAILED`, `CANCELED`, `TERMINATED`, `CONTINUED_AS_NEW` or `TIMED_OUT`, and `null` while it is open; when it started and closed, in Unix milliseconds, `closeTimeMs` `null` while it is open; the memo of its start; and its search attributes, an empty object when it has none.
-- **A result** is waited for until the run closes: `timeoutMs` at the most, and never past half a second before the deadline of the invocation, so that the function hears of a run still open and may answer. A run that continued as new is followed to the run it started. A run that failed, timed out, was canceled or was terminated fails the call with `CS_CADENCE_WORKFLOW_FAILED`, whose message says how it closed, with the reason and the details Cadence recorded. One still open when the wait ends fails it with `CS_RUNTIME_TIMEOUT`, and a later call may find it closed.
-- **Failures.** A signal, a cancellation or a termination of a run that closed already, and a call to a domain, a workflow or a run that Cadence does not have, fail with `CS_NOT_FOUND`. An argument the host cannot take, and a request Cadence refuses as invalid, fail with `CS_VALIDATION_FAILED`. Any other failure of Cadence, which could not be reached, did not answer in time, was too busy or failed, is `CS_CADENCE_UNAVAILABLE`, and calling again may succeed. The [Error Codes](Reference-Error-Codes) say what each code means for a caller.
-
-## In cs-js
+This function starts a run, signals it, queries it and waits up to two seconds for its result:
 
 ```js
 export default async function (event) {
@@ -75,9 +61,9 @@ export default async function (event) {
 }
 ```
 
-The calls are in `cs.cadence`, beside `cs.cadence.heartbeat`, and return at once with their answer; `cs.d.ts` types them. A call that fails throws a `CsError` whose `code` is the code of the platform.
+The calls are synchronous: they return their answer, and you do not need `await`. A call that fails throws a `CsError` whose `code` is the error code. `cs.d.ts` declares the types.
 
-## In cs-python
+## Start a workflow from cs-python
 
 ```python
 import cs
@@ -97,19 +83,134 @@ def handler(event, ctx):
     return {"status": described["status"], "startTimeMs": described["startTimeMs"]}
 ```
 
-The functions of `cs.cadence` take the domain and the workflow ID first, then what the call needs, and the rest as keyword arguments: `start_workflow`, `signal_workflow`, `signal_with_start_workflow`, `query_workflow`, `cancel_workflow`, `terminate_workflow`, `describe_workflow` and `workflow_result` ([Python](Creating-Functions-Python)). A run and a description are dicts with the members of the contract; a call that fails raises `cs.HostError`.
+- The functions are `start_workflow`, `signal_workflow`, `signal_with_start_workflow`, `query_workflow`, `cancel_workflow`, `terminate_workflow`, `describe_workflow` and `workflow_result`, in `cs.cadence`.
+- The domain and the workflow ID come first, then what the call needs. The rest are keyword arguments in snake_case, such as `run_id` and `search_attributes`.
+- A run and a description are dicts, with the same member names as in the table below.
+- A call that fails raises `cs.HostError`, whose `code` is the error code.
 
-## In cs-wasm
+See [Python](Creating-Functions-Python).
 
-Each call is an import of the module `env`, `cs_cadence_start_workflow` to `cs_cadence_workflow_result`, which takes the request as JSON and, for a call that answers, a `cs_buf` for the answer, in the ABI of the other imports. A refused domain returns `CS_ERR_CAP_DENIED`, an argument the host cannot take `CS_ERR_INVALID_ARG`, and whatever Cadence refused or failed `CS_ERR_HOST_FAILURE`, which `cs_last_error` tells apart by its code. A query or a result with nothing in it returns `CS_NONE`. [WebAssembly](Creating-Functions-WebAssembly#starting-and-talking-to-workflows) lists the imports, with a module in C; the crate `sous-function` wraps them in its module `cadence`.
+## Start a workflow from cs-wasm
 
-## On a workstation
+Each call is an import of the module `env`, from `cs_cadence_start_workflow` to `cs_cadence_workflow_result`. It takes the request as JSON and, when the call returns something, a `cs_buf` for the answer.
 
-`cs fn test` runs a function offline by default, and its calls to Cadence fail with an error that says the run has none of the services of the platform. With `--stack`, they reach the Cadence that the configuration file names in `cs_cadence_poller.cadence.addr`, on the domains it gives the tenant of `--tenant` in `cs_cadence_poller.tenant_domains`, as the invoker of that installation makes them: the workflows are real ones. A file that names no Cadence fails the calls with `CS_CADENCE_UNAVAILABLE`. See [Local Test](Development-Tools-Local-Test).
+| Status | Meaning |
+|---|---|
+| `CS_NONE` | The query or the result is empty |
+| `CS_ERR_CAP_DENIED` | The domain is refused |
+| `CS_ERR_INVALID_ARG` | The host cannot accept an argument |
+| `CS_ERR_HOST_FAILURE` | Cadence refused or failed the call. `cs_last_error` gives the code |
 
-## Related pages
+[WebAssembly](Creating-Functions-WebAssembly#starting-and-talking-to-workflows) lists the imports, with a module in C. The crate `sous-function` wraps them in its module `cadence`.
 
-- [Workflows](Programming-Model-Workflows): writing a workflow that Sous runs.
+## The calls
+
+The member names are the same in every runtime, except that `cs-python` writes its arguments in snake_case. The [Host Contract](Reference-Host-Contract#host-calls) gives their types.
+
+| Call | Members | Returns |
+| --- | --- | --- |
+| `startWorkflow` | `domain`, `workflowId`, `workflowType`, `taskList`, `input`, `executionStartToCloseTimeoutSeconds`. Optional: `taskStartToCloseTimeoutSeconds` (default 10), `workflowIdReusePolicy`, `retryPolicy`, `cronSchedule`, `memo`, `searchAttributes` | `{workflowId, runId}` |
+| `signalWorkflow` | `domain`, `workflowId`, `runId`, `signalName`, `input` | Nothing |
+| `signalWithStartWorkflow` | The members of `startWorkflow`, `signalName`, `signalInput` | `{workflowId, runId}` of the run that got the signal |
+| `queryWorkflow` | `domain`, `workflowId`, `runId`, `queryType`, `args` | What the workflow answered |
+| `cancelWorkflow` | `domain`, `workflowId`, `runId`, `cause` | Nothing |
+| `terminateWorkflow` | `domain`, `workflowId`, `runId`, `reason`, `details` | Nothing |
+| `describeWorkflow` | `domain`, `workflowId`, `runId` | `{workflowId, runId, workflowType, taskList, status, closeStatus, startTimeMs, closeTimeMs, memo, searchAttributes}` |
+| `workflowResult` | `domain`, `workflowId`, `runId`, `timeoutMs` | What the run completed with |
+
+`runId` is always optional. Without it, the call acts on the open run of the workflow ID, or on its last run when none is open.
+
+### Payloads
+
+`input`, `signalInput`, `args`, `details` and the values of `memo` and `searchAttributes` can be any JSON value. Cadence receives compact JSON with sorted object keys, whichever runtime wrote it. A payload that is `null` or left out sends nothing.
+
+What a workflow returns, from a query or as its result, reaches you decoded from JSON. It is text when it is not JSON, and `null` (`None` in Python) when there is nothing. A `cs-wasm` module gets the bytes. A workflow on another worker should therefore read and write JSON.
+
+### Starting a run
+
+A start is not idempotent by itself: calling it again starts another run, or fails, as `workflowIdReusePolicy` says.
+
+| `workflowIdReusePolicy` | Starts a new run |
+|---|---|
+| `AllowDuplicateFailedOnly` (Cadence's default) | Only when the last run of the ID did not complete: it failed, timed out, was canceled or was terminated |
+| `AllowDuplicate` | Whatever the last run did |
+| `RejectDuplicate` | Never, for an ID that was used before |
+| `TerminateIfRunning` | Always. It terminates the open run first |
+
+While a run is open, any other start with its workflow ID fails with `CS_ALREADY_EXISTS`, unless the policy is `TerminateIfRunning`. The message names the run.
+
+- `signalWithStartWorkflow` signals the open run, and starts one first when there is none.
+- `retryPolicy` has the members of an [activity's retry policy](Programming-Model-Workflows#the-workflow-api): `{initialIntervalSeconds, backoffCoefficient, maximumIntervalSeconds, maximumAttempts, nonRetriableErrorReasons, expirationIntervalSeconds}`.
+- With `cronSchedule`, Cadence starts a run at every time that it names.
+- `memo` holds values that Cadence keeps with the run and `describeWorkflow` returns.
+
+### Setting search attributes
+
+`searchAttributes` is an object of the names and values that Cadence indexes the run by. Each name must be registered in the Cadence cluster, and each value must have the type of its attribute. [Search attributes](Programming-Model-Workflows#search-attributes) lists the default names and their types.
+
+A start with a wrong attribute fails with `CS_VALIDATION_FAILED`, and no run starts. The message is Cadence's, such as `NoSuchField is not a valid search attribute key` or `"seven" is not a valid search attribute value for key CustomIntField`.
+
+No call lists or counts runs. Use Cadence's own tools for that (see [Cadence Workflows](Event-Sources-Cadence-Workflows#search-attributes)).
+
+### Querying a run
+
+A worker of the workflow answers the query. The call waits ten seconds at most. When the workflow answers with a failure, for example because it has no handler for the query type, the call fails with `CS_CADENCE_QUERY_FAILED` and the workflow's message.
+
+### Canceling or terminating a run
+
+- `cancelWorkflow` asks the run to cancel itself, and the workflow decides what to do. Asking twice is not an error.
+- `terminateWorkflow` ends the run at once. The workflow runs no more code, so it cannot clean up.
+
+### Describing a run
+
+| Member | Value |
+|---|---|
+| `status` | `OPEN` or `CLOSED` |
+| `closeStatus` | `COMPLETED`, `FAILED`, `CANCELED`, `TERMINATED`, `CONTINUED_AS_NEW` or `TIMED_OUT`. `null` while the run is open |
+| `startTimeMs`, `closeTimeMs` | Unix milliseconds. `closeTimeMs` is `null` while the run is open |
+| `memo` | The memo of the start |
+| `searchAttributes` | Those of the start and those the workflow has set since. An empty object when there are none |
+
+### Waiting for a result
+
+`workflowResult` waits until the run closes, for `timeoutMs` at most. It stops at the latest half a second before the invocation's deadline, so that your function can still respond.
+
+| The run | The call |
+|---|---|
+| Completed | Returns its result |
+| Continued as new | Follows the new run |
+| Failed, timed out, was canceled or was terminated | Fails with `CS_CADENCE_WORKFLOW_FAILED`. The message gives how it closed, the reason and the details |
+| Is still open when the wait ends | Fails with `CS_RUNTIME_TIMEOUT`. Call again later |
+
+## Errors
+
+| Code | Cause |
+|---|---|
+| `CS_RUNTIME_CAPABILITY_DENIED` | The manifest does not list the domain, or the tenant does not have it |
+| `CS_VALIDATION_FAILED` | An argument is missing or wrong, or Cadence refused the request as invalid |
+| `CS_ALREADY_EXISTS` | An open run has the workflow ID, or `workflowIdReusePolicy` refuses the start |
+| `CS_NOT_FOUND` | Cadence does not have the domain, the workflow or the run. Also a signal, a cancellation or a termination of a run that has closed |
+| `CS_CADENCE_QUERY_FAILED` | The workflow answered the query with a failure |
+| `CS_CADENCE_WORKFLOW_FAILED` | The run whose result you wait for closed without completing |
+| `CS_RUNTIME_TIMEOUT` | The run was still open when `workflowResult` stopped waiting |
+| `CS_CADENCE_UNAVAILABLE` | Any other failure: Cadence could not be reached, did not answer in time, was too busy or failed. Calling again may succeed |
+
+[Error Codes](Reference-Error-Codes) says what each code means for a caller.
+
+## Test on your machine
+
+`cs fn test` runs a function offline by default, and its calls to Cadence fail with `CS_CADENCE_UNAVAILABLE` and a message that explains why.
+
+With `--stack`, the calls reach a real Cadence:
+
+```bash
+./bin/cs fn test <dir> --event <event.json> --stack <sous.yaml> --tenant <tenant>
+```
+
+The Cadence is the one in `cs_cadence_poller.cadence.addr` of the file, and the domains are those that the file gives the tenant. The workflows are real ones. A file that names no Cadence fails the calls with `CS_CADENCE_UNAVAILABLE`. See [Local Test](Development-Tools-Local-Test#on-the-services-of-a-stack).
+
+## Next steps
+
+- [Workflows](Programming-Model-Workflows): write a workflow that Sous runs.
 - [Cadence Workflows](Event-Sources-Cadence-Workflows) and [Cadence Activities](Event-Sources-Cadence-Activities): the bindings that run workflows and activities.
-- [Host Contract](Reference-Host-Contract#host-calls): the calls, their members and their errors.
-- [Error Codes](Reference-Error-Codes): `CS_CADENCE_UNAVAILABLE`, `CS_CADENCE_QUERY_FAILED`, `CS_CADENCE_WORKFLOW_FAILED`.
+- [Host Contract](Reference-Host-Contract#host-calls): the types and errors of every call.
