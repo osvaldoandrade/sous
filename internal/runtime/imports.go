@@ -12,6 +12,8 @@
 //   - rewriteExportStatements turns ES `export` statements in a dep
 //     module into assignments on an injected `__cs_exports` object so
 //     the host helper can return them.
+//   - moduleScope makes a dep module a function of `__cs_exports`, so
+//     that the names it declares are its own.
 //   - bindImports installs `__cs_require` on the isolate, lazily
 //     evaluates each dep on first use, caches the result by specifier,
 //     and verifies the SRI digest from the frozen import map before
@@ -23,6 +25,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -119,6 +122,9 @@ func normaliseNamedBindings(group string) string {
 //	export class NAME { ... }
 //	export { a, b as c }
 //
+// An exported function or class keeps its name in the module: the function
+// stays a declaration, which is hoisted, so that it is assigned before it.
+//
 // The transform is line-oriented for simplicity. Anything else is left
 // alone and will surface as a goja parse error — that is fine: deps that
 // use exotic export forms (re-exports, namespace re-exports, etc.) are
@@ -161,15 +167,24 @@ func rewriteExportStatements(src string) string {
 		m := exportFuncRegex.FindStringSubmatch(match)
 		asyncPrefix := m[1]
 		name := m[2]
-		return fmt.Sprintf("__cs_exports.%s = %sfunction %s(", name, asyncPrefix, name)
+		return fmt.Sprintf("__cs_exports.%s = %s; %sfunction %s(", name, name, asyncPrefix, name)
 	})
 	out = exportClassRegex.ReplaceAllStringFunc(out, func(match string) string {
 		m := exportClassRegex.FindStringSubmatch(match)
 		name := m[1]
-		return fmt.Sprintf("__cs_exports.%s = class %s ", name, name)
+		return fmt.Sprintf("const %s = __cs_exports.%s = class %s ", name, name, name)
 	})
 	out = exportDefaultExprRegex.ReplaceAllString(out, `__cs_exports.default = `)
 	return out
+}
+
+// moduleScope makes src, a dep module with its imports and exports rewritten,
+// an expression whose value is a function of its __cs_exports. What the module
+// declares at its top level is so local to it, as in an ES module, and does
+// not meet the names of function.js or of another module. The lines of src
+// keep their numbers.
+func moduleScope(src string) string {
+	return "(function (__cs_exports) {" + src + "\n})"
 }
 
 // bindImports installs `__cs_require` on the goja runtime. It uses the
@@ -203,18 +218,7 @@ func bindImports(rt *goja.Runtime, programs jsPrograms, opened *OpenBundle, b *j
 		// (a → b → a) see a partially-initialised exports object and
 		// do not infinite-loop in __cs_require.
 		cache[spec] = exports
-		// Pre-install __cs_exports in the runtime; dep code reads/writes
-		// it through the rewritten export statements. We restore the
-		// previous value (if any) after running the dep so nested
-		// resolves work correctly.
-		prev := rt.Get("__cs_exports")
-		if err := rt.Set("__cs_exports", exports); err != nil {
-			return nil, err
-		}
-		defer func() {
-			_ = rt.Set("__cs_exports", prev)
-		}()
-		if _, err := code.run(rt); err != nil {
+		if err := runModule(rt, code, exports); err != nil {
 			delete(cache, spec)
 			return nil, err
 		}
@@ -231,4 +235,19 @@ func bindImports(rt *goja.Runtime, programs jsPrograms, opened *OpenBundle, b *j
 		}
 		return v
 	})
+}
+
+// runModule evaluates a dep module, compiled as moduleScope wrote it, which
+// sets its exports on exports.
+func runModule(rt *goja.Runtime, code jsCode, exports *goja.Object) error {
+	v, err := code.run(rt)
+	if err != nil {
+		return err
+	}
+	module, ok := goja.AssertFunction(v)
+	if !ok {
+		return errors.New("the module is not a function of its exports")
+	}
+	_, err = module(goja.Undefined(), exports)
+	return err
 }

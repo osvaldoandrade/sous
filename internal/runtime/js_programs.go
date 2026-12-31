@@ -70,7 +70,8 @@ func (p jsPrograms) function(opened *OpenBundle, code []byte) jsCode {
 }
 
 // module returns a module of the import map compiled, its imports and
-// exports rewritten for __cs_require, once its bytes were found to be those
+// exports rewritten for __cs_require and its names in a scope of their own
+// (see moduleScope), once its bytes were found to be those
 // the import map names by integrity. code is the file path of the bundle
 // opened, which holds its digest. The key holds both the digest of the bytes
 // and the integrity they were checked against, so that code is found in the
@@ -86,7 +87,7 @@ func (p jsPrograms) module(opened *OpenBundle, path string, code []byte, integri
 	if err := bundle.VerifyImportBytes(integrity, code); err != nil {
 		return jsCode{}, err
 	}
-	return p.compile(key, rewriteImportStatements(rewriteExportStatements(string(code)))), nil
+	return p.compile(key, moduleScope(rewriteImportStatements(rewriteExportStatements(string(code))))), nil
 }
 
 // compile compiles source as goja runs a script, and keeps the program under
