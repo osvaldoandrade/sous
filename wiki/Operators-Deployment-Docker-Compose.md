@@ -1,181 +1,285 @@
 # Operators: Local Stack
 
-The local stack is what Sous runs against on a developer's machine: Tikti (identity), CefasDB (database) and codeQ (queue), built from what `hack/stack/versions.env` pins: a release of Tikti and of CefasDB, and for codeQ the version whose Go clients Sous is built with, the one in `go.mod`. There are two ways to run it, and they use the same ports, so only one runs at a time unless one of them is given other ports:
+The local stack runs everything Sous needs on one machine: Tikti (identity), CefasDB (database) and codeQ (queue). Use it to develop functions, to try Sous, or to work on Sous itself. For production, see [Deployment: Kubernetes](Operators-Deployment-Kubernetes).
 
-- **As processes**, with `make stack-up`. Nothing here needs a container runtime. The Sous server (`cs-server`) is not part of this stack: it runs as a host process built from `cmd/cs-server`, so a change takes a `make build` and a restart. This is the stack the tests of `make test-stack` run against, and the one to use while changing Sous.
-- **As containers**, with `make compose-up`, which also builds and runs the Sous server. This is the shortest way to a running Sous; see [With containers](#with-containers).
+There are two ways to run it:
 
-Both create the same tenants and keys with the same script, hack/stack/stack.sh. Production runs Sous as container images on Kubernetes; see [Operators: Deployment (Kubernetes)](Operators-Deployment-Kubernetes).
+| | With containers | As processes |
+|---|---|---|
+| Command | `make compose-up` | `make stack-up` |
+| Needs | Docker with Compose v2, `make` | Go and a few tools, no Docker |
+| The Sous server | Included, runs in a container | You build it and start it yourself |
+| Best for | The shortest way to a running Sous | Changing Sous, running its tests, running a function against the stack with `cs fn test --stack` |
 
-Sous does not start without an identity provider, a database and a queue, and it has no in-memory substitute for any of them, so local development uses the real ones. The optional dependencies are left out: secrets come from the `memory` driver instead of Vault, audit events go to stdout, and Cadence is needed only for Cadence triggers.
+Both create the same development tenants, and both use the same ports. Run one at a time, or [give one of them other ports](#run-a-second-stack).
 
-## Services
+Sous has no in-memory substitute for these services: it does not start without them. The local stack leaves out what is optional. Secrets come from the `memory` driver instead of Vault, audit events go to standard output, and there is no Cadence.
 
-`make stack-up` runs hack/stack/stack.sh. It needs `git`, `go`, `redis-server`, `openssl`, `curl` and `python3` on the host. The first run takes a few minutes because it clones and compiles the three projects. Later runs reuse the binaries.
+## With containers
+
+`make compose-login` also needs Go, to build the CLI.
+
+1. Build and start everything:
+
+   ```bash
+   make compose-up
+   ```
+
+   The first run builds the images from source and takes several minutes. Later runs take one to two minutes. The command returns when every service is up.
+
+2. Log the CLI in as the tenant `acme-dev`, and check the session:
+
+   ```bash
+   make compose-login
+   ./bin/cs auth whoami
+   ```
+
+3. Publish a function and call it, as in [Getting Started](Developers-Getting-Started) from step 5.
+
+`make quickstart` does all of this in one command, with `examples/hello`.
+
+### The containers
+
+| Container | Address on your machine | Built from |
+|---|---|---|
+| `sous` | `127.0.0.1:8080` (control plane), `127.0.0.1:8081` (HTTP gateway) | This checkout |
+| `tikti` | `127.0.0.1:18081` | The Tikti release in `hack/stack/versions.env` |
+| `cefasdb`, `codeq` | Not published | The releases in `hack/stack/versions.env` |
+| `redis` | Not published | The public Redis image. Tikti uses it; Sous does not |
+| `prepare`, `setup` | Run once and exit | This checkout and the Tikti release |
+
+`prepare` writes the secrets and the configuration of Tikti and codeQ. `setup` creates the tenants and their API keys, writes the configuration of Sous, and waits for CefasDB and codeQ. They keep all of this in the volume `stack`. The Compose file and the images contain no secrets.
+
+Things to know:
+
+- **Roles.** The `sous` container runs the control plane, the HTTP gateway and the invoker in one process. It has no Cadence poller. The invoker's port 8082 is not published.
+- **Memory.** Functions run as processes in the `sous` container and count against its memory. The container has no memory limit.
+- **Python.** The image has no `python3`, so `cs-python` functions do not run in it.
+- **Local use only.** The stack uses development secrets, and its ports open only on the loopback interface. Do not expose it to other machines.
+- **Two addresses for Tikti.** Tokens name Tikti as `http://127.0.0.1:18081`, where the CLI reaches it. Containers cannot use that address, so their configuration also says where to fetch the keys and the tokens: `plugins.authn.tikti.jwks_url` and the two `token_url` settings in Sous. An installation where everyone reaches Tikti at one address does not need them.
+
+### Commands
+
+| Command | Effect |
+|---|---|
+| `make compose-up` | Builds and starts the stack, and waits until it is up |
+| `make compose-login` | Builds `bin/cs` and logs it in as `acme-dev`. The API key goes from the volume to the CLI without touching a file on your machine |
+| `make compose-credential` | Prints that API key |
+| `make test-compose` | Logs in, publishes a function, and calls it through the control plane and the gateway |
+| `make compose-down` | Stops and removes the containers. Functions, queues, identities and keys stay in the volumes |
+| `make compose-reset` | Also deletes the volumes |
+
+To read a service's log:
+
+```bash
+docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml logs <service>
+```
+
+## As processes
+
+You need `git`, `go`, `redis-server`, `openssl`, `curl` and `python3`. Until the binaries are built, you also need access to GitHub and the Go module proxy.
+
+1. Start the services:
+
+   ```bash
+   make stack-up
+   ```
+
+   The first run clones and compiles the three projects, which takes a few minutes. Later runs reuse the binaries. The command returns when Tikti, CefasDB and codeQ all answer.
+
+2. Build the server and the CLI, and write the configuration:
+
+   ```bash
+   make build
+   make stack-config
+   ```
+
+3. Start Sous in a terminal of its own:
+
+   ```bash
+   ./bin/cs-server --config .stack/run/sous.yaml
+   ```
+
+4. In another terminal, check that every role is ready, and log in:
+
+   ```bash
+   for port in 8080 8081 8082; do curl -s "http://localhost:$port/readyz"; echo; done
+   ./bin/cs auth login --api-url http://localhost:8080 --credential-file .stack/run/sous-acme-dev.credential
+   ```
+
+After you change Sous, run `make build` and restart the server.
+
+### The services
 
 | Process | Address | Purpose |
-| --- | --- | --- |
+|---|---|---|
 | Tikti | `127.0.0.1:18081` | Issues and signs access tokens |
 | codeQ | `127.0.0.1:18082` (HTTP), `127.0.0.1:18085` (worker stream), `127.0.0.1:18086` (producer stream) | Task queue |
-| CefasDB | `127.0.0.1:18083` (gRPC), `127.0.0.1:18084` (HTTP) | Database of Sous |
-| Redis | `127.0.0.1:16379` | Tikti's own storage; Sous does not use it |
+| CefasDB | `127.0.0.1:18083` (gRPC), `127.0.0.1:18084` (HTTP) | Sous's database |
+| Redis | `127.0.0.1:16379` | Tikti's storage. Sous does not use it |
 
-CefasDB runs as it should in production, as one node with `-fsync`, and accepts only tokens of the local Tikti. See [CefasDB](Enabled-Services-CefasDB).
+`hack/stack/versions.env` pins the versions. codeQ is the version in `go.mod`, whose Go clients Sous is built with. CefasDB runs as in production: one node, with `-fsync`, accepting only this Tikti's tokens.
 
-The script also creates three tenants in Tikti: `sous-platform`, which holds the installation's credentials for CefasDB and codeQ (the codeQ key with the scope `codeq:schedules:manage`, which schedules need), and the development tenants `acme-dev` and `globex-dev`, each with a credential for its own codeQ queues. A development user belongs to `acme-dev` and holds the scopes Sous checks, except the one for rotating signing keys. An API key of `acme-dev` with the same scopes is written to `.stack/run/sous-acme-dev.credential`; it is what logs the CLI in:
+Everything the stack generates is under `.stack/`, which git ignores: sources, binaries, data, logs and keys.
 
-```sh
-./bin/cs auth login --credential-file .stack/run/sous-acme-dev.credential
-```
+### Choose the roles
 
-Everything the script generates (sources, binaries, data, logs, keys) is under `.stack/`, which git ignores. The other targets are:
+Without `--roles`, the server runs the control plane on `:8080`, the HTTP gateway on `:8081` and the invoker on `:8082`. That is a whole installation. Schedules need nothing more, because codeQ produces their ticks.
 
-- `make stack-config`: writes a Sous configuration for the running stack and prints its path.
-- `make stack-token`: prints an access token of the development user for `acme-dev`, valid for an hour. Once the CLI is logged in, `./bin/cs auth token` prints one of the API key.
-- `make test-stack`: runs the tests that need the real services. They start Sous themselves, in one process and with the roles in separate processes, and fail, rather than skip, when the stack is not up.
-- `make test-stack-long`: runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart of Sous in the middle.
-- `make bench-sync`: measures the latency of a synchronous web call through the gateway on the running stack, with functions in processes of their own, with functions inside the invoker, with the invoker apart from the gateway, and with a function whose durability is `async`, and the time of one durable write, and prints p50, p95 and p99. `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first layout, is above a limit, and `SOUS_BENCH_MAX_ASYNC_P95_MS` the same for the function whose durability is `async`.
-- `make stack-down`: stops the four processes and keeps their data.
-- `make stack-reset`: stops them and deletes their data.
+**To add the Cadence poller**, name all the roles:
 
-## Running the Sous server on the host
-
-Start the stack, build the server and the CLI, and write the configuration:
-
-```sh
-make stack-up
-make build
-make stack-config
-```
-
-`make build` writes `bin/cs-server` and `bin/cs`. Then start Sous with one command:
-
-```sh
-./bin/cs-server --config .stack/run/sous.yaml
-```
-
-This one process is a whole installation: the control plane on `:8080`, the HTTP gateway on `:8081` and the invoker on `:8082`. Schedules need no process of their own, because codeQ produces their ticks. The invoker runs each function in a process of its own, which it starts from `bin/cs-server` itself, so there is nothing else to build; `ps` shows these as children of the server. The configuration that `make stack-config` writes takes `cs_invoker_pool.isolation.mode: process` from config.example.yaml; set `mode: none` there to run the functions inside the invoker. See [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
-
-`--roles` chooses what a process does. The roles are `control`, `gateway`, `invoker` and `cadence`, and the default is `control,gateway,invoker`. A name the server does not know is refused before anything starts. To run the Cadence poller, name it, alone or added to the list; it listens on `cs_cadence_poller.http.addr`, `:8084` in the example, and needs a Cadence at `cs_cadence_poller.cadence.addr`:
-
-```sh
+```bash
 ./bin/cs-server --config .stack/run/sous.yaml --roles control,gateway,invoker,cadence
 ```
 
-To run the functions apart from the APIs, as a production installation may, start two processes with the same configuration, in which `cs_invoker_pool.url` says where the invoker is reached. Add `url: http://127.0.0.1:8082` under `cs_invoker_pool` in `.stack/run/sous.yaml`, then:
+It listens on `:8084` and needs a Cadence at `cs_cadence_poller.cadence.addr`. `make cadence-up` starts one with Docker, at `localhost:7833`, the address in the generated configuration. It registers the domain `sous-test`, which the configuration gives to `acme-dev`.
 
-```sh
+**To run the functions apart from the APIs**, add `url: http://127.0.0.1:8082` under `cs_invoker_pool` in `.stack/run/sous.yaml`, and start two processes:
+
+```bash
 ./bin/cs-server --config .stack/run/sous.yaml --roles invoker
 ./bin/cs-server --config .stack/run/sous.yaml --roles control,gateway
 ```
 
-A process without the `invoker` role refuses to start without `cs_invoker_pool.url`. The two processes recognize each other by a Tikti token of the installation's codeQ key, which both read from the same configuration; no other secret is involved.
+The two recognize each other by a token of the installation's codeQ key, which both read from the same file.
 
-`make stack-config` copies config.example.yaml, sets the addresses of the running stack and adds the codeQ credentials and the Cadence domains of the development tenants. The settings that tie the server to the stack are:
+**Function processes.** The invoker runs each function in its own process, started from the same `cs-server` binary. `ps` shows them as children of the server. To run functions inside the invoker instead, set `cs_invoker_pool.isolation.mode: none`. See [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
 
-- `plugins.authn.tikti.issuer_url: http://127.0.0.1:18081` and `audience: sous`
-- `plugins.persistence.cefasdb.addr: 127.0.0.1:18083`
-- `plugins.persistence.cefasdb.credential_file`: the API key of `sous-platform` for CefasDB
-- `plugins.messaging.codeq.base_url: http://127.0.0.1:18082`, `worker_stream_addr: 127.0.0.1:18085` and `producer_stream_addr: 127.0.0.1:18086`
-- `plugins.messaging.codeq.credential_file`: the API key of `sous-platform` for codeQ
-- `plugins.secrets.driver: memory`, with `acme-dev/codeq/credential` and `globex-dev/codeq/credential` in the seed
-- `cs_cadence_poller.tenant_domains`: `acme-dev` has `sous-test`, the domain that `make cadence-up` registers, and `admin-dev` has `sous-admin-test`
-- `plugins.audit.sink: stdout`
+### The configuration file
 
-The file holds credentials, so it is readable only by its owner. Run `make stack-config` again after changing config.example.yaml or resetting the stack.
+`make stack-config` copies `config.example.yaml` to `.stack/run/sous.yaml` and fills in what belongs to your stack:
 
-## Running a function on the stack without deploying it
+| Setting | Value |
+|---|---|
+| `plugins.authn.tikti.issuer_url`, `audience` | `http://127.0.0.1:18081`, `sous` |
+| `plugins.persistence.cefasdb.addr` | `127.0.0.1:18083` |
+| `plugins.persistence.cefasdb.credential_file` | The CefasDB API key of `sous-platform` |
+| `plugins.messaging.codeq.base_url` | `http://127.0.0.1:18082` |
+| `plugins.messaging.codeq.worker_stream_addr`, `producer_stream_addr` | `127.0.0.1:18085`, `127.0.0.1:18086` |
+| `plugins.messaging.codeq.credential_file` | The codeQ API key of `sous-platform` |
+| `plugins.secrets.driver` | `memory`, with the secrets `acme-dev/codeq/credential` and `globex-dev/codeq/credential` |
+| `cs_cadence_poller.tenant_domains` | `acme-dev`: `sous-test`; `admin-dev`: `sous-admin-test` |
+| `plugins.audit.sink` | `stdout` |
 
-The same file lets the CLI run a function on the developer's machine against the storage and the queue of the stack, without a deploy, and without a Sous server:
+The file contains credentials, so only you can read it. The command overwrites your edits. Run it again after you change `config.example.yaml` or reset the stack.
 
-```sh
+### Run a function without publishing it
+
+With the stack running, the CLI can run a function on your machine against the stack's database and queue. You do not need a Sous server:
+
+```bash
 ./bin/cs fn test examples/hello --stack .stack/run/sous.yaml --tenant acme-dev
 ```
 
-The function runs in the process of `cs`, as `acme-dev`: its `cs.kv` calls read and write the keys that the deployed functions of `acme-dev` see, and its `cs.codeq.publish` calls put messages on the topics of `acme-dev`, which a subscription of a running Sous then handles. `cs` reads from the file what the server reads: where CefasDB and codeQ are, the installation's credentials for them, and the codeQ credentials of the tenants. See [`cs fn test`](Developers-CLI#on-the-services-of-a-stack---stack). This works with the stack as processes. The Compose stack does not publish its CefasDB and its codeQ to the host, and keeps its configuration in a volume, so a function is tested there deployed.
+The function runs as `acme-dev`. Its `cs.kv` calls read and write the same keys as that tenant's published functions. Its `cs.codeq.publish` calls put real messages on the tenant's topics, and a running Sous handles them if a subscription exists. See [`cs fn test`](Developers-CLI#on-the-services-of-a-stack---stack).
 
-## Health checks
+This does not work with the Compose stack, which does not publish CefasDB or codeQ to your machine. Publish the function there instead.
 
-`make stack-up` returns only when Tikti, CefasDB and codeQ answer. Once Sous runs, each role serves `/healthz`, `/readyz` and `/metrics` on its own port, and `/readyz` tells whether the role can use all three services. It returns 200 only when CefasDB and codeQ both accept the installation's credentials, which Tikti has to exchange for tokens:
+### Commands
 
-```sh
-for port in 8080 8081 8082; do curl -s "http://localhost:$port/readyz"; echo; done
-```
+| Command | Effect |
+|---|---|
+| `make stack-up` | Builds and starts the services |
+| `make stack-config` | Writes the Sous configuration and prints its path |
+| `make stack-token` | Prints an access token of the development user for `acme-dev`, valid for an hour. If the CLI is logged in, you can use `./bin/cs auth token` |
+| `make stack-down` | Stops the four processes and keeps their data |
+| `make stack-reset` | Stops them and deletes their data. The built binaries stay |
 
-Port 8084 answers as well when the `cadence` role runs. Nothing listens on 8083.
+Tests and measurements:
 
-## State and reset
+| Command | Effect |
+|---|---|
+| `make test-stack` | Runs the tests that need the real services. They start Sous themselves, and fail if the stack is not up |
+| `make test-stack-long` | Runs two tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes while Sous restarts |
+| `make bench-sync` | Measures a synchronous call through the gateway and prints p50, p95 and p99 |
 
-The data of all processes is in `.stack/run` and survives `make stack-down` and `make stack-up`. Sous keeps nothing on disk. To start over, stop Sous, then:
+`make bench-sync` measures four setups: functions in their own processes, functions inside the invoker, the invoker apart from the gateway, and a function with `async` durability. It also measures one durable write. To make it fail above a limit, set `SOUS_BENCH_MAX_P95_MS` for one caller at a time in the first setup, or `SOUS_BENCH_MAX_ASYNC_P95_MS` for the `async` function.
 
-```sh
+## Tenants and keys
+
+| Tenant | What it is for | Stack |
+|---|---|---|
+| `sous-platform` | The installation's own keys for CefasDB and codeQ | Both |
+| `acme-dev` | Your development tenant, with a key for its codeQ queues | Both |
+| `globex-dev` | A second tenant, to check that tenants are kept apart. It has a key for its codeQ queues | Both |
+| `throttled-dev`, `admin-dev` | The SDK conformance tests | Processes only |
+
+The API key that logs you in as `acme-dev` has every scope that Sous checks, except those that rotate and revoke signing keys. In the process stack it is in `.stack/run/sous-acme-dev.credential`. In the Compose stack, `make compose-credential` prints it.
+
+## Start over
+
+Data survives a stop and a start. Sous itself keeps nothing on disk.
+
+To delete everything in the process stack, stop Sous and run:
+
+```bash
 make stack-reset && make stack-up && make stack-config
 ```
 
-This removes the functions, activations, queues, schedules, accounts and generated keys. Start Sous with the new configuration and log the CLI in again, with the new key.
+For the Compose stack:
 
-A stack created before the CLI logged in with an API key has a `sous` client in Tikti that cannot have keys, and Tikti has no way to change a client. `make stack-up` says so and asks for this reset.
+```bash
+make compose-reset && make compose-up
+```
 
-A stack created before Sous moved to codeQ v0.6 has a codeQ client for `sous-platform` in Tikti that does not allow the scope `codeq:schedules:manage`, which the script now gives the installation's key in place of `codeq:admin`. Tikti cannot change a client, so the setup step stops and says that Tikti gave no API key. Such a stack needs the same reset.
+This deletes the functions, activations, queues, schedules, accounts and keys. Then log the CLI in again, because its old key no longer works.
 
-A stack created before Sous moved to codeQ's Go clients needs it too: the codeQ it builds now does not take the data of the one it built before.
+## Run a second stack
+
+Give the second stack its own ports and its own name. Set the variables for **every** command you run on it.
+
+| Stack | Ports | Name or directory |
+|---|---|---|
+| Processes | `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CODEQ_WORKER_PORT`, `SOUS_STACK_CODEQ_PRODUCER_PORT`, `SOUS_STACK_CEFASDB_PORT`, `SOUS_STACK_CEFASDB_HTTP_PORT`, `SOUS_STACK_REDIS_PORT` | `SOUS_STACK_DIR`, instead of `.stack` |
+| Containers | `SOUS_STACK_TIKTI_PORT`, `SOUS_CONTROL_PORT`, `SOUS_GATEWAY_PORT` | `COMPOSE_PROJECT_NAME`, which names the containers, volumes and images |
+
+Tikti's port is part of its name in the tokens. Choose it before the first start, or reset the stack after you change it.
+
+`make stack-config` writes the ports of the services, but not those of Sous. To run two Sous servers, also change `cs_control.http.addr`, `cs_http_gateway.http.addr` and `cs_invoker_pool.http.addr` in one of the files.
 
 ## Troubleshooting
 
-**A port is taken**: `make stack-up` stops with `port ... is in use by another process` when one of the addresses above is not free. Stop that process, or choose other ports with `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CODEQ_WORKER_PORT`, `SOUS_STACK_CODEQ_PRODUCER_PORT`, `SOUS_STACK_CEFASDB_PORT`, `SOUS_STACK_CEFASDB_HTTP_PORT` and `SOUS_STACK_REDIS_PORT`, set for every `make stack-*` command. `make stack-config` writes the addresses in use. The port of Tikti is part of the name in its tokens, so choose it before the first `make stack-up`, or reset.
+### The stack does not start
 
-**A second stack on the same machine**: give it ports of its own, as above, and a directory of its own with `SOUS_STACK_DIR`, which takes the place of `.stack`. The two then share nothing.
+| Symptom | Cause | Fix |
+|---|---|---|
+| `port ... is in use by another process` | Another program, or the other stack, uses the port | Stop it, or [choose other ports](#run-a-second-stack) |
+| The first `make stack-up` fails while it builds | It cannot reach GitHub or the Go module proxy | Restore the connection and run it again |
+| `Tikti gave no API key for the ... client` | An older version of the script created the stack, and Tikti cannot change a client | [Start over](#start-over) |
+| `codeq stopped while it started`, with a message about the `data format` | Another codeQ release wrote the data | [Start over](#start-over) |
 
-**Queued work does not run**: look for `cannot consume topic ... retrying:` in the log of the server. The line ends with what codeQ refused the consumers. A stack whose codeQ was built before the one in `go.mod` refuses them for want of a claim that the token of an API key does not have: run `make stack-reset` and `make stack-up` (`make compose-reset` and `make compose-up` for the containers). The other causes are in [codeQ](Enabled-Services-codeQ#troubleshooting).
+### Sous does not start
 
-**The first run fails while building**: `make stack-up` needs access to GitHub and to the Go module proxy until the binaries are built.
+| Message | Cause | Fix |
+|---|---|---|
+| `this process does not have the invoker role, so it needs cs_invoker_pool.url` | `--roles` leaves out `invoker`, and the configuration does not say where the invoker is | Set `cs_invoker_pool.url`, or add the role |
+| `unknown role` | `--roles` has a name the server does not know | Use `control`, `gateway`, `invoker` or `cadence` |
+| Starts with `cs_invoker_pool.isolation.mode "process"` | The invoker could not start its first function process | The rest of the message says why |
 
-**Sous is not ready**: the answer of `/readyz` names the cause.
+### Sous is not ready
 
-| Answer | Cause |
-| --- | --- |
-| `CS_STORAGE_UNAVAILABLE` | CefasDB is not running (see `.stack/run/cefasdb.log`), or the message says that a credential was refused. |
-| `CS_CODEQ_UNAVAILABLE` | codeQ is not running (see `.stack/run/codeq.log`). |
-| `CS_IDENTITY_UNAVAILABLE` | Tikti is not running (see `.stack/run/tikti.log`). |
-| `CS_CODEQ_NOT_CONNECTED` | codeQ's credential was refused. |
+`/readyz` on each role's port names the cause. The control plane and the Cadence poller check all three services. The gateway and the invoker check CefasDB and Tikti only.
 
-A refused credential usually comes from before a reset. Run `make stack-config` and restart Sous, which reads its credentials at start.
+| `/readyz` returns | Cause |
+|---|---|
+| `CS_STORAGE_UNAVAILABLE` | CefasDB is not running (see `.stack/run/cefasdb.log`), or the message says that a credential was refused |
+| `CS_CODEQ_UNAVAILABLE` | codeQ is not running (see `.stack/run/codeq.log`), or the message says that it does not accept the credential |
+| `CS_IDENTITY_UNAVAILABLE` | Tikti is not running (see `.stack/run/tikti.log`) |
+| `CS_CODEQ_NOT_CONNECTED` | Tikti refused the codeQ credential |
 
-**A call is answered `503 CS_INVOKER_UNAVAILABLE`**: the process that took the call has no invoker role and cannot reach one at `cs_invoker_pool.url`. Start the process with `--roles invoker`, or run every role in one process. With the message `the invoker could not give the invocation to a process`, the invoker could not start a function process; its log says why.
+A refused credential is usually older than the last reset. Run `make stack-config` and restart Sous, which reads its credentials only when it starts.
 
-**The server does not start**: `this process does not have the invoker role, so it needs cs_invoker_pool.url` means what it says; `unknown role` names a role that `--roles` does not know. An error that starts with `cs_invoker_pool.isolation.mode "process"` means the invoker could not start its first function process; the rest of the message says why.
+### Calls fail or do not run
 
-## With containers
+| Symptom | Cause | Fix |
+|---|---|---|
+| `503 CS_INVOKER_UNAVAILABLE` | The process that received the call has no invoker role and cannot reach one at `cs_invoker_pool.url` | Start a process with `--roles invoker`, or run every role in one process |
+| The same code, with `the invoker could not give the invocation to a process` | The invoker could not start a function process | Read the invoker's log, which says why |
+| Queued work does not run, and the server's log has `cannot consume topic ... retrying:` | codeQ refuses the consumers. The end of the line says why | If the stack's codeQ is older than the one in `go.mod`, [start over](#start-over). For other causes, see [codeQ](Enabled-Services-codeQ#troubleshooting) |
 
-`make compose-up` runs deploy/compose/compose.yaml. It needs Docker with Compose v2, and `make`; `make compose-login` also needs `go`, to build the CLI. The first run builds the images from source and takes several minutes; later runs take the time of a rebuild check and a start, one to two minutes.
+## Next steps
 
-```sh
-make compose-up       # build, start, and wait until every service is up
-make compose-login    # log ./bin/cs in as acme-dev
-./bin/cs auth whoami
-```
-
-| Container | Reached from the host at | Built from |
-| --- | --- | --- |
-| `sous` | `127.0.0.1:8080` (control plane), `127.0.0.1:8081` (HTTP gateway) | this checkout |
-| `tikti` | `127.0.0.1:18081` | the pinned Tikti release |
-| `cefasdb`, `codeq`, `redis` | not published | the pinned CefasDB release and the codeQ of `go.mod`, which answers `GET /version` with what it was built from; Redis from its public image |
-| `prepare`, `setup` | run once and exit | this checkout and the pinned Tikti release |
-
-The container `sous` runs the server with its default roles: control plane, HTTP gateway and invoker in one process. Its image, built from deploy/codecloud-local.Dockerfile, contains only `/app/cs-server`; the roles of a container are chosen by its arguments. The invoker's port 8082 is not published. The function processes are `/app/cs-server` started again by the invoker, in the same container, and they count against its memory; the container sets no memory limit. The image has no `python3`, so cs-python functions do not run in it.
-
-`prepare` and `setup` run hack/stack/stack.sh in a container. The first writes the secrets and the configuration of Tikti and codeQ before they start. The second creates the tenants and their API keys in Tikti, writes the configuration of Sous, and waits for CefasDB and codeQ, so that Sous starts with everything in place. What they write is in the volume `stack`, readable only by the user the services run as. Nothing secret is in the compose file or in an image. The `cadence` role is not started in this stack, since there is no Cadence in it.
-
-Tokens name Tikti by the address it has on the host, `http://127.0.0.1:18081`, because that is where the CLI reaches it. Inside the Compose network that address leads nowhere, so each service is told the issuer and, separately, where to fetch the keys: `plugins.authn.tikti.jwks_url` and the two `token_url` settings in the configuration of Sous, and the matching settings of CefasDB and codeQ. An installation whose Tikti has one address for everyone needs none of this.
-
-The other targets are:
-
-- `make compose-login`: pipes the API key of `acme-dev` from the volume into `cs auth login`. The key does not touch a file on the host.
-- `make compose-credential`: prints that key.
-- `make test-compose`: logs in, publishes a function and calls it through the control plane and the gateway. CI runs it after `make compose-up`.
-- `make compose-down`: stops and removes the containers and keeps the volumes, so functions, queues, identities and keys are there at the next `make compose-up`.
-- `make compose-reset`: also deletes the volumes.
-
-`SOUS_STACK_TIKTI_PORT`, `SOUS_CONTROL_PORT` and `SOUS_GATEWAY_PORT` change the ports on the host, and `COMPOSE_PROJECT_NAME` the name of the stack, which its containers, volumes and images carry: a second stack on the same machine takes a name and ports of its own, set for every `make compose-*` command. As in the process stack, the port of Tikti is part of the name in its tokens: choose it before the first start, or reset. The ports are open on the loopback interface only; the stack has development secrets and is not meant to be reached from another machine.
-
-To see why a service is not up, read its log with `docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml logs <service>`. The answers of `/readyz` are the ones in the table above.
+- [Getting Started](Developers-Getting-Started): publish and call your first function on this stack.
+- [Local Test](Development-Tools-Local-Test): test functions with and without the stack.
+- [Configuration Reference](Operators-Configuration-Reference): every setting in the generated file.
+- [Runbooks](Operators-Runbooks): diagnose failures in more depth.
