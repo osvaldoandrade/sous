@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	codeq "github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
@@ -84,4 +86,33 @@ func nackDelay(delivery int) time.Duration {
 // shorter wait than a second would be none.
 func wholeSeconds(d time.Duration) int {
 	return int((d + time.Second - 1) / time.Second)
+}
+
+// requeued reports whether a task of the queues of o was answered as failed
+// and put on its queue again since. codeQ answers a task as failed once,
+// which makes it a dead letter, unless somebody requeues it; and it keeps how
+// the last deliveries of a task ended, across a requeue too. So the task was
+// requeued when one of them ended as failed and every later one went back
+// unused. The delivery in hand is not among them.
+func (p *Provider) requeued(ctx context.Context, o owner, id string) (bool, error) {
+	producer, err := p.producer(o)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	t, err := producer.Get(ctx, id)
+	if err != nil {
+		return false, asCSError(err, cserrors.CSCodeQUnavailable, "read the deliveries of task "+id)
+	}
+	for i := len(t.AttemptLog) - 1; i >= 0; i-- {
+		switch t.AttemptLog[i].Outcome {
+		case codeq.AttemptFailed:
+			return true, nil
+		case codeq.AttemptDeferred:
+		default:
+			return false, nil
+		}
+	}
+	return false, nil
 }

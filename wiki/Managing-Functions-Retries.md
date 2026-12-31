@@ -267,10 +267,14 @@ nothing: the stored outcome answers it.
 An administrator of the tenant on codeQ can put a dead letter back on
 its queue (`POST /v1/codeq/admin/tasks/{id}/requeue`, with the scope
 `codeq:dlq:manage` or `codeq:admin`; the installation's own key has
-neither). codeQ then delivers the same task again, under the same ID,
-as if it had never been delivered: its count of deliveries starts over
-at 1, and its earlier result is gone. What Sous does with it depends on
-why the task was a dead letter.
+neither). `POST /v1/codeq/admin/queues/{command}/dlq/requeue?limit=N`,
+with the same scopes, does it for the dead letters of a topic: 100 of
+them unless `limit` says otherwise, and 1000 at most. codeQ then
+delivers the same task again, under the same ID: its count of
+deliveries starts over at 1, and its earlier result is gone. A
+completed task is no dead letter, and codeQ answers its requeue with
+`409`. What Sous does with a requeued task depends on why the task was
+a dead letter.
 
 - **It ran out of deliveries before its work was done**, for example
   during an outage of the storage. Nothing is on record for the work
@@ -279,17 +283,52 @@ why the task was a dead letter.
   not run again; the next attempt of the retry policy is the one that
   runs.
 - **Its function failed for good.** The invocation is on record with
-  its outcome. Sous takes the requeued task for a delivery of work that
-  is already done and answers it with the stored outcome: the function
-  does not run again, and the task is a dead letter once more. To run
-  the work again, invoke the function again.
+  its outcome, and Sous runs the work again. Its attempts start over,
+  with the whole retry policy ahead of them.
 
-Sous does not run a finished invocation again for a requeued task
-because codeQ delivers such a task without any sign of the
-requeue. The delivery cannot be told from the first delivery of a task
-whose earlier delivery codeQ no longer knows of, as after a restore of
-its data or the loss of its last writes in a crash, and for that one
-the stored outcome is what keeps a function from running twice.
+This holds for queued invocations, the ticks of schedules and the
+messages of subscriptions alike.
+
+Each attempt after the requeue is an activation of its own, as every
+attempt is. The attempts are numbered after the ones on record: when
+two attempts ran before the requeue, the next one has
+`trigger.source.attempt` 3. Each carries `retry_of`, the activation ID
+of the first attempt, and is listed under the first activation in
+`GET /v1/tenants/{tenant}/activations/{id}/tree`. The activation the
+caller was given keeps its failed outcome. The outcome of the new run
+is on the new activations: read the tree and then the last child.
+
+Work that fails for good again after a requeue is answered on codeQ as
+failed and is a dead letter there again, which can be requeued again.
+Sous publishes a dead-letter envelope for that run too. The envelope
+of the first run is named `dlq_<request_id>` on the queue, that of the
+second run `dlq_<request_id>_2`, and so on with the number of the run.
+The envelope of a later run lists every attempt of every run.
+
+Sous learns of the requeue from codeQ. codeQ keeps on a task how its
+last ten deliveries ended (`attemptLog` in
+`GET /v1/codeq/tasks/{id}`), and the log survives a requeue. A
+delivery that finds the final failure on record asks codeQ. The task
+was requeued when a delivery of it ended as failed and every delivery
+since went back uncounted, as work does that found no room. A message
+whose answer codeQ never got, because the process died before
+answering, is not a requeued one: the stored outcome answers it and
+nothing runs.
+
+The work of a requeued dead letter does not run again in three cases:
+
+- A delivery after the requeue ended in another way before an attempt
+  left a record, for example because the invoker died right after
+  taking the task.
+- codeQ cannot be asked.
+- The task went back for want of room so often before a place was
+  found that the failed delivery is no longer among the ten that codeQ
+  keeps. Work that had a place at the invoker and waited only for its
+  function is not such a case: Sous remembers that delivery.
+
+The task is then answered with the stored failure and is a dead letter
+again, and can be requeued again. The invoker logs a warning when it
+cannot read codeQ or the records.
 
 ## Schedules and subscriptions
 

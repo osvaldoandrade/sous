@@ -29,7 +29,7 @@ func (p *Provider) ConsumeTopic(ctx context.Context, tenant, topic string, worke
 	}
 	return p.consume(ctx, tenantOwner(tenant), topic, workers, func(ctx context.Context, t workerclient.Task) (messaging.Outcome, error) {
 		env := tenantEnvelope(tenant, t)
-		return handler(p.linkTrace(ctx, env), delivery(env, t))
+		return handler(p.linkTrace(ctx, env), p.delivery(tenantOwner(tenant), env, t))
 	})
 }
 
@@ -41,7 +41,7 @@ func (p *Provider) ConsumePlatform(ctx context.Context, topic string, workers in
 		if err != nil {
 			return messaging.Outcome{}, err
 		}
-		return handler(p.continueTrace(ctx, env), delivery(env, t))
+		return handler(p.continueTrace(ctx, env), p.delivery(platform, env, t))
 	})
 }
 
@@ -56,7 +56,7 @@ func (p *Provider) ConsumeInvocations(ctx context.Context, workers int, handler 
 		if err := json.Unmarshal(env.Body, &req); err != nil {
 			return messaging.Outcome{}, &unreadableError{fmt.Errorf("decode the invocation in task %s: %w", t.ID, err)}
 		}
-		return handler(p.continueTrace(ctx, env), delivery(env, t), req)
+		return handler(p.continueTrace(ctx, env), p.delivery(platform, env, t), req)
 	})
 }
 

@@ -43,6 +43,13 @@ type Delivery struct {
 	// being worked on: by Outcome.Defer, or because a delivery did not reach
 	// its consumer.
 	Deferrals int
+	// Requeued asks the queue whether the message had been answered as failed
+	// and was put on the queue again since, as an operator does who requeues
+	// a dead letter: the only way such a message comes again. It is true
+	// until a delivery after the requeue ends in another way than by
+	// Outcome.Defer. It is nil when the queue cannot tell, and no delivery
+	// then counts as one of a requeued message.
+	Requeued func(ctx context.Context) (bool, error)
 }
 
 // Outcome is what a consumer decided about a delivery.

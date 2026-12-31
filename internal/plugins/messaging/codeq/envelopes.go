@@ -1,6 +1,7 @@
 package codeq
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -10,10 +11,14 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
-// delivery is a task in hand as a consumer receives it. codeQ counts the
-// deliveries of a task, and apart from them those that went back unused.
-func delivery(env messaging.Envelope, t workerclient.Task) messaging.Delivery {
-	return messaging.Delivery{Envelope: env, Number: t.Attempts, Deferrals: t.Deferrals}
+// delivery is a task in hand, of the queues of o, as a consumer receives it.
+// codeQ counts the deliveries of a task, and apart from them those that went
+// back unused.
+func (p *Provider) delivery(o owner, env messaging.Envelope, t workerclient.Task) messaging.Delivery {
+	return messaging.Delivery{
+		Envelope: env, Number: t.Attempts, Deferrals: t.Deferrals,
+		Requeued: func(ctx context.Context) (bool, error) { return p.requeued(ctx, o, t.ID) },
+	}
 }
 
 // tenantEnvelope adapts a task from a tenant's queue. The queue belongs to
