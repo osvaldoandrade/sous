@@ -1,164 +1,145 @@
 # Managing Functions: Packages
 
-This document defines how Sous accepts function code, how that code is
-packaged into a bundle, and how the platform anchors a bundle's identity
-without ever running a build.
+A **bundle** is the set of files Sous stores and runs for a version of a function: your code, its manifest and its dependencies. This page explains what goes in a bundle, how to add dependencies in each language, and what the control plane checks when you publish.
 
-## The "no build step" invariant
+There is no build step. Sous does not compile, transpile or install anything. If your code needs a build (bundled JavaScript, Python packages, a WebAssembly module), run it on your machine or in CI and publish the result.
 
-Sous accepts function code as files — source text, or a compiled
-module for cs-wasm — plus a JSON manifest. The control plane never
-compiles, transpiles, links, or installs dependencies at publish time.
-A publish is a write of bytes the publisher already produced — the
-platform validates, hashes, and stores them (for cs-js, after copying
-in the files the manifest's `imports` name), and that is the entire
-publish hot path.
+## Publish a directory
 
-This invariant is load-bearing for three reasons.
+The smallest package is a directory with two files:
 
-The platform stays small. The control plane does not need a Node
-toolchain, a Python interpreter with `pip`, or a Wasm linker installed
-on the host. Operators do not have to keep those toolchains current,
-and the control-plane container image does not need to ship them. The
-attack surface stays narrow: there is no build step to compromise.
+```text
+reconcile/
+├── function.js
+└── manifest.json
+```
 
-Publishes are deterministic. The bytes the publisher signs are the
-bytes the invoker loads. There is no "the build server produced
-different output than my laptop" failure mode, because there is no
-build server. The canonical bundle hash on the publisher's machine and
-the canonical bundle hash recorded on the `VersionRecord` are
-byte-identical by construction. See `internal/bundle/bundle.go` for the
-canonicalisation routine.
+Publish it to a function that exists, as its next version:
 
-Cold loads are simple. A cold load is a read from CefasDB, a check of
-the bytes against the bundle's sha256, a tar read and the start of the
-runtime in the function's own process.
-There is no `npm install`, no `pip install`, no `cargo build`. The
-invoker then keeps the bundle in a cache keyed by its sha256
-(`cs_invoker_pool.cache.bundles_max`, `bytes_max`), so later
-invocations of the same version skip the read. Because the digest names
-the content, a cached bundle never goes stale.
+```bash
+cs publish reconcile ./reconcile --alias dev --invoke-http-roles cs:function:invoke:http
+```
 
-The cost of this invariant is shifted to the developer. Producing
-executable artifacts — bundling JavaScript, vendoring Python wheels,
-compiling Wasm modules — happens on the developer's machine or in
-their CI pipeline before the publish call. Sous gives developers a
-CLI ([CLI](Developers-CLI)) and a manifest schema ([Schemas](Reference-Schemas)) to make
-this straightforward, but it does not own the build.
+`cs publish` uploads the files as a **draft**, a temporary upload, and turns the draft into a **version**, which never changes. `cs fn deploy` does the same and also creates the function when it does not exist. [Getting Started](Developers-Getting-Started) goes through both steps, and [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases) explains drafts, versions and aliases.
 
-## Bundle layout
+## What a bundle contains
 
-Every Sous bundle is a canonical tar archive containing two
-mandatory files at its root:
+Every bundle has two required files at its root:
 
-- `manifest.json` — the manifest declared by the [Schemas](Reference-Schemas)
-  page, runtime-specific limits and capabilities included.
-- A runtime entry file — `function.js` for cs-js, `function.py` for
-  cs-python, `module.wasm` for cs-wasm.
+| File | Content |
+|---|---|
+| `manifest.json` | The function's runtime, limits and capabilities |
+| The runtime's entry file | `function.js` for `cs-js`, `function.py` for `cs-python`, `module.wasm` for `cs-wasm` |
 
-The control plane derives the entry-file name from `manifest.runtime`
-in `internal/bundle/bundle.go`. A bundle whose manifest declares
-`cs-python` but ships only `function.js` is rejected when the draft is
-uploaded, with `CS_VALIDATION_FAILED` ("function.py is required"). A
-bundle that omits `manifest.json` entirely is rejected with the same
-error.
+The manifest's `runtime` decides which entry file is required. An upload without `manifest.json` or without the entry file fails with `CS_VALIDATION_FAILED`, for example `function.py is required`.
 
-Additional files sit alongside the entry file. Their paths are
-arbitrary, modulo the platform's path-safety rules: no leading slash,
-no `..` segments, no path-traversal sequences. The tar writer in
-`internal/bundle/bundle.go` rejects any file whose canonical path does
-not equal its declared path.
+A bundle can hold other files next to these two.
 
-The `cs` CLI uploads the two mandatory files and the files that the
-manifest's imports name by path: `cs publish` and `cs fn deploy` read
-`manifest.json`, the runtime's entry file and those files from the
-directory, none of them outside it, and nothing else. An import names
-its file by the path the bundle holds it under, such as `lib/zod.js`:
-the CLI and the SDKs refuse `./lib/zod.js`, a path with a `..` segment
-and an absolute path before they send anything. A bundle with
-other files (vendored modules no import names) is uploaded with the
-REST API's draft endpoint, whose `files` map takes any number of files;
-see [REST API](Developers-REST-API).
+### What the CLI uploads
 
-Dependencies, when the runtime supports them, live in a reserved
-subtree:
+`cs publish` and `cs fn deploy` read these files from the directory, and nothing else:
 
-- For cs-js, the resolver writes frozen deps under `deps/` and a
-  generated `import-map.json` at the bundle root. See
-  `internal/bundle/imports.go`.
-- For cs-python, vendored modules live wherever the publisher placed
-  them inside the bundle. The interpreter runs in isolated mode, so
-  the function puts their directory on `sys.path` itself (see below).
-- For cs-wasm, dependencies are statically linked into the `.wasm`
-  module at compile time; the bundle contains a single binary.
+- `manifest.json`;
+- the runtime's entry file;
+- the files that the manifest's `imports` name with `path`.
 
-The tar archive is built deterministically: file entries are sorted by
-path, headers carry zero timestamps, and the writer emits no padding
-bytes beyond what the tar format requires. Two publishers feeding the
-same logical files to the canonical builder produce byte-identical
-archives, which produce byte-identical sha256 digests, which produce
-the same publish-time signature payload. This determinism is what
-makes the publish-time signature (see
-[Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM))
-verifiable end-to-end.
+`cs fn test` reads the same files. To upload any other file, such as a vendored Python package, use the REST API, as [Upload other files](#upload-other-files) shows.
 
-## Dependencies per runtime
+### Path rules
 
-The three Sous runtimes take three different dependency stances. The
-platform's job is the same in each case: accept bytes, hash them, never
-fetch anything at invoke time. The shape of those bytes differs.
+The upload rejects a bundle when a file path:
 
-### cs-js: frozen import maps (E5.01)
+- is empty or absolute (starts with `/`);
+- contains a `.` or `..` segment, such as `./lib/zod.js`;
+- contains an empty segment (`lib//zod.js`) or a backslash.
 
-The cs-js runtime is the only one with publish-time dependency
-resolution. The publisher's manifest may declare an `imports` block
-that maps a bare specifier (the symbol a developer writes in
-`import { z } from "zod"`) to a source — either a URL into an
-allowlisted mirror or a local path to a file already in the upload.
+The error is `CS_VALIDATION_FAILED`, and no draft is stored. The CLI and the SDKs check the paths in `imports` before they send anything, so write `lib/zod.js`, not `./lib/zod.js`.
 
-At publish time, the control plane walks the manifest's `imports` and
-materialises each entry. Remote entries are fetched once over HTTPS
-from the curated `allowed_mirrors` list configured in
-`config.example.yaml` (`cs_control.publish.imports.allowed_mirrors`).
-Local-path entries are copied directly out of the uploaded file set.
-Each resolved blob is hashed; the publisher may optionally pre-declare
-a Subresource Integrity digest, and a mismatch fails the publish with
-`CS_VALIDATION_FAILED`. The resolver lives in
-`internal/bundle/imports.go`.
+## The manifest
 
-The resolver writes two artifacts into the canonical bundle:
+[Schemas](Reference-Schemas) has the full schema. These fields matter most for packaging:
 
-- A `deps/` subtree containing one frozen file per resolved import.
-- An `import-map.json` at the bundle root, declaring the
-  `bare-specifier → deps/<file>` mapping along with each entry's SRI
-  digest and size. The on-disk schema is `cs.importmap.v1`.
+| Field | Rule |
+|---|---|
+| `schema` | Always `cs.function.script.v1`, for every runtime |
+| `runtime` | `cs-js`, `cs-python` or `cs-wasm`. `cs-js` when absent. It must be the runtime the function was created with |
+| `entry` | Required. It does not choose the file to run: Sous always runs the runtime's entry file |
+| `handler` | Always `default`, for every runtime |
+| `limits` | `timeoutMs`, `memoryMb` and `maxConcurrency` |
+| `capabilities` | What the function can reach. `kv`, `codeq` and `http` are required, and may be empty lists. `invoke` and `cadence` are optional |
+| `imports` | The JavaScript dependencies to include. Only `cs-js` uses it |
 
-When the function imports a specifier, the cs-js runtime looks it up in
-`import-map.json`, checks the bytes under `deps/` against the declared
-digest, and fails the import with `CS_IMPORT_NOT_FOUND` when the
-specifier is not declared, the file is missing, or the digest disagrees
-(`internal/runtime/imports.go`). No network call is made; the
-runtime serves imports out of the bundle bytes alone. This is the
-"frozen" in frozen import map: by publish completion, every dependency
-the function can resolve at runtime is already inside the bundle.
+The upload reads only `runtime` from the manifest. The other rules are checked when you publish.
 
-The per-import size cap defaults to 4 MiB
-(`cs_control.publish.imports.max_bytes_per_import`); the per-mirror
-fetch timeout defaults to 10 s
-(`cs_control.publish.imports.timeout_ms`). An empty
-`allowed_mirrors` (the default) disables remote fetching entirely,
-which means a tenant must pre-vendor every dep into the upload and
-declare it as a `path:` import.
+## Add dependencies
 
-### cs-python: bundle-vendored dependencies
+Sous never fetches a dependency while a function runs. Everything the function needs must be in the bundle. How it gets there depends on the runtime:
 
-cs-python does not have an import-map mechanism. The runtime writes
-the bundle's files to a directory of their own, makes it the working
-directory, and starts the host's `python3` with `-I -S`
-(`internal/runtime/python/runner.go`). In that isolated mode neither the
-working directory nor any site-packages is on `sys.path`, so a function
-that ships a `vendor/requests/` tree alongside `function.py` adds the
-directory before it imports from it:
+| Runtime | How to add a dependency |
+|---|---|
+| `cs-js` | Declare it in the manifest's `imports`. Sous copies it into the bundle at publish |
+| `cs-python` | Put the package's files in the bundle yourself |
+| `cs-wasm` | Link it into `module.wasm` when you compile |
+
+### JavaScript: imports
+
+Declare each dependency in `manifest.json` under the name your code imports. The source is one of:
+
+- `path`: a file you upload with the function;
+- `url`: a file on a mirror that the installation allows.
+
+```json
+{
+  "schema": "cs.function.script.v1",
+  "runtime": "cs-js",
+  "entry": "function.js",
+  "handler": "default",
+  "limits": { "timeoutMs": 3000, "memoryMb": 64, "maxConcurrency": 1 },
+  "capabilities": {
+    "kv": { "prefixes": [], "ops": [] },
+    "codeq": { "publishTopics": [] },
+    "http": { "allowHosts": [], "timeoutMs": 1000 }
+  },
+  "imports": {
+    "zod": { "path": "lib/zod.js" }
+  }
+}
+```
+
+Then import it by that name in `function.js`:
+
+```js
+import { z } from "zod"
+```
+
+At publish, the control plane resolves each import once and adds two things to the bundle:
+
+- `deps/`, with one file for each import;
+- `import-map.json`, which maps each import name to its file in `deps/`, with the file's size and digest. Its schema is `cs.importmap.v1`.
+
+When the function runs, `cs-js` loads imports only from these files and checks each one against its digest. An import fails with `CS_IMPORT_NOT_FOUND` when its name is not declared, its file is missing or its digest does not match.
+
+To make sure you get the exact file you expect, add `"integrity": "sha256-<base64>"` or `"sha384-<base64>"` to an import. The publish fails with `CS_VALIDATION_FAILED` when the file does not match.
+
+These settings of the control plane, under `cs_control.publish.imports`, control the imports:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `allowed_mirrors` | empty | The hosts that `url` imports may come from. While it is empty, only `path` imports work |
+| `max_bytes_per_import` | `4194304` (4 MiB) | The largest size of one import |
+| `timeout_ms` | `10000` (10 s) | How long one fetch may take |
+
+Limits:
+
+- `cs fn test` does not resolve imports. A function that imports a declared dependency fails there with `CS_IMPORT_NOT_FOUND`. Publish it to test it.
+- The CLI and the SDKs cannot sign a function that declares imports. See [Signing and SBOM](Managing-Functions-Signing-and-SBOM#functions-with-imports).
+- The publish fails when an import's file in `deps/` would replace another file, whether you uploaded it or another import produced it.
+
+### Python: files in the bundle
+
+`cs-python` has no import map, and Sous does not run `pip`. Build the packages yourself, for example with `pip install --target vendor requests`, and upload the files with your code.
+
+The runtime writes the bundle's files to a directory, makes it the working directory and starts `python3` in isolated mode (`-I -S`). In that mode neither the working directory nor `site-packages` is on `sys.path`. Add your directory before you import from it:
 
 ```python
 import os, sys
@@ -166,262 +147,114 @@ sys.path.insert(0, os.path.join(os.getcwd(), "vendor"))
 import requests
 ```
 
-There is therefore no `pip install` at publish time and none at invoke
-time. The platform expects the publisher (or their CI) to have run
-`pip wheel`, `pip install --target`, or an equivalent step on a
-build machine, captured the resulting files, and folded them into the
-upload. The stored bundle contains those bytes verbatim.
+The CLI does not upload `vendor/`. Use the REST API, as below.
 
-This means the bundle-size cap (see below) applies more aggressively
-to cs-python: a function that imports a 12 MiB scientific package eats
-into the 16 MiB budget before its own source code is counted. Sous
-takes this trade deliberately — vendoring is the simplest contract
-that does not require a package index inside the platform.
+### WebAssembly: one module
 
-### cs-wasm: statically linked artifacts
+Compile your code and its dependencies into a single `module.wasm`. The manifest declares no dependencies, and Sous accepts a module from any toolchain. See [WebAssembly](Creating-Functions-WebAssembly).
 
-cs-wasm bundles ship a single `module.wasm` produced by a Wasm
-toolchain on the publisher's side. By the time the bytes reach the
-platform, every dependency the module needs has been linked in:
-Sous neither knows nor cares whether the publisher's `.wasm` came from
-Rust, C, AssemblyScript, or anything else.
+## Upload other files
 
-There is therefore no dependency declaration at all in the cs-wasm
-manifest. The bundle is the dependency closure. The runtime imposes
-the same bundle-size cap as the other runtimes, and the publish-time
-hash covers the entire `.wasm` blob.
+The REST API accepts any number of files. The function must exist. `CONTROL_URL` is the address of the control plane, `http://localhost:8080` on the local stack.
 
-## Bundle size cap
+1. Pack the files, with `manifest.json` at the root of the archive:
 
-The `cs_control.limits.max_bundle_bytes` setting in
-`config.example.yaml` is the absolute upper bound on the canonical
-bundle size. The default is `16777216` bytes (16 MiB). The cap counts
-every byte in the canonical tar — manifest, entry file, every
-dependency the publisher folded into the upload — not just the user's
-source code.
+   ```bash
+   tar -czf reconcile.tar.gz -C reconcile manifest.json function.py vendor
+   ```
 
-The cap exists for three reasons.
+2. Upload the archive as a draft. The response contains the `draft_id`:
 
-Storage and traffic stay bounded. Bundles are kept forever, the
-invoker reads a bundle from CefasDB whenever it is not in its cache,
-and cached bundles are held in the invoker's memory. The 16 MiB
-ceiling caps what one function can cost there.
+   ```bash
+   curl -sS -X PUT \
+     -H "Authorization: Bearer $(cs auth token)" \
+     -H "Content-Type: application/gzip" \
+     --data-binary @reconcile.tar.gz \
+     "$CONTROL_URL/v1/tenants/acme-dev/namespaces/default/functions/reconcile/draft"
+   ```
 
-Cold loads stay bounded. Reading, verifying and unpacking a bundle
-takes time in proportion to its size, and the cap limits that time.
+3. Publish the draft:
 
-Function start stays bounded. Every runtime reads the whole bundle
-before the function first runs in a process, and keeps what it read for
-the runs that follow (cs-python also writes it to disk for every
-interpreter it starts); a small cap keeps that cost, and the memory it
-takes, predictable.
+   ```bash
+   curl -sS -X POST \
+     -H "Authorization: Bearer $(cs auth token)" \
+     -H "Content-Type: application/json" \
+     -d '{"draft_id":"<draft_id>","config":{"authz":{"invoke_http_roles":["cs:function:invoke:http"]}},"alias":"dev"}' \
+     "$CONTROL_URL/v1/tenants/acme-dev/namespaces/default/functions/reconcile/versions"
+   ```
 
-When an upload exceeds the cap, the control plane answers
-`413 CS_BUNDLE_TOO_LARGE` ("bundle too large"). A publish whose bundle
-exceeds it once the imports are frozen into it gets the same code
-("bundle too large after freezing imports"). Tenants that genuinely
-need a larger budget should split their
-function (often a sign that the work belongs in two functions chained
-via codeQ), prune their vendored deps, or talk to operators about
-raising the cap globally. The cap is operator-controlled, not
-tenant-controlled.
+The upload also accepts a plain `.tar` (`application/x-tar`) and JSON with a `files` map of base64 content. See the [REST API](Developers-REST-API).
 
-## Publish-time hash
+## Bundle size limit
 
-When a publish call reaches the control plane, the publish use case
-(`internal/app/publish/draft.go`) rebuilds the canonical bundle from the draft files,
-computes its sha256, and compares the result against the sha256 the
-control plane computed when the draft was uploaded. A mismatch fails
-the publish with `CS_VALIDATION_FAILED` ("sha256 mismatch with draft").
-The handler then freezes the manifest's imports into the file set (for
-cs-js, `deps/` and `import-map.json`) and builds the canonical bundle
-again. The sha256 of that bundle is the version's permanent identity,
-`VersionRecord.SHA256`. Without imports nothing is added, and it is
-the draft's sha256.
+A bundle can have at most 16 MiB (`16777216` bytes), set by `cs_control.limits.max_bundle_bytes`. The limit counts the whole archive: the manifest, the code, every dependency and the archive's own headers. It applies to the installation, and a tenant cannot change it.
 
-The sha256 is what every other piece of the platform refers to:
+The limit is checked twice, and both checks fail with `413 CS_BUNDLE_TOO_LARGE`:
 
-- The [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM)
-  envelope binds the publisher's signature to this exact sha.
-- The CycloneDX SBOM uses the sha to derive its `serialNumber`, so
-  the SBOM bytes are also deterministic.
-- Bundles are stored under their sha, so two versions of a function that
-  happen to ship identical bytes share one stored bundle.
-- The invoker recomputes the sha of every bundle it loads and refuses to
-  run one that does not match the version.
+- at upload (`bundle too large`);
+- at publish, after the imports are added (`bundle too large after freezing imports`).
 
-The draft upload answers with the sha256 the control plane computed
-(`cs publish -o json` prints it). A publisher that signs computes the
-same sha locally and uses it as the canonical signing input — see
-`internal/signing/payload.go`. Determinism in `BuildCanonical` is what
-makes the agent's sha and the control plane's sha agree without
-explicit synchronisation. If they ever disagree, the signature does not
-verify and the publish fails with `CS_SIGNATURE_INVALID`. The `cs` CLI
-does not sign publishes.
+If your function is too large, remove dependencies you do not need, split it into two functions, or ask the operator of your installation to raise the limit. A larger limit costs storage, memory in the invoker's cache and time at a function's first run. See [Capacity and Limits](Operators-Capacity-and-Limits).
 
-The sha is also the unique key on the `VersionRecord`. The monotonic
-integer version is allocated server-side and is the public, ordered
-handle that tenants and aliases use to refer to a publish (see
-[Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases));
-the sha is the immutable content-address that pins the bytes
-themselves.
+## What happens when you publish
 
-## Canonical bundle determinism
+A publish runs these checks in order and stops at the first one that fails:
 
-The `BuildCanonical` routine in `internal/bundle/bundle.go` is the
-single source of truth for "what does this bundle look like on
-disk". It accepts a `map[string][]byte` (paths to bytes), validates
-each path against the path-safety rules above, sorts the keys, and
-emits a tar archive with deterministic headers.
+1. **Request.** The configuration is within its limits.
+2. **Draft.** The draft has not expired, and its files still have the SHA-256 computed at upload.
+3. **Manifest.** The manifest is valid. Its runtime is the function's, and its capabilities and Cadence domains are ones the publish may use.
+4. **Determinism.** A Cadence workflow does not use calls that break replay. See the [Determinism Linter](Development-Tools-Determinism-Linter).
+5. **Imports.** Every import resolves, and the bundle still fits the size limit.
+6. **Signature.** The signature verifies, when you send one or the installation requires one.
 
-The headers carry zero timestamps, the user and group IDs are zero,
-and the file mode is a fixed value across every entry. The tar
-format's optional padding bytes are emitted exactly as the standard
-library's `archive/tar` package writes them; nothing additional is
-added. The output is identical down to the byte for the same input
-map, and the sha256 of that output is the canonical bundle hash.
+The control plane then stores the bundle, its [SBOM](Managing-Functions-Signing-and-SBOM#the-sbom) and the version, and moves the alias if you named one.
 
-This routine is the contract between client and server. The `cs`
-CLI links it as a Go package and builds the same bundle locally for
-`cs fn test`. Clients that want to reproduce the canonical sha (for
-offline signing) must mirror its behaviour exactly: sorted paths,
-zeroed metadata, no extended attributes, no PAX headers. Drift in any
-of these breaks the signing handshake: the signature does not verify
-and the publish fails with `CS_SIGNATURE_INVALID`.
+## The bundle's SHA-256
 
-If a future revision changes the canonical form (for example, to
-support compressed tarballs or POSIX-extended headers), it does so
-under a new schema constant on the manifest. Existing bundles keep
-their old canonical form forever; new bundles use the new form. The
-two never mix.
+Sous identifies a bundle by the SHA-256 of its content. The same files always give the same digest, on your machine and on the server.
 
-## Path-safety rules
+The upload returns the digest of the files you sent. The publish returns the version's digest, which `cs publish -o json` prints. The two are equal unless the manifest declares imports, because the publish adds files to the bundle.
 
-The canonical builder rejects a bundle with any of the following
-file-path properties:
+Sous uses the version's digest in four places:
 
-- An absolute path (leading `/`).
-- A path that traverses outside the bundle root (`..` segment).
-- A path that does not equal `filepath.Clean` applied to itself —
-  this catches redundant `./` and doubled `//`. A backslash anywhere
-  in the path is refused as well.
-- For cs-js bundles, a path under the `deps/` prefix that conflicts
-  with a frozen-import target. The import resolver in
-  `internal/bundle/imports.go` detects collisions and fails the
-  publish with `CS_VALIDATION_FAILED`.
+- The [signature](Managing-Functions-Signing-and-SBOM) of a version covers it.
+- The SBOM's serial number comes from it.
+- Bundles are stored under it, so versions of a function with identical files share one stored bundle.
+- The invoker checks it when it reads a bundle from storage, and does not run a bundle that does not match.
 
-The path rules are enforced when the draft is uploaded, so a rejected
-upload leaves no draft behind. The import collision is found at
-publish; the draft then stays until its TTL.
+The invoker keeps the bundles it has read in a cache, by digest, so a cached bundle is never out of date. `cs_invoker_pool.cache.bundles_max` and `bytes_max` set the size of the cache.
 
-## Manifest shape, briefly
+### Compute the digest yourself
 
-The full manifest schema lives in [Schemas](Reference-Schemas). A condensed
-summary for the package context:
+You need this only to sign without the CLI or an SDK. The canonical bundle is an uncompressed tar archive with these properties:
 
-- `schema` — frozen at `cs.function.script.v1` across every
-  supported runtime. The runtime discriminator is `runtime`, not the
-  schema name.
-- `runtime` — one of `cs-js`, `cs-python`, `cs-wasm` (the runtime
-  catalogue lives in `internal/domain/runtime.go`).
-- `entry` — required. The file the bundle must contain is the
-  runtime's entry file (`entryFileForRuntime` in
-  `internal/bundle/bundle.go`).
-- `handler` — must be `default`, for every runtime.
-- `limits` — `timeoutMs`, `memoryMb`, `maxConcurrency`.
-- `capabilities` — the `kv`, `codeq`, `http` allowlists the runtime
-  enforces.
-- `imports` — present only for cs-js; the bare-specifier map the
-  resolver freezes at publish time.
+- one regular-file entry for each file, sorted by path, and no entries for directories;
+- mode `0644`, user and group ID `0`, no timestamps;
+- no extended attributes and no extra padding.
 
-The draft upload reads only the manifest's `runtime`, to know which
-entry file the bundle must have; a manifest that is not valid JSON is
-not refused there. The manifest is parsed and validated at publish
-(`domain.ParseManifest` in `internal/app/publish`): an invalid one fails the
-publish with `CS_VALIDATION_MANIFEST_INVALID`. The publish then runs
-the determinism linter (for Cadence workflows; see
-[Cadence Integration](Event-Sources-Cadence-Workflows)), the import
-resolver, and the canonical sha256 computation.
+`BuildCanonical` in [`internal/bundle/bundle.go`](https://github.com/osvaldoandrade/sous/blob/main/internal/bundle/bundle.go) is the reference: it writes the archive with Go's `archive/tar`. Any difference in the bytes gives another digest, and a signature over it fails with `CS_SIGNATURE_INVALID`.
 
-## Drafts as the upload step
+## Troubleshooting
 
-A draft is the staging slot that holds a freshly uploaded file set
-until the publisher is ready to commit. Drafts have TTLs
-(`cs_control.limits.draft_ttl_seconds`, default 24 hours), are
-identified by a `draft_id` opaque token, and carry the sha256 of the
-canonical bundle the upload would produce.
+| Error | Cause | Fix |
+|---|---|---|
+| `CS_VALIDATION_FAILED`: `function.py is required` (or another entry file) | The bundle does not have the entry file of the manifest's runtime | Add the file, or correct `runtime` |
+| `CS_VALIDATION_FAILED`: `invalid file path` | A path breaks the [path rules](#path-rules) | Rename the file |
+| `CS_VALIDATION_FAILED`: `draft expired`, or `404 CS_NOT_FOUND`: `draft not found or expired` | More than `cs_control.limits.draft_ttl_seconds` (24 hours by default) passed between upload and publish | Upload again |
+| `CS_VALIDATION_FAILED`: `sha256 mismatch with draft` | The stored draft changed, or the server was upgraded between upload and publish and builds bundles differently | Upload again |
+| `CS_VALIDATION_FAILED`: `imports[...]: ...` | An import did not resolve: its host is not in `allowed_mirrors`, its `integrity` does not match, or its `path` is not in the upload | Correct the import the message names |
+| `CS_VALIDATION_FAILED`: `manifest.runtime names ...` | The manifest names another runtime than the function's | Publish to a function of that runtime, or delete the function and create it again |
+| `CS_VALIDATION_MANIFEST_INVALID` | The manifest is not valid JSON or breaks a rule: an unknown `schema` or `runtime`, a `handler` other than `default`, a limit out of range, missing capabilities | Correct the field the message names |
+| `413 CS_BUNDLE_TOO_LARGE` | The bundle is over the [size limit](#bundle-size-limit) | Make the bundle smaller, or ask for a higher limit |
+| `409 CS_IDEMPOTENCY_CONFLICT`: `the draft was already published as version N ...` | You published the same draft again with another configuration | Upload a new draft |
+| `409 CS_ALREADY_EXISTS` on creating a function | A function of that name exists with another runtime, entry or handler, or its delete has not finished | Use another name, or delete the function first |
+| `CS_RUNTIME_UNSUPPORTED` when the function runs, not at publish | The invoker cannot run that runtime | Ask the operator of your installation |
 
-Concurrent uploads against the same `(tenant, namespace, function)`
-each receive a distinct `draft_id`. There is no "one draft per
-function" rule, because the platform does not promise that drafts are
-exclusive. The publisher chooses which `draft_id` to publish; the
-others expire on their TTL. See `internal/app/functions` for the
-idempotent create and the `DraftExpired` helper.
+Every error carries a `request_id`, also in the `X-Request-Id` response header. Use it to find the error in the server's log. The audit history records the uploads and publishes that succeeded: see [Audit](Enabled-Services-ledgerDB-Audit).
 
-The draft → version transition is irreversible. Once a draft is
-published, `MarkDraftConsumed` sets `Consumed=true` on the record, and
-any subsequent publish against the same `draft_id` answers `200` with the
-version the draft became, so that a publisher that lost the answer gets it;
-a new version needs a new draft. See
-[Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases)
-for the full lifecycle and the FSM.
+## Next steps
 
-## Common publish failures
-
-Every publish failure surfaces a typed `CS_*` code from
-`internal/errors`. The most common failure modes:
-
-- `CS_VALIDATION_FAILED` ("sha256 mismatch with draft") — the files
-  stored with the draft no longer give the sha256 the control plane
-  computed at upload: the stored draft changed, or the canonical
-  builder changed between the upload and the publish (an upgrade of
-  the server). Upload the draft again.
-- `CS_VALIDATION_MANIFEST_INVALID` — the manifest is not valid JSON or
-  breaks a rule of the schema (unknown `schema` or `runtime`, a
-  `handler` other than `default`, limits out of range, missing
-  capabilities).
-- `CS_VALIDATION_FAILED` ("draft expired") — the publisher waited
-  longer than `draft_ttl_seconds` between upload and publish.
-  Re-upload the draft.
-- `CS_IDEMPOTENCY_CONFLICT` ("the draft was already published as
-  version N with another configuration") — a second publish call
-  against the same `draft_id` that asks for another configuration.
-  Drafts are single-redeem; allocate a new one.
-- `CS_BUNDLE_TOO_LARGE` ("bundle too large", or "bundle too large
-  after freezing imports" at publish) — the bundle tripped the
-  bundle-size cap. Prune deps, split the function, or talk to
-  operators about raising the cap.
-- `CS_VALIDATION_FAILED` ("imports[...] : ...") — the cs-js
-  resolver couldn't resolve an import. Common causes: an
-  un-allowlisted mirror, an SRI mismatch, or a missing `path:`
-  target.
-- `CS_VALIDATION_MANIFEST_INVALID` ("unsupported runtime") — the
-  manifest declares a runtime outside the catalogue in
-  `internal/domain/runtime.go`: `cs-js`, `cs-python`, and `cs-wasm`.
-  (`CS_RUNTIME_UNSUPPORTED` is what an invocation reports when the
-  invoker has no runner for the runtime.)
-- `CS_ALREADY_EXISTS` — a `POST /functions` call against an
-  existing function with a different runtime, entry, or handler.
-  Resolve the conflict explicitly (rename, delete, or amend); the
-  platform does not silently rewire identities.
-
-Every failure carries a `request_id` in its error envelope and in the
-`X-Request-Id` response header, so triage can correlate a client-side
-error with the server's logs. The audit ledger
-([ledgerDB Audit](Enabled-Services-ledgerDB-Audit)) records the
-uploads and publishes that succeeded.
-
-## Cross-references
-
-- [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases)
-  for the immutable-version-mutable-alias model and the lifecycle FSM.
-- [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM)
-  for how the bundle's sha256 anchors the publish-time signature and
-  the CycloneDX SBOM.
-- [Runtime: cs-js](Creating-Functions-JavaScript) for the runtime-side contract the
-  cs-js bundle targets — handler shape, host APIs, limits.
-- [Schemas](Reference-Schemas) for the full JSON Schema definitions of the
-  manifest and the import map.
-- [REST API](Developers-REST-API) and [CLI](Developers-CLI) for the wire-level publish flow.
-- [Capacity and Limits](Operators-Capacity-and-Limits) for the bundle-size cap
-  in the broader context of per-tenant limits.
+- [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases): release, promote and roll back a version.
+- [Signing and SBOM](Managing-Functions-Signing-and-SBOM): prove who published a version, and list what is in it.
+- [JavaScript](Creating-Functions-JavaScript), [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly): what your code can do in each runtime.
+- [Schemas](Reference-Schemas): every field of the manifest and the import map.
