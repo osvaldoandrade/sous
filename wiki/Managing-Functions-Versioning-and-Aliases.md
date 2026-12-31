@@ -146,7 +146,7 @@ Each step needs its own action, so you can give them to different people:
 |---|---|
 | `cs:function:draft:upload` | Uploading a draft |
 | `cs:function:publish` | Publishing a draft as a version |
-| `cs:function:alias:set` | Moving an alias |
+| `cs:function:alias:set` | Moving an alias, also as part of a publish (`--alias`) |
 | `cs:function:alias:delete` | Deleting an alias |
 
 [Tikti IAM](Enabled-Services-Tikti-IAM#authorization) explains how to grant actions.

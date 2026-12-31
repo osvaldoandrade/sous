@@ -10,6 +10,7 @@ import (
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/functions"
 	"github.com/osvaldoandrade/sous/internal/app/publish"
+	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -43,8 +44,9 @@ func (s *server) publishService(r *http.Request) *publish.Service {
 
 // publishVersion checks that the function is live before it reads the body,
 // so that a publish for a function that is not there is not found whatever
-// it carries. It answers 201 with the version it made, or 200 with the
-// version an earlier publish of the draft made.
+// it carries. A publish that names an alias sets it, and so requires the
+// action of setAlias too. It answers 201 with the version it made, or 200
+// with the version an earlier publish of the draft made.
 func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:function:publish")
 	if !ok {
@@ -59,6 +61,10 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	var req api.PublishVersionRequest
 	if err := httpx.ReadJSON(r, &req); err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	if req.Alias != "" && !authz.CheckAction(principal, "cs:function:alias:set") {
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "a publish with an alias also requires the action cs:function:alias:set"), requestID(r))
 		return
 	}
 	res, err := s.publishService(r).Publish(r.Context(), fn, publish.Request{DraftID: req.DraftID, Config: versionConfigToDomain(req.Config), Alias: req.Alias})

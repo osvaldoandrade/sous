@@ -487,7 +487,8 @@ paths:
       tags: [Functions]
       summary: Publish a draft as a new version
       description: >-
-        Requires the action cs:function:publish. The function must exist and
+        Requires the action cs:function:publish, and cs:function:alias:set
+        too when the request names an alias. The function must exist and
         not be deleted, and the draft must exist (404 CS_NOT_FOUND); a delete
         of the function that comes before the version is stored is 404
         CS_NOT_FOUND too, and a function created again under the name

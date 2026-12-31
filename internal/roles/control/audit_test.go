@@ -97,7 +97,7 @@ func TestPublishVersionEmitsAuditOnSuccess(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := controlRequest(http.MethodPost, "/publish", `{"draft_id":"drf_42","alias":"prod","config":{"timeout_ms":1000,"memory_mb":64,"max_concurrency":1}}`, map[string]string{
 		"tenant": "t_audit", "namespace": "ns1", "name": "fn1",
-	}, principalWith("t_audit", "cs:function:publish"))
+	}, principalWith("t_audit", "cs:function:publish", "cs:function:alias:set"))
 	s.publishVersion(w, req)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("publish status=%d body=%s", w.Code, w.Body.String())
@@ -153,7 +153,7 @@ func TestPublishVersionNoAuditOnFailure(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := controlRequest(http.MethodPost, "/publish", `{"draft_id":"drf_1","alias":"prod","config":{"timeout_ms":1000,"memory_mb":64,"max_concurrency":1}}`, map[string]string{
 		"tenant": "t_failure", "namespace": "ns1", "name": "fn1",
-	}, principalWith("t_failure", "cs:function:publish"))
+	}, principalWith("t_failure", "cs:function:publish", "cs:function:alias:set"))
 	s.publishVersion(w, req)
 	if w.Code == http.StatusCreated {
 		t.Fatalf("expected publish failure, got 201 body=%s", w.Body.String())
