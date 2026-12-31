@@ -1,219 +1,131 @@
 # What to contribute
 
-[CONTRIBUTING.md](https://github.com/osvaldoandrade/sous/blob/main/CONTRIBUTING.md) at the root of the repository takes a contributor from a clone to a pull request: building, the tests, running the platform, and what a pull request needs. This page is about what to work on.
+This page helps you find something to work on: small changes that suit a first contribution, and the larger tasks of the roadmap. For how to build, test and open a pull request, see [CONTRIBUTING.md](https://github.com/osvaldoandrade/sous/blob/main/CONTRIBUTING.md) and [Contributors: Resources](Contributors-Resources).
 
-Sous is planned through an epic-and-task roadmap rather than an ad-hoc backlog.
+## Good first contributions
 
-The `roadmap/` folder at the repo root organises committed work into eight epics (E1 through E8) spread across three phases.
-The phases are **Now** (0–2 months, v0.1 GA readiness), **Next** (2–5 months, surface expansion), and **Later** (5–9 months, platform depth).
-Each epic has its own folder with an `epic.md` overview and one `task-NN.md` per implementable unit.
-Both the epic and each task are mirrored as GitHub issues, which are the source of truth for status.
+These need little knowledge of the platform, and none has to be on the roadmap.
 
-Contributors looking for somewhere to start should orient by phase.
+| Contribution | Where |
+|---|---|
+| [A parity fixture](#a-parity-fixture) | `test/parity/fixtures/` |
+| [A function template](#a-function-template) | `internal/cli/templates/` |
+| [Documentation of an error code](#documentation-of-an-error-code) | `wiki/Reference-Error-Codes.md` |
+| [A dashboard panel](#a-dashboard-panel) | `deploy/observability/` |
+| [An SLO or an alert](#an-slo-or-an-alert) | `deploy/observability/` |
+| [A runbook](#a-runbook) | `wiki/Operators-Runbooks.md` |
 
-The Now phase is about locking the contract.
-That covers the wire format, the lifecycle CRUD surface, idempotency, rate limits, and the CLI polish that an external caller will depend on after v0.1 GA.
+### A parity fixture
 
-The Next phase widens the platform.
-More runtimes, more triggers, and the packaging story (dependencies, signatures, SBOMs) all land here.
+A **parity fixture** is one function written for each runtime, with the result that all of them must give. It protects the promise that the runtimes behave alike.
 
-The Later phase is platform depth.
-Security hardening, observability and SLOs, and workflow expressiveness in Cadence are the three axes.
+Most fixtures have a function for `cs-js`, `cs-python` and `cs-wasm`. These gaps are open:
 
-The roadmap README at `roadmap/README.md` carries the canonical table and the GitHub issue links.
-This page focuses on where contributors can plug in.
+- `cs.codeq.publish`, `cs.http.fetch` and `cs.invoke` have no fixture.
+- The errors `CS_RUNTIME_MEMORY_LIMIT` and `CS_EGRESS_DENIED` have no fixture.
+- `simple-echo` and `kv-roundtrip` have no `cs-wasm` module.
 
-## The eight epics
+Write the function for every runtime, then run `make test-parity`. A runtime without a function in the fixture is skipped. [Parity Harness](Development-Tools-Parity-Harness) explains the format and how the WebAssembly modules are built.
 
-Each epic is keyed by a code (`E1`..`E8`) and has a folder under `roadmap/`.
-The status sketched below is current as of the repository's `git log` history.
-For ground truth, check the linked GitHub issues on the epic — new tasks may have landed since.
+### A function template
 
-### E1 — v0.1 core hardening & GA readiness
+`cs fn init` starts a function from a template. `cs fn init --list` shows them all:
 
-Folder: `roadmap/e1-v01-hardening/`.
+| Runtime | Templates |
+|---|---|
+| `cs-js` | `http-handler`, `scheduled-job`, `codeq-consumer`, `cadence-activity` |
+| `cs-python` | `http-handler` |
+| `cs-wasm` | `http-handler` |
 
-E1 locks the v0.1 contract.
-The tasks are lifecycle CRUD contract tests, activation TTL and size caps, idempotency keys and dedup across HTTP / codeQ / Cadence, and per-tenant rate limits with inflight semaphores.
+The scheduled job, the codeQ consumer and the Cadence activity are missing for Python and WebAssembly. The code that finds the templates is `internal/cli/templates/templates.go`, and their files are in `internal/cli/templates/files/<runtime>/<template>/`.
 
-E1 is largely landed in the Now phase.
-Every recent commit prefixed `E1.0x:` belongs here.
-Remaining work tends to be hardening, additional edge-case tests, and contract documentation.
+### Documentation of an error code
 
-### E2 — Developer experience & CLI polish
+The codes are in `internal/errors/errors.go`. [Error Codes](Reference-Error-Codes) should say, for each, what it means, what causes it and what to do. Find a code whose entry leaves you without a next step, and improve it. This changes no code.
 
-Folder: `roadmap/e2-dx-cli/`.
+### A dashboard panel
 
-E2 owns the `cs` CLI surface.
-Typed errors, the `cs doctor` subcommand, `cs logs --follow`, and template scaffolding are the headline tasks.
+Sous ships two Grafana dashboards: `control-plane.json` and `execution.json`. Useful panels that are missing:
 
-Most of E2 has shipped.
-Remaining work is incremental — more templates, better diagnostic messages, deeper `cs doctor` checks.
+- the latency of invocations by runtime;
+- how close the invoker is to its limit of functions in flight;
+- the error-budget burn of the execution plane. Only the control plane has one.
 
-### E3 — Runtime expansion: Python and WASM
+Run `make dashboards-validate`, and add a screenshot to the pull request.
 
-Folder: `roadmap/e3-runtimes/`.
+### An SLO or an alert
 
-E3 brings polyglot execution under the same capability model.
-The tasks are the cs-python subprocess adapter (E3.01), the cs-wasm wazero adapter (E3.02), the manifest `runtime` field plus registry slot (E3.03), and the cross-runtime parity harness (E3.04).
+`slo.yaml` defines the service-level objectives (SLOs). `alerts.rules.yaml` has the Prometheus alerts for them. Add an alert for a failure that none covers, or propose a tighter objective.
 
-E3 is in flight.
-cs-python landed in PR #77 and cs-wasm in PR #69.
-Future work covers more parity fixtures and the embedded-CPython upgrade path.
+Run `make slo-validate`. It needs `python3` with the PyYAML package, and also checks the rules with `promtool` when that is installed.
 
-See [Contributors: Adding a Runtime](Contributors-Adding-a-Runtime) for the bar a new adapter must meet.
+### A runbook
 
-### E4 — Trigger expansion: cron and event
+[Runbooks](Operators-Runbooks) tell operators what to do during an incident. If you have met one that has no runbook, write it: symptoms, likely causes, how to check each, the fix, and when to escalate. Short is fine.
 
-Folder: `roadmap/e4-triggers/`.
+## The roadmap
 
-E4 fills in the missing trigger types.
-The tasks are the cron schedule trigger with timezone and jitter (E4.01), the codeQ subscription trigger (E4.02), and the retry-and-DLQ policy for the work that nobody waits for (E4.03).
+The [roadmap](https://github.com/osvaldoandrade/sous/blob/main/roadmap/README.md) plans the larger work. It has eight **epics**, E1 to E8, in three phases. An epic is a group of related **tasks**, and a task is one or two weeks of work.
 
-Mostly shipped.
-Schedules are produced by codeQ's own cron, and retries run through codeQ, one attempt per delivery of a message; see [Retries and dead letters](Managing-Functions-Retries).
-Open work is around deeper backoff strategies and DLQ replay tooling.
+| Phase | Goal |
+|---|---|
+| Now | Finish v0.1 and lock the public contract |
+| Next | More runtimes, triggers and packaging |
+| Later | Security, observability and workflows |
 
-### E5 — Packaging, dependencies, and supply chain
+Each epic and each task has a GitHub issue. The issues say what is done; the files in `roadmap/` are the original specification and do not change.
 
-Folder: `roadmap/e5-packaging/`.
+### The epics
 
-E5 treats function bundles like software you ship.
-The tasks are JS dependency bundles with frozen import maps (E5.01), ed25519 signed bundles with tenant keys (E5.02), and per-version SBOMs in CycloneDX 1.5 (E5.03).
+| Epic | Phase | Covers | Directory in `roadmap/` |
+|---|---|---|---|
+| E1 | Now | Lifecycle contract tests, activation expiry and size limits, idempotency, rate limits per tenant | `e1-v01-hardening/` |
+| E2 | Now | The CLI: typed errors, `cs doctor`, `cs logs --follow`, function templates | `e2-dx-cli/` |
+| E3 | Next | The cs-python and cs-wasm runtimes, the manifest's `runtime` field, the parity harness | `e3-runtimes/` |
+| E4 | Next | Cron schedules, codeQ subscriptions, retries and dead letters | `e4-triggers/` |
+| E5 | Next | JavaScript dependencies, signed bundles, SBOMs | `e5-packaging/` |
+| E6 | Later | Secret providers, egress allowlists per tenant, the audit log | `e6-security/` |
+| E7 | Later | Activation trees, sampling, dashboards, SLOs and alerts | `e7-observability/` |
+| E8 | Later | Cadence workflows, payload codecs, the determinism linter | `e8-cadence/` |
 
-E5 is in flight.
-Most of the core has landed.
-The area is open for hardening, additional package managers, and reproducibility work.
+The main parts of all eight epics are in the code. These directions are open:
 
-### E6 — Security hardening
+- **E1:** more edge-case tests and documentation of the contract.
+- **E2:** more templates and deeper checks in `cs doctor`.
+- **E3:** more parity fixtures, and an embedded CPython.
+- **E4:** more backoff strategies, and tools to replay dead letters.
+- **E5:** more package managers, and reproducible bundles.
+- **E6:** more secret backends and audit events, and finer egress rules.
+- **E7:** more dashboard panels, alerts and trace detail.
 
-Folder: `roadmap/e6-security/`.
+### Find a task
 
-E6 moves the platform from "sandbox blocks egress" to enterprise-grade security posture.
-The tasks are the secrets provider plugin with memory and Vault adapters (E6.01), per-tenant egress allowlists enforced in `bindHTTP` (E6.02), and the audit log stream for control-plane mutations (E6.03).
+1. List the open issues with the filter [`is:issue is:open label:roadmap`](https://github.com/osvaldoandrade/sous/issues?q=is%3Aissue+is%3Aopen+label%3Aroadmap).
+2. Check that the work is not already on `main`. An issue can stay open after its change was merged. Early commits name their task: `git log --oneline --grep 'E3.01'`.
 
-E6 is in flight.
-The foundations are in place.
-Deeper destination-level egress control, richer secret backends, and additional audit event types remain.
+### Take a task
 
-### E7 — Observability and operations
+1. Comment on the issue. A maintainer assigns it to you.
+2. Read the task's `task-NN.md`. It is your specification, but the issue wins where the two differ.
+3. Follow [Contributors: Resources](Contributors-Resources) from branch to pull request, and link the issue.
 
-Folder: `roadmap/e7-observability/`.
+To add a language, read [Adding a Runtime](Contributors-Adding-a-Runtime) first.
 
-E7 makes agent-tree workloads debuggable at scale.
-The tasks are per-activation parent / root linkage and a tree endpoint (E7.01), head / tail / probabilistic activation sampling (E7.02), bundled Grafana dashboards for control and execution planes (E7.03), and SLO definitions with multi-burn-rate alert templates (E7.04).
+### Out of scope
 
-E7's foundations have shipped.
-Ongoing work is in dashboard panels, alert rules, and trace propagation depth.
+The roadmap leaves these out on purpose. You can propose them, but expect them to wait:
 
-### E8 — Cadence workflow depth
+| Topic | Why |
+|---|---|
+| Billing, metering and quotas as a product | Separate commercial work |
+| A marketplace to share functions across tenants | Needs the signing and provenance of E5 |
+| A control plane active in several regions | Needs the contract of E1 and the SLO baseline of E7 |
+| A graphical dashboard for non-agent users | The CLI and the API come first |
 
-Folder: `roadmap/e8-cadence/`.
+Work that fits no epic starts as an issue with the label `enhancement`. If it grows, maintainers move it to the roadmap.
 
-E8 lets agents author workflows, not just activities.
-The tasks are the DecisionTask MVP for schedule-activity workflows (E8.01), per-tasklist Cadence payload codecs (E8.02), and the publish-time static determinism linter (E8.03).
+## Next steps
 
-E8 is in flight.
-Timers, signals, side effects, queries, cancellation, child workflows, ContinueAsNew, local activities and search attributes in workflows have landed.
-
-## Out-of-scope items
-
-The roadmap README also tracks deliberate out-of-scope items.
-
-Billing, metering, and quotas-as-product are separate commercial work.
-A marketplace for function sharing across tenants depends on E5 signing and provenance.
-A multi-region active/active control plane depends on E1 contract lock and E7 SLO baseline.
-A GUI dashboard for non-agent users waits until CLI and API demand justifies it.
-
-Proposals in those areas are welcome but will likely be deferred until their dependencies land.
-
-## Status: in flight, open, and landed
-
-GitHub issues drive status.
-
-Each task in `roadmap/` has a numbered issue (`#1`..`#36+`).
-Each epic has its own issue (`#16`..`#38`).
-
-The canonical filter for in-flight work is `is:issue is:open label:roadmap` on the GitHub repository.
-The roadmap README maintains the mapping from task code to issue number.
-
-Commits on `main` are the second status signal.
-Every roadmap-task commit follows the `E{epic}.{task}: {summary} (#PR)` convention — see [Contributors: Resources](Contributors-Resources).
-That convention makes `git log --oneline` a quick scan of what has shipped.
-Cross-reference the open issue list against the recent log to find tasks that have landed but are not yet closed, or tasks that are coded but not yet merged.
-
-When a task closes, the epic checkbox auto-ticks.
-When every checkbox in an epic is ticked, the epic issue closes too.
-The lifecycle is mechanical — the roadmap stays in sync without human bookkeeping.
-
-## Good-first contributions
-
-Not every contribution needs to be a roadmap task.
-
-The classes below are well-scoped.
-They do not require deep platform context.
-They meaningfully improve the system.
-They are also a good way to learn the codebase before taking on a roadmap task.
-
-### New parity fixtures
-
-The cross-runtime parity harness in `internal/runtime/parity` consumes JSON fixtures from `test/parity/fixtures/`.
-
-Today the corpus has five fixtures: `simple-echo`, `kv-roundtrip`, `log-emission`, `capability-denied`, and `timeout`.
-
-Adding a fixture is a single JSON file plus the assertions in the fixture body.
-A runtime is exercised against a fixture only when the fixture carries code for it under `files`; the cells of the other runtimes are skipped.
-All five fixtures carry code for cs-js only, so cs-python and cs-wasm versions of them are the most useful additions.
-New fixtures lock parity behaviour and pay for themselves the next time a runtime adapter regresses.
-
-See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
-
-### New sample apps
-
-The CLI ships templates surfaced through `cs fn init` (`cs fn init --list` names them): `http-handler`, `scheduled-job`, `codeq-consumer` and `cadence-activity`.
-
-A well-shaped sample is a self-contained PR.
-Candidates include an HTTP handler that calls KV and a scheduled job that publishes to codeQ.
-Templates live in `internal/cli/templates/`: the registry in `templates.go`, the files under `files/`.
-
-### New error-code documentation
-
-Every typed error lives in `internal/errors/`.
-
-Each code has a canonical description, an example trigger, and a remediation path.
-Documenting an under-covered code in [Error Codes](Reference-Error-Codes) is high-leverage and requires no platform changes.
-
-### New dashboard panels
-
-`deploy/observability/control-plane.json` and `deploy/observability/execution.json` ship Grafana dashboards under E7.03.
-
-Adding a panel that covers a gap is a small JSON edit plus a screenshot in the PR.
-Useful gap candidates: a saturation view of the inflight semaphore, a histogram of activation tail latency by runtime, an error-rate breakdown by typed error code, an SLO burn-rate strip per service.
-
-### New SLO or alert rule
-
-`deploy/observability/slo.yaml` defines the SLO targets.
-`deploy/observability/alerts.rules.yaml` defines the multi-burn-rate alert templates.
-
-Tightening a target or adding an alert for an uncovered failure mode is a self-contained change.
-Run `make slo-validate` and `make dashboards-validate` locally before pushing.
-
-### Runbooks for incident shapes
-
-[Runbooks](Operators-Runbooks) collects the operator-side playbooks.
-
-New runbooks for incident shapes that the team has hit but not yet written up are immediately useful.
-A runbook does not need to be long.
-"Symptom, hypothesis, check, fix, escalate" in five paragraphs is the right shape.
-
-## How to take on a roadmap task
-
-When you find a task you want to drive, comment on the GitHub issue first.
-
-A maintainer will assign it.
-The task's `task-NN.md` file in the epic folder becomes your written brief.
-
-Branch from `main`, follow the [Contributors: Resources](Contributors-Resources) flow, and tag your commits with the `E{epic}.{task}:` prefix so the log stays scannable.
-
-For broader context — how the project is structured, where the server, its roles and the CLI live, how the wiring fits together — see [Contributors: Project Structure](Contributors-Project-Structure).
-For the rendered roadmap and its themes, see [Roadmap](Reference-Roadmap).
+- [Project Structure](Contributors-Project-Structure): find the code for your change.
+- [Contributors: Resources](Contributors-Resources): tests, CI, commits and releases.
+- [Roadmap](Reference-Roadmap): the themes behind the epics.

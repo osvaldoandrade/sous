@@ -1,33 +1,26 @@
 # Sample App: Scheduled Job
 
-This sample builds a reconciliation job that runs every five minutes,
-compares an external state retrieved over HTTPS against a desired state
-stored in KV, and emits a structured log entry that downstream observability
-can scrape. The example is intentionally minimal: a single JavaScript
-module, a single manifest, a single schedule registration, and the metrics
-and logs that show the resulting activations. It runs under `cs-js`, whose
-`cs.http.fetch` and `cs.kv` host functions are the only pieces of outside
-surface the bundle needs.
+A job that runs every five minutes. It reads the current state of an external system over HTTPS, compares it with the desired state in the key-value store, and logs how many fields differ.
 
-The scaffold for this template lives under
-`internal/cli/templates/files/cs-js/scheduled-job/` and is written with
-`cs fn init reconcile --template scheduled-job`. This walk-through replaces
-its handler and tightens the manifest so the only capabilities granted are
-HTTP egress to the upstream API and KV under one prefix. The sample cannot
-be written for `cs-python` today: that runtime gives the function no
-`cs.http`, `cs.kv` or `cs.codeq`, and its audit hook refuses socket
-connections. See [Creating Functions: JavaScript](Creating-Functions-JavaScript)
-for the `cs-js` host surface and
-[Creating Functions: Python](Creating-Functions-Python) for what
-`cs-python` offers.
+Use this sample to see how to write a function for a schedule, publish it so that schedules may call it, and find its runs.
 
-## Handler
+## Before you start
 
-The handler is a single `function.js` whose default export receives the
-event and the activation context, performs the reconciliation, and returns
-a FunctionResponse envelope. The handler keeps its side-effects narrow: one
-outbound `GET` to the upstream API, one `cs.kv.get` for the desired state,
-and one log line that names every field a dashboard would want to group on.
+- Run the local stack and log in, as in [Getting Started](Developers-Getting-Started).
+- Run every command from the root of the repository.
+- `api.example.com` stands for your external system. Replace it, in the function and in the manifest, with a host that answers `GET` with a JSON object. Otherwise every run fails at the request.
+
+Create the directory from the template for schedules:
+
+```bash
+./bin/cs fn init reconcile --template scheduled-job
+```
+
+> **Warning:** `cs fn init` overwrites files that already exist. If you have a function named `reconcile` from the [tutorial](Tutorial-Local-Dev-to-Publish), use another name here, such as `reconcile_job`, for the directory and in every command.
+
+Then replace `function.js` and `manifest.json` with the files below.
+
+## The function
 
 ```javascript
 // function.js
@@ -68,38 +61,18 @@ export default async function handle(event, ctx) {
 }
 ```
 
-Four details deserve a closer look. First, `cs.http.fetch` is synchronous
-and returns `{ status, ok, headers, body, isBase64Encoded: true }`: the body
-is always base64, so that binary responses survive, and `resp.json()` reads
-it as JSON, as the `Response` of the Fetch API does. The manifest gate
-runs before the request leaves: a host outside `http.allowHosts` throws
-`CS_RUNTIME_CAPABILITY_DENIED`. Second, `cs.kv` keys are scoped to the
-tenant by the platform, and the manifest's `kv.prefixes` narrow them
-further; `cs.kv.get` returns `null` for a key that is not set. Third,
-`ctx.trigger.source` says which schedule started the invocation and for
-which tick: `schedule_name` is the name the schedule was created with, and
-`tick_id` identifies the tick. There is no tick counter. Fourth, the handler
-does no retries of its own: if the upstream API returns a non-200, the
-reconciliation loop simply records the failure and tries again on the next
-tick. Retrying inside the handler would defeat the schedule's overlap
-policy. The platform can repeat a failed tick instead when the
-installation's retry policy allows it; see
-[Retries and dead letters](Managing-Functions-Retries).
+How it works:
 
-`cs fn test . --trigger schedule` runs the handler on the developer's
-machine. Offline it has no `cs.kv` and no network, so the handler fails at its
-first call to either. With `--stack <file> --tenant <tenant>` the keys are
-those of the tenant on a stack, which outlive the command, and the fetch
-really goes to the host, so it fails unless `api.example.com` answers.
+- **The request.** `cs.http.fetch` returns when the response has arrived. The response has `status`, `ok`, `headers` and `body`. `body` is always in base64, and `resp.json()` reads it as JSON.
+- **The desired state.** `cs.kv.get` returns `null` for a key that is not set. This function only reads `reconcile:desired`. Until something stores an object there, every field of the external state counts as drift.
+- **The trigger.** `ctx.trigger.source` says which schedule started the run (`schedule_name`) and for which tick (`tick_id`). There is no tick counter.
+- **Failures.** When the external system does not return `200`, the function logs a warning, returns `502` and waits for the next tick.
 
-## Manifest
+For Sous, a run that returns `502` succeeded, so Sous does not retry it. To let Sous retry a tick, throw an error instead, and have the installation's retry policy allow it. By default it does not. See [Retries](Managing-Functions-Retries#what-counts-as-a-failure).
 
-The manifest binds the runtime, the entry file, and the capability surface.
-The `http.allowHosts` array is the only entry that is not boilerplate: it
-must contain the exact host the handler will reach, with no wildcards or
-schemes. The `kv.prefixes` allowlist is tight so a typo in the handler
-cannot reach keys the function has no business with; other tenants' keys
-are out of reach in any case.
+A Python function can do the same with the module `cs`. See [Host calls](Creating-Functions-Python#host-calls-the-module-cs).
+
+## The manifest
 
 ```json
 {
@@ -117,44 +90,51 @@ are out of reach in any case.
 }
 ```
 
-The `maxConcurrency: 1` value complements the schedule's overlap policy.
-With `overlap_policy: skip` (the default), a tick that the invoker takes
-while the previous tick of the schedule is still running is answered as
-skipped, and the function does not run for it. `maxConcurrency: 1`
-additionally keeps a second copy of the function from running at the same
-time, whatever asked for it: such an invocation waits in line for the first
-to finish. The two guards together keep the reconciliation from overlapping
-itself under the common failure modes: a slow upstream API blocks at most
-one tick, never two.
+- `http.allowHosts` holds exact host names, without wildcards or `https://`. A request to any other host fails with `CS_RUNTIME_CAPABILITY_DENIED`.
+- `kv.prefixes` limits the function to keys that start with `reconcile:`. Keys of other tenants are out of reach in any case.
+- `maxConcurrency: 1` keeps two runs of this version from overlapping, whatever starts them.
 
-## Publish and register the schedule
+## Test it on your machine
 
-The publish step is the same shape as any other function: create the
-function once, upload a draft, publish a version, point an alias at it. The
-schedule itself is a separate control-plane object, created either through
-the CLI or directly through the REST endpoint. The CLI form below uses
-`./bin/cs schedule create` (see [Reference: CLI](Reference-CLI#cs-schedule-create)); the
-REST form posts the same body to
-`/v1/tenants/{tenant}/namespaces/{namespace}/schedules`.
+```bash
+./bin/cs fn test reconcile --trigger schedule \
+  --stack .stack/run/sous.yaml --tenant acme-dev
+```
+
+`--trigger schedule` gives the function the trigger of a tick, with the schedule name `local`. `--stack` gives it the key-value store of the local stack and lets it make real requests. The result has the status code `200` and the drift in its body.
+
+Without `--stack`, the run fails at `cs.http.fetch`, because an offline run has no services.
+
+## Publish it
 
 ```bash
 ./bin/cs fn create reconcile
-./bin/cs publish reconcile . \
+./bin/cs publish reconcile reconcile \
   --timeout-ms 60000 \
   --memory-mb 128 \
-  --invoke-schedule-roles role:worker
+  --invoke-schedule-roles role:worker \
+  --invoke-http-roles cs:function:invoke:http
 ./bin/cs alias set reconcile prod 1
+```
 
+- `--invoke-schedule-roles role:worker` lets schedules run the version. A schedule acts as the principal `sp:cs-scheduler`, which has the roles `role:worker` and `sp:cs-scheduler`. Without this flag you can still create the schedule, but every tick is skipped.
+- `--invoke-http-roles` lets you run the function by hand with `cs invoke`. The schedule does not need it.
+
+## Create the schedule
+
+```bash
 ./bin/cs schedule create reconcile_5m \
   --every 5m \
   --function reconcile@prod
 ```
 
-The equivalent REST call:
+The command prints the schedule. The first run comes at the first slot of the interval, not at once.
+
+The same through the [REST API](Developers-REST-API):
 
 ```bash
 curl -sS -X POST \
-  -H "Authorization: Bearer $(cs auth token)" \
+  -H "Authorization: Bearer $(./bin/cs auth token)" \
   -H "Content-Type: application/json" \
   -d '{
         "name": "reconcile_5m",
@@ -162,66 +142,55 @@ curl -sS -X POST \
         "overlap_policy": "skip",
         "ref": { "function": "reconcile", "alias": "prod" }
       }' \
-  https://control.example.com/v1/tenants/t_abc123/namespaces/default/schedules
+  http://localhost:8080/v1/tenants/acme-dev/namespaces/default/schedules
 ```
 
-Creating the schedule registers its rule on codeQ, here `@every 300s`, and
-then stores the schedule. From then on codeQ produces one tick at every slot
-of the rule, and an invoker takes each tick from the queue and runs the
-function. The first tick comes at the first slot of the rule, not at
-creation. The `--invoke-schedule-roles role:worker` allowlist is what binds
-the schedule's service principal (`sp:cs-scheduler`, with the roles
-`role:worker` and `sp:cs-scheduler`) to the function; without it the
-invoker answers every tick as skipped and the function never runs, even
-though the control plane accepted the schedule.
+`skip` is the default overlap policy: when a tick arrives while the previous one still runs, Sous skips it. A slow external system therefore delays the job, and runs do not pile up. [`cs schedule create`](Reference-CLI#cs-schedule-create) lists the other options, such as cron rules and time zones.
 
-## Observe activations
+## Watch it run
 
-Every tick that runs produces an activation, with an id that the invoker
-derives from the schedule and the codeQ task of the tick. Sous has no
-listing of activations, and no command that shows the ticks of a schedule.
-Two things show them.
-
-The metrics of `cs-server` (`GET /metrics`) count every tick by what
-became of it, `cs_schedule_ticks_total{outcome="ran"|"skipped"|"retry"|"failed"}`,
-and every run by its outcome,
-`cs_invocations_total{trigger="schedule",status=...}`, by function too
-(`{function="reconcile",...}`) when the installation sets
-`server.metrics.function_labels: true`.
-A schedule whose ticks are all `skipped` is usually missing the
-`--invoke-schedule-roles` allowlist.
-
-The logs of one activation, the `cs.log` lines of the handler, are printed
-by `cs logs` once its id is known. A run started by hand gives one,
-which is the quickest way to see the handler's log line from the cluster:
+After the first slot, list the runs:
 
 ```bash
-./bin/cs invoke reconcile@prod
+./bin/cs activation list --function reconcile
+```
+
+Each tick that ran has an **activation**, the record of the run, with the trigger `schedule`. Skipped ticks have none. With an ID from the list:
+
+```bash
+./bin/cs activation get <activation_id> -o json
 ./bin/cs logs <activation_id>
 ```
 
-The invocation by hand runs with the trigger `api`, so `schedule` and
-`tick_id` are absent from its log line, and it needs a role of the caller
-in the version's `--invoke-http-roles`. A reconciliation that finds no
-drift surfaces as a single `"event":"reconcile.tick"` line with
-`"drift_count":0`; the drift itself is in the result of the activation.
-See [Observability](Operators-Observability) for the metrics and
-[ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the audit events of
-the schedule's creation.
+The record holds the drift, in the result's body. The log has one line with `"event":"reconcile.tick"` and the `drift_count`, which is `0` when nothing differs.
 
-## End-to-end flow
+To run the job without waiting for a tick:
 
-The sequence diagram below shows one tick. Sous has no scheduler process:
-codeQ's cron reaches a slot of the schedule's rule and puts a tick on the
-topic `cs.schedule`. An invoker takes the tick, reads the schedule, marks
-it as running (which is what `overlap_policy: skip` checks), and runs the
-function in the function's own process. The function performs the
-outbound HTTP call through `cs.http.fetch`. The invoker then records the
-activation, clears the mark so the next tick can run, and answers the
-codeQ task with the outcome. The schedule itself is the only trigger;
-nothing outside the cluster needs to call the function for a tick to fire.
-A tick produced while Sous is down waits on the queue and runs when Sous is
-back.
+```bash
+./bin/cs invoke reconcile@prod
+```
+
+This run has the trigger `api`, so its log line has no `schedule` or `tick_id`.
+
+The server's `/metrics` count the ticks and the runs:
+
+| Metric | Counts |
+|---|---|
+| `cs_schedule_ticks_total{outcome="ran"\|"skipped"\|"retry"\|"failed"}` | Every tick, by what happened to it |
+| `cs_invocations_total{trigger="schedule",status=...}` | Every run, by its outcome. With `server.metrics.function_labels: true`, also by function |
+
+See [Observability](Operators-Observability) for the other metrics.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Every tick is counted as `skipped` | The version was published without `--invoke-schedule-roles role:worker` | Publish it again with the flag, and move the alias |
+| Some ticks are `skipped` | The previous run was still going | Make the job faster, or the interval longer |
+| Runs end with `CS_HTTP_FETCH_FAILED` | The external system did not respond | Check the host name and that it answers |
+| `cs invoke` returns `403 CS_AUTHZ_ROLE_MISSING` | The version has no `--invoke-http-roles` that matches your token | Publish it again with the flag |
+
+## What happens at each tick
 
 ```mermaid
 sequenceDiagram
@@ -229,24 +198,31 @@ sequenceDiagram
   participant I as Invoker
   participant K as CefasDB
   participant P as Function process
-  participant E as External API
+  participant E as External system
 
-  Q->>Q: Slot of the rule "@every 300s"
-  Q->>I: Deliver the tick (topic cs.schedule)
-  I->>K: Read the schedule, mark it as running
-  I->>P: Run function.js
-  P->>E: GET /internal/state (cs.http.fetch)
-  E-->>P: 200 + JSON
-  P-->>I: FunctionResponse
-  I->>K: Record the activation, clear the mark
-  I->>Q: Answer the task (InvocationResult)
+  Q->>Q: slot of the rule "@every 300s"
+  Q->>I: tick (topic cs.schedule)
+  I->>K: read the schedule, mark it as running
+  I->>P: run function.js
+  P->>E: GET /internal/state
+  E-->>P: 200 and JSON
+  P-->>I: response
+  I->>K: record the activation, clear the mark
+  I->>Q: outcome of the tick
 ```
 
-The reconciliation pattern shown here is the canonical case for a
-schedule: a short, idempotent function that converges external state
-against an internal anchor. For longer-running orchestration that must
-survive worker restarts and remember decisions across activations, use a
-Cadence workflow that calls Sous functions as activities (see
-[Sample App: Cadence Workflow](Sample-Apps-Cadence-Workflow)).
-For the full schedule model, see
-[Event Sources: Schedule](Event-Sources-Schedule).
+Sous has no scheduler process. Creating the schedule registers a rule on codeQ, which produces one tick at every slot. The mark on the schedule is how `skip` knows that a run is still going.
+
+Ticks produced while Sous is down wait on the queue and run when it is back.
+
+## Clean up
+
+```bash
+./bin/cs schedule delete reconcile_5m
+```
+
+## Next steps
+
+- [Schedule](Event-Sources-Schedule): cron rules, overlap policies and missed ticks.
+- [Retries](Managing-Functions-Retries): what Sous does when a tick fails.
+- [Sample: Cadence Workflow](Sample-Apps-Cadence-Workflow): for work with several steps that must survive restarts.

@@ -1,10 +1,18 @@
 # Sample App: Cadence Activity
 
-This sample is a long-running Cadence activity written in cs-js. The activity `ExportReport` writes the pages of a report to an export service, one request per page. After each page it sends a heartbeat with its progress, so that Cadence knows it is alive and shows how far it got. When the workflow requests its cancellation, the next heartbeat says so; the function removes what it wrote and ends, and the poller answers the activity as canceled.
+A long-running Cadence activity that reports its progress and can be canceled. `ExportReport` writes a report to an export service, one request per page. After each page it sends a **heartbeat**, a message that tells Cadence it is alive and how far it got. If the workflow cancels the activity, the function deletes what it wrote and stops.
 
-The workflow that schedules the activity can be a Sous workflow or one written with any Cadence client library. [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities) describes the contract this sample relies on.
+The workflow that schedules the activity can be a Sous workflow or one written with any Cadence client library.
 
-## Handler
+## Before you start
+
+- Start Cadence and a server with the `cadence` role, and log in: steps 1 and 2 of [Building a Workflow](Tutorial-Building-a-Workflow).
+- `reports.example.com` stands for your export service. Replace it, in the function and in the manifest, with a host that accepts these requests.
+- Run every command from the root of the repository.
+
+Create the directory `export-report/` with `./bin/cs fn init export-report --template cadence-activity`, and replace `function.js` and `manifest.json` with the files below.
+
+## The function
 
 ```javascript
 // export-report/function.js
@@ -56,17 +64,18 @@ export default async function handle(event, ctx) {
 }
 ```
 
-What the handler relies on:
+How it works:
 
-- **The input.** `event.input.raw_base64` holds the activity's input as Cadence holds it, in base64. A Sous workflow sends its `scheduleActivity` input as JSON, so the handler decodes the base64 and parses the JSON.
-- **Heartbeats.** `cs.cadence.heartbeat(details)` records `details` in Cadence as the activity's progress. The invoker sends at most `cs_cadence_poller.heartbeat.max_per_second` heartbeats of one activity a second (two in `config.example.yaml`); a call that comes sooner returns at once. The workflow's `heartbeatTimeoutSeconds` must be longer than the slowest page.
-- **Cancellation.** Once the workflow requested the cancellation, the heartbeat throws an error with the code `CS_CADENCE_CANCELED`. The `catch` removes the partial export and throws the error again, so the function ends canceled and the poller answers `RespondActivityTaskCanceled`. A function that caught it and returned would complete the activity instead.
-- **Failure.** Any other error, a page that the service refuses for example, goes through the same `catch` and fails the activity with the reason `error` and the error as details. Cadence retries it by the workflow's retry policy; `event.cadence.attempt` counts the attempts from `0`.
-- **The result.** cs-js keeps only `statusCode`, `headers`, `body` and `isBase64Encoded` of the returned object, and the poller sends that response, as JSON, as the activity's result. The data goes in `body`.
+- **The input.** `event.input.raw_base64` holds the activity's input in base64. A Sous workflow sends JSON, so the function decodes the base64 and parses the JSON.
+- **Safe retries.** `exportId` comes from the workflow ID and the activity ID, so it is the same on every attempt. A retry overwrites the pages of the attempt before it.
+- **Heartbeats.** `cs.cadence.heartbeat(details)` stores `details` in Cadence as the activity's progress. Cadence receives at most `cs_cadence_poller.heartbeat.max_per_second` per activity, 2 in `config.example.yaml`. A call that comes sooner returns at once and is not sent.
+- **Cancellation.** Once the workflow asks to cancel the activity, the heartbeat throws an error with the code `CS_CADENCE_CANCELED`. The `catch` deletes the export and throws the error again, and Cadence records the activity as canceled. If the function caught the error and returned, the activity would complete instead.
+- **Failure.** Any other error, such as a page that the service refuses, takes the same `catch`. The activity fails with the reason `error`, and the error as details. Cadence retries it if the workflow gave it a retry policy. `event.cadence.attempt` is `0` on the first attempt.
+- **The result.** The workflow receives the whole response as JSON: `statusCode`, `headers` and `body`. Put the data in `body`.
 
-The `x-cs-activation-id` header lets the export service's logs be tied to the Sous activation, and through its `trigger.source` to the workflow run.
+The header `x-cs-activation-id` lets you match a request in the export service's log with the Sous activation. The activation's `trigger.source` names the workflow run.
 
-## Manifest
+## The manifest
 
 ```json
 {
@@ -85,9 +94,10 @@ The `x-cs-activation-id` header lets the export service's logs be tied to the So
 }
 ```
 
-`cadence.kind` `activity` is the default; it keeps the determinism linter off. The function's timeout, five minutes, bounds one attempt on the Sous side; a function that passes it fails its activity with the reason `timeout`.
+- `limits.timeoutMs` bounds one attempt to five minutes. An attempt that takes longer fails the activity with the reason `timeout`.
+- `cadence.kind` is `activity`, which is also the default. The [determinism check](Development-Tools-Determinism-Linter) applies to workflows only.
 
-## Publish and bind
+## Publish it
 
 ```bash
 ./bin/cs fn create export-report
@@ -95,9 +105,19 @@ The `x-cs-activation-id` header lets the export service's logs be tied to the So
   --invoke-cadence-roles role:cadence
 ```
 
-The poller runs functions as `sp:cs-cadence-poller`, with the role `role:cadence`; a version that does not name it in its cadence roles fails every task with `role_missing`.
+`--invoke-cadence-roles role:cadence` lets the Cadence poller run the version. The poller acts as `sp:cs-cadence-poller`, which has the role `role:cadence`. Without the flag, every task fails with the reason `role_missing`.
 
-The binding maps the activity type of the task list `reports` to the function. `sous-test` is the domain that `make cadence-up` registers on the local Cadence, and that the configuration of the stack gives the tenant `acme-dev` (`cs_cadence_poller.tenant_domains`); a binding of a domain the tenant is not given is refused with `403 CS_AUTHZ_DENIED`:
+## Connect it to Cadence
+
+A **worker binding** tells the poller which task list to poll and which function runs each activity type:
+
+```bash
+./bin/cs worker create reports-activities \
+  --domain sous-test --tasklist reports --worker-id sous-reports \
+  --activity ExportReport=export-report@prod --pollers 4 --max-inflight 16
+```
+
+The command prints the binding. As JSON, it is:
 
 ```json
 {
@@ -113,17 +133,11 @@ The binding maps the activity type of the task list `reports` to the function. `
 }
 ```
 
-```bash
-./bin/cs worker create reports-activities \
-  --domain sous-test --tasklist reports --worker-id sous-reports \
-  --activity ExportReport=export-report@prod --pollers 4 --max-inflight 16
-```
+`sous-test` is the domain that `make cadence-up` creates, and that the local configuration gives the tenant `acme-dev` in `cs_cadence_poller.tenant_domains`. A binding of a domain that your tenant does not have fails with `403 CS_AUTHZ_DENIED`.
 
-The poller picks the binding up at its next refresh, `cs_cadence_poller.refresh_seconds`.
+The poller starts to poll at its next refresh, within `cs_cadence_poller.refresh_seconds`.
 
-## Schedule it
-
-From a Sous workflow, with a heartbeat timeout and a retry policy:
+## Schedule it from a workflow
 
 ```javascript
 const exported = await cs.workflow.scheduleActivity("ExportReport", { reportId: input.reportId, pages: 40 }, {
@@ -135,16 +149,20 @@ const exported = await cs.workflow.scheduleActivity("ExportReport", { reportId: 
 const result = JSON.parse(exported.body)  // { exportId, pages }
 ```
 
-A Sous workflow requests the cancellation of the activity with the `cancel()` of the promise that `scheduleActivity` returned (see [Canceling an activity](Programming-Model-Workflows#canceling-an-activity)); that is how the cancellation path above is reached. A workflow written with a Cadence client library can request it too, for example in the Go client by cancelling the context the activity was scheduled with.
+`heartbeatTimeoutSeconds` must be longer than the slowest page takes. If no heartbeat arrives in that time, Cadence times the attempt out.
 
-While the activity runs, Cadence shows its last heartbeat among the pending activities of the run, for example with the Cadence CLI (an example; check the flags of your CLI version):
+To cancel the activity, call `cancel()` on the promise that `scheduleActivity` returned. See [Canceling an activity](Programming-Model-Workflows#canceling-an-activity). With a Cadence client library, use its own way to cancel. In the Go client, for example, you cancel the context of the activity.
+
+While the activity runs, Cadence shows its last heartbeat among the run's pending activities:
 
 ```bash
 cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
   workflow describe --workflow_id <workflow-id>
 ```
 
-## End-to-end flow
+> **Note:** The flags differ between versions of the Cadence CLI. Check yours with `--help`.
+
+## What happens during a run
 
 ```mermaid
 sequenceDiagram
@@ -154,23 +172,27 @@ sequenceDiagram
   participant I as Invoker
   participant S as Export service
 
-  W->>C: ScheduleActivityTask ExportReport (heartbeat timeout 20 s)
-  P->>C: PollForActivityTask(reports)
+  W->>C: schedule ExportReport
+  P->>C: poll the task list reports
   C-->>P: activity task
-  P->>I: InvocationRequest (trigger cadence)
+  P->>I: run the function
   loop each page
     I->>S: PUT page
-    I->>C: RecordActivityTaskHeartbeat {done, pages}
+    I->>C: heartbeat {exportId, done, pages}
   end
   alt completed
     I-->>P: response
-    P->>C: RespondActivityTaskCompleted
-  else the workflow requested the cancellation
+    P->>C: activity completed
+  else the workflow asked to cancel
     C-->>I: heartbeat answer: cancel requested
     I->>S: DELETE export
     I-->>P: error ActivityCanceled
-    P->>C: RespondActivityTaskCanceled
+    P->>C: activity canceled
   end
 ```
 
-For a workflow that orchestrates several activities, see [Sample App: Cadence Workflow](Sample-Apps-Cadence-Workflow). The activity contract, the codecs and the error answers are in [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities).
+## Next steps
+
+- [Cadence Activities](Event-Sources-Cadence-Activities): the event, the codecs, heartbeats and every failure reason.
+- [Sample: Cadence Workflow](Sample-Apps-Cadence-Workflow): a workflow that runs several activities.
+- [Programming Model: Workflows](Programming-Model-Workflows): the options of `scheduleActivity`.

@@ -1,393 +1,214 @@
 # Managing Functions: Versioning and Aliases
 
-This document defines how Sous models the lifecycle of a published
-function. The model is one of immutable versions plus mutable aliases.
-Promotion, rollback, and canary patterns are all expressed as alias
-moves; the underlying bytes never change once published.
+A **version** is a published function that never changes. An **alias** is a name, such as `prod`, that points at one version. You release a version by moving an alias to it, and roll back by moving the alias back.
 
-## The immutable-version, mutable-alias model
+## Release and roll back
 
-Sous distinguishes two kinds of entities in the lifecycle.
+These commands publish a version, promote it and undo the promotion. They need a function named `reconcile` that exists and its code in `./reconcile`.
 
-A version is a permanent, content-addressed snapshot. Once
-the control plane allocates a monotonic version number and writes the
-`VersionRecord`, the bytes under that record never change. The
-canonical sha256 of the bundle is fixed; the manifest is fixed; the
-signing record (if any) is fixed. Publishing the same bytes from a new
-draft allocates a new version number, not an in-place update. See
-`internal/domain/function.go` for the `Version` shape and
-`Service.Publish` in `internal/app/publish` for the publish path.
+1. Publish the next version and point `staging` at it. The output shows the version number:
 
-An alias is a mutable named pointer at a version. The alias name is a
-short, lowercase token (regex `^[a-z][a-z0-9_-]{1,31}$`,
-`internal/domain/names.go`); the platform reserves no aliases, so tenants
-choose names that match their deploy story (`prod`, `staging`,
-`canary`, `green`). Setting an alias writes one record in CefasDB:
-readers observe either the pre or the post version, never a torn state.
+   ```bash
+   cs publish reconcile ./reconcile --alias staging --invoke-http-roles cs:function:invoke:http
+   ```
 
-A draft sits before either: it is the staging slot that holds the
-upload until the publisher decides to commit. Drafts have TTLs and
-are independent of one another. See
-[Managing Functions: Packages](Managing-Functions-Packages) for the
-publish hot path that turns a draft into a version.
+2. Test the version through the alias, then point `prod` at it. Here the version is 7:
 
-The split exists so promotion never mutates the artifact under
-production traffic. Rolling out a new version is `PUT /aliases/prod`
-with a new version number; rolling back is `PUT /aliases/prod` with
-the previous one. The bytes that ran yesterday are still addressable
-by their version number tomorrow.
+   ```bash
+   cs alias set reconcile prod 7
+   ```
 
-## Lifecycle FSM
+3. If the version misbehaves, point `prod` back at the version before it:
+
+   ```bash
+   cs fn rollback reconcile --alias prod
+   ```
+
+Moving an alias copies nothing and deletes nothing. Version 6 stays stored while `prod` points at version 7, so you can always go back to it.
+
+## Drafts, versions and aliases
+
+| | Draft | Version | Alias |
+|---|---|---|---|
+| What it is | Uploaded files, not yet published | A published bundle and its configuration | A name that points at one version |
+| Identified by | `drf_...` | A number, from 1 | A name you choose |
+| Can change | No. Upload another one | No | Yes. You move it |
+| Lifetime | 24 hours by default | Until you delete the function | Until you delete it, or the function |
+| Can be invoked | No | Yes, by number | Yes, by name |
 
 ```mermaid
 stateDiagram-v2
-    [*] --> FunctionCreated: POST /functions
-    FunctionCreated --> DraftCreated: PUT /draft
-    DraftCreated --> DraftCreated: PUT /draft (another draft)
-    DraftCreated --> DraftExpired: TTL exceeded
-    DraftCreated --> DraftConsumed: POST /versions
-    DraftConsumed --> VersionPublished: monotonic version allocated
-    VersionPublished --> AliasSet: PUT /aliases/{name}
-    AliasSet --> AliasSet: re-target alias to another version
-    AliasSet --> Rolled: re-target to a prior version
-    VersionPublished --> [*]
-    DraftExpired --> [*]
-    FunctionCreated --> FunctionDeleted: DELETE /functions
-    FunctionDeleted --> [*]
+    [*] --> Function: POST /functions
+    Function --> Draft: PUT /draft
+    Draft --> Expired: TTL passes
+    Draft --> Version: POST /versions
+    Version --> Alias: PUT /aliases/{name}
+    Alias --> Alias: move to another version
+    Function --> Deleted: DELETE /functions/{name}
+    Expired --> [*]
+    Deleted --> [*]
 ```
 
-The terminal states are `DraftExpired`, `FunctionDeleted`, and an
-implicit "still live" terminal for versions and aliases. Versions
-have no transition out of `VersionPublished` in v0.1; there is no
-"un-publish". A version becomes unreachable when every alias that
-ever pointed at it has moved on, but it stays in CefasDB and can still
-be invoked by its number. Sous does not delete versions.
+[Entity State Machines](Reference-Entity-State-Machines) has the exact states and transitions.
 
-## Draft semantics
+## Drafts
 
-A draft is the only mutable artifact a publisher writes directly.
-Drafts hold the uploaded files plus the canonical sha256 the control
-plane computed from them at upload. The control plane recomputes the
-sha at publish time and rejects any mismatch.
+A draft holds the files you uploaded and the SHA-256 of their bundle. `cs publish` creates and publishes a draft in one command; with the REST API these are two calls.
 
-### TTL
+- **Expiry.** A draft lasts `cs_control.limits.draft_ttl_seconds`, 86400 seconds (24 hours) by default. After that, a publish fails with `CS_VALIDATION_FAILED` (`draft expired`) or `404 CS_NOT_FOUND` (`draft not found or expired`).
+- **Parallel uploads.** Every upload creates its own draft. Two CI jobs that publish at the same time get two versions and do not disturb each other.
+- **One version per draft.** To publish the same files as another version, upload them again.
 
-`cs_control.limits.draft_ttl_seconds` in `config.example.yaml` sets
-the lifetime. The default is 86 400 seconds (24 hours). A draft whose
-`ExpiresAtMS` has passed cannot be published; the `DraftExpired`
-helper in `internal/app/functions/drafts.go` rejects the publish with
-`CS_VALIDATION_FAILED` ("draft expired"). The stored record expires at
-the same time, after which the answer is `404 CS_NOT_FOUND` ("draft not
-found or expired").
+## Versions
 
-The TTL exists because drafts are unsigned, unhashed-against-history
-upload buffers. Letting them live forever would amplify the attack
-surface (a stolen draft token could be redeemed weeks later) and would
-let dead bytes accumulate at the control-plane data layer. A 24-hour
-window is long enough for a developer to iterate, a CI pipeline to
-publish on a delay, or a multi-stage rollout to consume drafts in
-order.
+A version records:
 
-### Conflict resolution and concurrent writes
+| Field | Meaning |
+|---|---|
+| `version` | The number. Each function has its own sequence, which only grows. A publish that is abandoned can leave a gap |
+| `sha256` | The digest of the bundle. See [Packages](Managing-Functions-Packages#the-bundles-sha-256) |
+| `config` | The timeout, the memory, the concurrency, the roles for each trigger, the environment, the secret references and the capabilities |
+| `published_at_ms` | When it was published |
+| `signature` | The signature, when the publish carried one. See [Signing and SBOM](Managing-Functions-Signing-and-SBOM) |
 
-Concurrent uploads against the same `(tenant, namespace, function)`
-do not race. Each upload allocates a fresh `draft_id`
-(`drf_<random>`) and writes its own record. The publisher chooses
-which `draft_id` to redeem; the others expire on their TTLs. There is
-no "the latest draft wins" rule, because the platform does not order
-drafts. Two parallel CI jobs that both publish complete cleanly with
-two distinct version numbers; the alias move that picks a winner is
-explicit.
+The retry policy is not part of a version. It is a setting of the installation: see [Retries](Managing-Functions-Retries).
 
-### Authorisation
+You cannot change or delete a single version. To take one out of use, move its aliases to another version, or delete them. Anyone allowed to invoke the version can still call it by number. Only deleting the function removes its versions; if you create a function of that name again, the numbers continue from where they were.
 
-A draft write requires the `cs:function:draft:upload` action. A
-publish requires `cs:function:publish`. An alias write requires
-`cs:function:alias:set`, and the delete of an alias
-`cs:function:alias:delete`. The action map is consulted by the
-`authorize` helper in `internal/roles/control/main.go` and resolved against
-the principal returned by [IAM with Tikti](Enabled-Services-Tikti-IAM).
+Two publishes of identical files give two versions. The bundle is stored once, and each version keeps its own record.
 
-Tenants typically grant `draft:upload` and `publish` to a CI service
-account and reserve `alias:set` for a smaller human-controlled role,
-so a compromised CI cannot promote arbitrary bytes to production
-without a separate human approval.
+### If a publish is interrupted
 
-## Version semantics
+Publish the same draft again. The draft keeps its version number, so you never get a second version from it:
 
-A version is an immutable record of a successful publish. The
-`Version` (see `internal/domain/function.go`) holds:
+| State of the first publish | What the repeat does |
+|---|---|
+| It stopped before it finished | Completes it under the same number |
+| It finished, but you lost the response | Returns `200` with the version. It does not move the alias again. This works for `cs_control.limits.draft_ttl_seconds` after the publish |
+| It created the version, and the repeat asks for another configuration | Fails with `409 CS_IDEMPOTENCY_CONFLICT` |
 
-- `Version` — an integer that `ReserveVersion` gives to the draft
-  before anything is written. Numbers only grow, and allocation is per
-  `(tenant, namespace, function)`; two functions never share a
-  numbering sequence. A publish that is abandoned leaves a gap.
-- `SHA256` — the canonical bundle hash, the content-address of the
-  bytes that this version names. See
-  [Managing Functions: Packages](Managing-Functions-Packages).
-- `Config` — the publish-time configuration applied to the version
-  (timeout, memory, `max_concurrency`, the role allowlists per trigger,
-  secret references). Frozen on the record. The retry policy is not
-  part of a version: it is the operator's `cs_invoker_pool.retry`
-  (see [Retries and dead letters](Managing-Functions-Retries)).
-- `PublishedAtMS` — the server-side timestamp at publish.
-- `Signature` — the publish-time signature record, when one was
-  supplied. See
-  [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM).
+A version becomes visible only after its bundle and its SBOM are stored. The alias moves last, so an interrupted publish can leave a version that exists while the alias still points at the previous one. The publish is complete when it returns `201`.
 
-`PublishVersion` writes the bundle and the SBOM first, then the
-`VersionRecord`, then the pointer to the latest version, and the alias
-last. This is not a transaction: the version exists from the moment its
-record is written. A reader can never see a version whose bundle or SBOM
-is missing. A publish that stops before that moment leaves only content
-that nothing refers to.
+`cs publish` uploads a new draft each time, so running it again creates another version.
 
-A publish that was interrupted is completed by repeating it with the
-same draft, and finishes under the same version number. A publish that
-ended but whose answer was lost, repeated with the same draft, answers
-`200` with the version it made, without moving the alias again.
-Repeating it with other configuration fails with
-`CS_IDEMPOTENCY_CONFLICT` if the version already exists.
+## Aliases
 
-### Immutability
+An alias name is 2 to 32 characters: a lowercase letter, then lowercase letters, digits, `_` or `-`. No name is reserved.
 
-There is no `PATCH /versions/{v}` and no `DELETE /versions/{v}` in
-v0.1. The only way to influence an already-published version is to
-point its aliases elsewhere, or to delete an alias
-(`DELETE .../aliases/{alias}`), after which what runs the function through
-it is not found. This is deliberate: the audit ledger
-([ledgerDB Audit](Enabled-Services-ledgerDB-Audit)) records every alias move, and a
-post-incident investigation can replay exactly which bytes served
-which window of time.
+| Task | Command | REST route, under `.../functions/{name}` |
+|---|---|---|
+| Point an alias at a version | `cs alias set <function> <alias> <version>` | `PUT /aliases/{alias}` with `{"version": n}` |
+| Point an alias at the version just published | `cs publish <function> <dir> --alias <alias>` | `POST /versions` with `"alias"` |
+| Show where an alias points | `cs alias get <function> <alias>` | `GET /aliases/{alias}` |
+| List the aliases | `cs alias list <function>` | `GET /aliases` |
+| List the versions | `cs fn versions <function>` | `GET /versions` |
+| Delete an alias | `cs alias delete <function> <alias>` | `DELETE /aliases/{alias}` |
 
-The CycloneDX SBOM is written by the same publish, before the version
-appears (see `internal/roles/control/sbom.go` and
-[Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM)).
-The SBOM is part of the version's permanent record; it is not
-regenerated on subsequent reads.
+An alias must point at a version that exists, never at a draft. After you delete an alias, everything that refers to it fails with `CS_NOT_FOUND`.
 
-### Content hash and re-publish
+Setting an alias to the version it already points at is safe and only updates its `updated_at_ms`. When several requests move the same alias at once, one of them wins, and `cs alias get` shows which.
 
-Sous does not deduplicate versions by sha. Publishing the same bytes
-from two drafts allocates two distinct version numbers, both pointing at
-the same canonical bundle. This is intentional: the version number is the
-operator-visible handle that ledger entries refer to, and collapsing
-identical bytes into one version would erase the audit distinction
-between two separate publish events.
+You cannot move several aliases in one operation. If you move `prod` and `staging` one after the other, they disagree for a short time.
 
-The bundle itself is stored under its sha, so versions of one function
-with identical bytes share it: the storage footprint counts the bytes
-once and the metadata twice.
+### When a move takes effect
 
-### Signed manifest
+A move is one write, so a call sees either the old version or the new one.
 
-When `plugins.signing.required` is true, a publish without an
-`X-CS-Signature` header fails with `CS_SIGNATURE_MISSING`. When the
-flag is false, the default, a publish without a signature succeeds and the
-`VersionRecord.Signature` field is left nil. Either way a header that
-is sent must verify, or the publish fails with `CS_SIGNATURE_INVALID`
-(`CS_SIGNATURE_KEY_NOT_FOUND` when the tenant has no key). The invoker treats
-`Signature == nil` as "this is a legacy or operator-opted-out
-version" and skips re-verification. See
-`internal/roles/invoker/signature.go` and
-[Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM).
+Each server process remembers where an alias points for `server.invocation_reads.cache_ttl_ms`, 1000 ms by default:
 
-## Alias semantics
+- The process that made the move uses the new version at once.
+- Other processes use it within that time.
 
-An alias is a single record that holds the version number it currently
-points at, plus the millis timestamp of the last update.
+If the control plane and the gateway run in separate processes, calls through the gateway can run the old version for up to a second after you move the alias. Runs that have already started finish on the version they started with.
 
-The `Alias` shape lives in `internal/domain/function.go`:
+## How Sous chooses the version of a call
 
-- `Alias` — the alias name (e.g. `prod`).
-- `Version` — the version number this alias currently resolves to.
-- `UpdatedAtMS` — the server-side time of the last `setAlias` call.
+A call names a version, an alias or both:
 
-### Mutable pointer
+1. If it names a version number, that version runs.
+2. If it names only an alias, the version the alias points at runs.
+3. If it names neither, it fails with `CS_VALIDATION_FAILED` (`either alias or version must be set`). There is no default alias.
 
-`setAlias` (`internal/roles/control/main.go`) accepts a `version` in the
-request body, verifies that the version exists, and writes the
-`AliasRecord` in a single write. Readers observe one of two
-states; there is no torn-write window. The HTTP invocation path
-(see [HTTP Invoke Path](Event-Sources-HTTP)) resolves the alias to a
-version on every request, so an alias move takes effect on the next
-request without any cache invalidation step. The invoker's bundle
-cache is keyed by the sha256 of the bundle, not by alias, so it needs
-no invalidation either.
+When the alias is resolved depends on the trigger:
 
-The alias write does not delete the prior target. The previous
-version remains addressable by its integer version number and by any
-other alias that still points at it.
+| Trigger | The alias is resolved |
+|---|---|
+| HTTP request, API call (also with `--async`), Cadence activity | When Sous receives the call |
+| Schedule tick, subscription message | When the invoker takes it from the queue |
 
-### Atomic update
+A schedule bound to an alias therefore runs the version the alias points at when the tick runs.
 
-A multi-alias rollout (e.g. promoting both `prod` and `staging` at
-once) is two distinct `PUT /aliases/...` calls. There is no operation
-that moves several aliases at once; an operator who needs simultaneous
-moves should script them and accept that there is a short window where
-the two aliases disagree.
+## Who can publish and promote
 
-### Snapshot for audit
+Each step needs its own action, so you can give them to different people:
 
-Every `setAlias` call writes a structured audit entry via
-`auditAfterCommit`. The audit record carries the principal, the
-target alias, the new version number, and the request ID; see
-[ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the schema. The same mechanism
-captures `function.draft.upload` and `function.publish`, so a
-complete reconstruction of "who put which bytes behind which alias
-when" is always one audit query away. Prior versions are recovered
-by walking the alias-write history rather than read from a
-denormalised "previous_version" field on each event.
+| Action | Allows |
+|---|---|
+| `cs:function:draft:upload` | Uploading a draft |
+| `cs:function:publish` | Publishing a draft as a version |
+| `cs:function:alias:set` | Moving an alias |
+| `cs:function:alias:delete` | Deleting an alias |
+
+[Tikti IAM](Enabled-Services-Tikti-IAM#authorization) explains how to grant actions.
 
 ## Promotion patterns
 
-Sous does not impose a promotion topology — alias names are tenant
-chosen, and the platform simply moves pointers. Three patterns are
-common.
+Sous does not prescribe a release process. These three are common.
 
-### Straight staging-to-prod
+### Staging, then production
 
-The simplest topology has two aliases:
+1. Publish with `--alias staging`.
+2. Test through `staging`.
+3. Point `prod` at the same version with `cs alias set`.
 
-- `staging` — pointed at the most recently published version.
-- `prod` — pointed at the version the team has approved for live
-  traffic.
+[Promote Through Aliases](Tutorial-Promote-Through-Aliases) is a full example.
 
-A publish updates `staging` (the publisher passes `alias: "staging"`
-to the publish body, or `--alias staging` to `cs publish`, which
-causes the control plane to set the alias once the version exists). A
-manual promotion is a separate `PUT /aliases/prod` call that names the
-version `staging` currently resolves to; with the CLI it is
-`cs alias set <name> prod <n>`. `GET .../aliases` lists the
-version each alias points at, a page at a time, and `GET .../versions`
-the versions a promotion can name. Traffic flips on the next invocation.
+### Canary
 
-### Canary by alias mirroring
+1. Publish the new version, and point `canary` at it.
+2. Send a small share of the calls to `canary`.
+3. When the new version has proved itself, point `prod` at it.
 
-A canary alias is a second pointer at the same version family. A
-team that wants 0 % → 5 % → 100 % rollout can:
+Sous does not split traffic between aliases. The split in step 2 must happen in your client, or in a load balancer in front of the gateway.
 
-1. Publish v(N+1) and let `staging` follow it.
-2. Set `canary` to v(N+1) but route only a small fraction of traffic
-   through `canary` from the gateway side (out-of-band traffic
-   shifting in the calling client, the [HTTP Invoke Path](Event-Sources-HTTP)
-   front door, or an external load balancer).
-3. After observation, set `prod` to v(N+1).
+### One alias per region
 
-In v0.1 the platform itself does not split traffic between aliases.
-Splitting lives at the caller — the gateway, an external router, or
-a client library. The control plane's contribution is that
-each alias is one atomic write; the canary alias can be moved
-independently of `prod`.
+Use names such as `prod-us` and `prod-eu`, and have the callers of each region use their alias. You can then roll back one region alone. To Sous these are ordinary aliases.
 
-### Per-region aliases
+## Roll back
 
-Operators with a multi-region footprint sometimes carry one alias
-per region (`prod-us`, `prod-eu`) so a region-local incident can be
-contained by moving a single alias back. The platform treats this as
-a naming convention; nothing else changes.
+1. Find the last good version. `cs activation list --function reconcile` shows the version of each run, and `cs audit list --action function.alias.set` shows the past moves.
+2. Move the alias back, to the previous version or to one you name:
 
-## Rollback
+   ```bash
+   cs fn rollback reconcile --alias prod
+   cs fn rollback reconcile --alias prod --to 5
+   ```
 
-Rollback is "point the alias back". The control plane records every
-version's metadata indefinitely, so a rollback target older than the
-current pointer is always available. A signed version keeps verifying
-after a key rotation, with the key it was signed with.
+   Without `--to`, the command chooses the newest version older than the current one. That is not always the version the alias pointed at before.
+3. Call the function, then check `resolved_version` in its activation:
 
-The flow:
+   ```bash
+   cs invoke reconcile@prod
+   cs activation get <activation_id> -o json
+   ```
 
-1. Identify the last-known-good version number from
-   [Observability](Operators-Observability), the activation log, or the audit
-   trail.
-2. `PUT /aliases/prod` with that version number
-   (`cs alias set <name> prod <n>`).
-3. Verify that a synthetic invocation ran the rolled-back version: the
-   invoke answer does not name the version, but its activation does
-   (`resolved_version` in `GET /v1/tenants/{tenant}/activations/{id}`;
-   see [REST API](Developers-REST-API)).
+A signed version still verifies after you rotate the signing key. If you revoked the key that signed it, the version does not run, and you cannot roll back to it. See [Revoke a key](Managing-Functions-Signing-and-SBOM#revoke-a-key).
 
-Rollback is identical to a forward promotion in mechanism; only the
-direction of the pointer move differs. The audit ledger does not
-distinguish "promotion" from "rollback" — both are
-`function.alias.set` events. Triage tools infer the direction by
-comparing the new version number to the previous one.
+## What the audit history records
 
-There is no draft rehydration: an alias cannot be pointed at a draft.
-A rollback must target an already-published version. This avoids the
-"production is now serving unsigned, unvetted bytes" failure mode.
+| Event | Written when | Detail |
+|---|---|---|
+| `function.draft.upload` | A draft is uploaded | The draft |
+| `function.publish` | A version is published | `sha256`, `draft_id` and the `alias` it moved, if any |
+| `function.alias.set` | An alias is moved on its own | The new `version` |
+| `function.alias.delete` | An alias is deleted | |
 
-## Concurrency and idempotency
+Each event names who did it and carries the request ID. To reconstruct what an alias pointed at over time, read both `function.alias.set` and the `function.publish` events that name the alias. The events do not hold the previous version, and a rollback looks the same as a promotion. See [Audit](Enabled-Services-ledgerDB-Audit).
 
-Three of the lifecycle handlers carry explicit idempotency guarantees.
+## Next steps
 
-`Service.Create` in `internal/app/functions/create.go` makes
-`POST /functions` safe to retry: a second create of the same logical
-function (same tenant, namespace, name, runtime, entry, handler) is a
-no-op that returns the existing record. A second create with
-conflicting identity fails with `CS_ALREADY_EXISTS` so a buggy
-client cannot accidentally rewire an existing function under a
-different runtime.
-
-`publishVersion` is idempotent at the granularity of the
-`draft_id`. A draft keeps the version number it was given, so a publish
-that failed halfway can be repeated and never creates a second version.
-Once it has succeeded, the handler marks the draft `Consumed=true`, and
-another publish of it fails with `CS_VALIDATION_FAILED` ("draft already
-consumed"). Producing a second version of the same bytes requires a
-fresh draft upload.
-
-`setAlias` accepts any version-existing target and is naturally
-idempotent at the alias-name granularity: a repeated `PUT` with the
-same `(alias, version)` pair writes the same value again. The
-`updated_at_ms` advances on every write; everything else stays put.
-
-Concurrent `setAlias` calls on the same alias name take effect one after
-the other, and the last one wins. The alias list shows the result; the
-audit ledger records each call separately.
-
-## How invocations resolve a reference
-
-A caller invokes a function by reference — either a numeric
-`version` or an alias name; see [REST API](Developers-REST-API). The resolution
-happens in `store.ResolveVersion`. For a caller that waits, the role
-that takes the call resolves the reference once (`invokeAPI` in
-`internal/roles/control/main.go`, `invokeHTTP` in
-`internal/roles/gateway/main.go`, the Cadence poller for an activity)
-and hands the invoker the version number. A tick of a schedule and a
-message of a subscription are resolved when the invoker takes them
-from the queue, so a schedule bound to an alias runs the version the
-alias names at that moment.
-
-Resolution order:
-
-1. If the request supplies an explicit `version`, that wins.
-2. Else if the request supplies an `alias`, the platform reads the
-   alias record and uses its current version.
-3. Else the request is rejected with `CS_VALIDATION_FAILED` ("either
-   alias or version must be set"). There is no implicit fallback
-   alias in v0.1; callers must name a reference explicitly.
-
-There is no client-side caching of alias → version inside the
-platform's invocation path. An alias move is observed by the very
-next request that references the alias.
-
-## State-machine reference
-
-For the precise textual statement of every entity's state machine,
-see [Reference: Entity State Machines](Reference-Entity-State-Machines).
-
-## Cross-references
-
-- [Managing Functions: Packages](Managing-Functions-Packages) for
-  the bundle shape and the publish-time hash.
-- [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM)
-  for the signature envelope on every immutable version.
-- [REST API](Developers-REST-API) for the wire-level endpoints
-  (`/draft`, `/versions`, `/aliases/{name}`).
-- [CLI](Developers-CLI) for the `cs` tooling that wraps the above.
-- [HTTP Invoke Path](Event-Sources-HTTP) for how an alias resolves at
-  request time.
-- [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the audit-trail shape produced
-  by every lifecycle mutation.
-- [Use Cases: Local Dev, Publish, Promote](Tutorial-Local-Dev-to-Publish)
-  for an end-to-end walkthrough of the lifecycle in practice.
+- [Local Dev to Publish](Tutorial-Local-Dev-to-Publish): the whole path from code to production.
+- [Packages](Managing-Functions-Packages): what goes into a version.
+- [Signing and SBOM](Managing-Functions-Signing-and-SBOM): sign versions and list their content.
+- [REST API](Developers-REST-API) and [CLI](Developers-CLI): every route and command.

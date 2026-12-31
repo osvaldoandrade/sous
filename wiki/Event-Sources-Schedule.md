@@ -1,33 +1,92 @@
 # Event Sources: Schedule
 
-A schedule turns wall-clock time into invocations. It is one of the four first-class event sources of Sous, alongside HTTP, Cadence, and codeQ subscriptions. Sous has no scheduler process of its own: the ticks of a schedule are produced by codeQ's cron, and the invoker (the `invoker` role of `cs-server`) takes each tick from the queue and runs the function for it. The control plane (the `control` role) stores the schedule and keeps the rule on codeQ in line with the record.
+A **schedule** runs a function at an interval ("every 30 seconds") or on a cron rule ("at 03:00 in São Paulo"). Use one for periodic work that nobody waits for: reconciliation, exports, nightly reports.
 
-A schedule is either an interval ("every 30 seconds") or a cron expression with a timezone. Intervals match the reconciliation loops of agent automation: reconcilers, drift detectors, and steady-state probes want "every 30 seconds, forever" and do not want timezone-aware skips, DST shifts, or month-boundary surprises. Cron schedules, added in epic E4.01, cover the cases that need calendar alignment, such as nightly reports. The validator that gates the two kinds is `Validate` in `internal/app/schedules`.
+codeQ, the task queue Sous uses, puts a **tick** on a queue at each time of the rule. An invoker takes the tick and runs the function. There is no scheduler process.
 
-Because codeQ produces the ticks, they do not depend on Sous being up. Ticks produced while no invoker runs wait on the queue and run when one is back. Delivery of a tick is at least once, and the activation ID of a tick follows from the tick, so a tick that codeQ delivers a second time continues its own invocation instead of starting another.
+## Before you start
 
-## Schedule model
+- A running Sous and a session of the CLI. See [Getting Started](Developers-Getting-Started).
+- Your token needs the action `cs:schedule:create`.
 
-A schedule is a tenant-scoped record of shape `(tenant, namespace, name, every_seconds, overlap_policy, ref, payload, enabled)`, with a small set of optional cron extensions. The Go definition is `Schedule` in `internal/domain/schedule.go`.
+## Create a schedule
 
-Field by field:
+1. Create a function from the template for schedules. A function from the default template, `http-handler`, fails on a tick with `WRONG_TRIGGER`.
 
-- `tenant` and `namespace` partition the schedule. Names are unique inside a `(tenant, namespace)` pair. Tenants cannot create schedules in other tenants; the control plane derives the tenant from the bearer principal, not from the request body.
-- `name` is the operator-chosen handle. It follows the rule of function names, `[a-z][a-z0-9_-]{2,63}`; any other name is refused with `400 CS_VALIDATION_NAME_INVALID`. Deleting a schedule that does not exist returns `404 CS_NOT_FOUND`.
-- `every_seconds` is the tick interval for interval schedules. The validator constrains it to `[1, 86400]`.
-- `overlap_policy` is one of `skip`, `queue`, or `parallel`. Defaults to `skip` when omitted. See "Overlap policies" below for the semantics.
-- `ref` is a `ScheduleRef` of shape `(function, alias?, version?)`. The reference resolves to a concrete numeric version when a tick is handled, not at schedule-create time, so a promotion of an alias takes effect on the next tick without rewriting the schedule.
-- `payload` is a static JSON value (`any` in Go) that becomes the function's `event` on every tick.
-- `enabled` is `true` on every schedule the API creates. A record with `enabled: false` has its rule paused on codeQ, and a tick of it that still arrives is answered as skipped. No REST endpoint changes the field: an update keeps it as it is.
+   ```bash
+   cs fn init nightly --template scheduled-job
+   ```
 
-Optional cron extensions, added in E4.01 and append-at-bottom so prior records round-trip unchanged:
+2. Publish it, and let schedules run it:
 
-- `kind` is `"interval"` (default) or `"cron"`.
-- `cron` is a 5-field expression (minute, hour, day-of-month, month, day-of-week) or one of the macros `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, `@hourly`.
-- `tz` is an IANA timezone (e.g. `America/Sao_Paulo`). Defaults to `UTC`.
-- `jitter_ms` delays every tick of the schedule by a fixed offset in `[0, jitter_ms)` derived from `fnv64a(tenant|namespace|name)`, so that schedules with the same rule do not all start at once. Capped at one hour.
+   ```bash
+   cs fn deploy nightly --alias prod --invoke-schedule-roles role:worker
+   ```
 
-A worked interval schedule:
+3. Create the schedule:
+
+   ```bash
+   cs schedule create nightly-run --every 30s --function nightly@prod
+   ```
+
+4. Wait for the first tick, then list the runs:
+
+   ```bash
+   cs activation list --function nightly
+   ```
+
+   Each run appears with the trigger `schedule`. Read its log with `cs logs <activation_id>`.
+
+The first tick comes at the first time of the rule, not when you create the schedule. To stop it, run `cs schedule delete nightly-run`.
+
+## Choose an interval or a cron rule
+
+| | Interval | Cron |
+|---|---|---|
+| Use it for | Work that repeats steadily, and anything more often than once a minute | Work at a time of day, week or month |
+| Flags | `--every 30s`, `--every 5m`, or a number of seconds | `--cron '0 3 * * *'`, and `--tz America/Sao_Paulo` |
+| Range | 1 second to 24 hours | Once a minute at most |
+| Time zone | None | An IANA name. `UTC` by default |
+
+You give one or the other, never both. For a run at a fixed time each day, use cron: it follows the time zone and its daylight saving changes.
+
+A cron rule has five fields: minute, hour, day of month, month, day of week. Sunday is `0` or `7`. Six fields, for seconds, are refused.
+
+| Rule | Runs |
+|---|---|
+| `*/5 * * * *` | Every five minutes |
+| `*/15 * * * *` | At `:00`, `:15`, `:30` and `:45` |
+| `0 9-17 * * 1-5` | Every hour from 09:00 to 17:00, Monday to Friday |
+| `0 3 1 * *` | At 03:00 on the first day of each month |
+| `0 0 * * 0` | At midnight on Sunday |
+
+These macros work too: `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight` and `@hourly`. `@daily` is `0 0 * * *`.
+
+## Let schedules run the function
+
+A schedule runs the function as the service principal `sp:cs-scheduler`, not as you. The principal has two roles, `role:worker` and `sp:cs-scheduler`. The version must list at least one of them in `authz.invoke_schedule_roles`, which you set at publish with `--invoke-schedule-roles`. Either one has the same effect. The list is empty by default, and then every tick is skipped.
+
+This list covers schedules only. It does not let anyone call the function over HTTP or from Cadence.
+
+You can create a schedule for a version that does not allow it. The schedule exists, but the function never runs. The person who publishes the function decides, not the person who creates the schedule.
+
+## Fields of a schedule
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | Required | A lowercase letter, then 2 to 63 lowercase letters, digits, `_` or `-`. Unique in the namespace |
+| `kind` | string | `cron` if `cron` is set, otherwise `interval` | `interval` or `cron` |
+| `every_seconds` | integer | | The interval, 1 to 86,400 |
+| `cron` | string | | The cron rule |
+| `tz` | string | `UTC` | The time zone of the cron rule |
+| `ref` | object | Required | `function`, and `alias` or `version`. With both, the version wins |
+| `payload` | any JSON | `null` | The function's event at every tick |
+| `overlap_policy` | string | `skip` | `skip`, `queue` or `parallel`. See [Overlap](#when-a-run-is-still-going-on) |
+| `jitter_ms` | integer | `0` | Upper bound of a delay, 0 to 3,600,000. See [below](#spread-schedules-with-jitter) |
+
+Sous adds `tenant`, `namespace`, `enabled` and `created_at_ms`. `enabled` is always `true` for a schedule you create, and no route changes it. The tenant comes from the path and must be your token's.
+
+An interval schedule:
 
 ```json
 {
@@ -39,7 +98,7 @@ A worked interval schedule:
 }
 ```
 
-A worked cron schedule:
+A cron schedule:
 
 ```json
 {
@@ -53,109 +112,153 @@ A worked cron schedule:
 }
 ```
 
-The `ref` resolves to an alias or version when the tick is handled. If a schedule targets `reconcile@prod` and the `prod` alias moves from version 17 to version 18, the next tick runs version 18; in-flight invocations of version 17 are unaffected. If a schedule pins an explicit `version: 17`, every tick runs version 17 (until the schedule is updated to another reference). This late binding is intentional: operators promote aliases and the schedule follows.
+> **Note:** Always give `ref` an alias or a version. The control plane accepts a schedule without either, but its ticks fail and never run the function. The CLI refuses it.
 
-The `payload` is static. There is no template interpolation, no `{{now}}` substitution, no per-tick computed body. Functions that need per-tick state keep it with `cs.kv`. A function that wants the current wall-clock time reads it inside the function body; the tick does not carry it. This keeps schedules pure data: two schedules with identical specs produce identical events on every tick, which makes recorded-and-replayed testing tractable.
+### Alias or version
 
-### Validation rules
+The `ref` is resolved at each tick. With an alias, the next tick after you move the alias runs the new version, and a run in progress finishes on the old one. Moving it back works the same way. An invoker in another process may take up to a second to see the move ([details](Programming-Model-Functions#lifecycle-draft-version-alias)). With a version, every tick runs that version.
 
-The control plane rejects malformed create and update requests with `CS_VALIDATION_FAILED` (HTTP 400). The validator is `Validate` in `internal/app/schedules`, and an update is held to the same rules as a create. The rules in summary:
+### The payload is fixed
 
-- `name` length is `[3, 64]` after trimming surrounding whitespace.
-- `kind` is `"interval"`, `"cron"`, or empty. Empty defaults to `cron` if `cron` is set, otherwise `interval`.
-- For `kind=interval`, `every_seconds` is in `[1, 86400]`. Operators wanting daily ticks at a fixed time of day should use `kind=cron` with `@daily`, which honors timezone and DST.
-- For `kind=cron`, the expression must parse via `internal/scheduler/cron.go` (`ValidateCron`) and the timezone (default `UTC`) must load via `time.LoadLocation`.
-- `cron` and `every_seconds` are mutually exclusive. Supplying both returns `CS_VALIDATION_FAILED`.
-- `jitter_ms` is in `[0, 3_600_000]`.
-- `overlap_policy` is `skip`, `queue`, or `parallel`. Empty defaults to `skip`.
-- `ref.function` is non-empty and at most 64 characters. `ref.alias`, when given, must be a valid alias name, and `ref.version` must not be negative. A version greater than zero takes precedence over the alias when the tick is handled.
+Every tick sends the same `payload`, with no templates or substitution. A function that needs the time reads it itself, and one that needs state between ticks uses `cs.kv`. Set the payload with `--payload <file>` or `--data '<json>'`.
 
-A request that passes these checks is then put to codeQ, which is the judge of the rule. A rule that codeQ refuses is also answered `400 CS_VALIDATION_FAILED`, with codeQ's reason in the message, and nothing is stored.
+### Spread schedules with jitter
 
-## Tick generation
+`jitter_ms` (`--jitter 5s`) delays each tick so that schedules with the same rule do not all start together. The delay is between zero and the bound, and is always the same for one schedule. It is computed from the tenant, namespace and name.
 
-Creating a schedule registers a rule with codeQ's cron (`PUT /v1/codeq/admin/schedules/{name}`) on the installation's own tenant. At every slot of the rule codeQ puts one message, a tick, on the installation's schedule topic (`plugins.messaging.codeq.topics.schedule`, default `cs.schedule`). The translation of a record into a rule is `RuleOf` in `internal/scheduler/queue.go`, which the control plane puts on codeQ with the schedule's tick as the message (`brokerSchedule` in `internal/roles/control/schedules.go`):
+## Change or delete a schedule
 
-- An interval schedule becomes the rule `@every <n>s`.
-- A cron schedule passes its expression and its timezone through unchanged.
-- The name of the rule on codeQ is `cs-` followed by 40 hexadecimal characters, a digest of the tenant, the namespace and the schedule's name. Rule names on codeQ are shared by the whole installation and shorter than Sous allows, which is why the name is a digest.
-- The tick names the schedule (`tenant`, `namespace`, `name`) and nothing else. What runs is read when the tick is handled, so a schedule that was updated in between runs as it is now.
+`cs schedule update` replaces the schedule. It takes the flags of `cs schedule create`:
 
-The first tick of a new schedule comes at the first slot of its rule, not at the moment the schedule is created. An interval schedule of 30 seconds does not run once at creation; a cron schedule runs for the first time at its next matching minute.
+```bash
+cs schedule update nightly-run --function nightly@prod --cron '*/5 9-17 * * 1-5' --tz America/Sao_Paulo
+```
 
-Updating a schedule replaces its rule on codeQ. When the update changes the rule (the interval, the cron expression or its timezone), codeQ starts over from it: the slot the old rule was waiting for is dropped, and the next tick comes at the first slot of the new rule after the change. An update that leaves the rule as it is, and changes only the function, the payload, the jitter or the overlap policy, does not move the next tick.
+> **Note:** An update is a replacement, not a patch. A flag or field you leave out goes back to its default, the payload included.
 
-The invoker consumes the schedule topic. Each invoker process takes ticks with up to four consumers (fewer when `cs_invoker_pool.workers.threads` is below four), and a consumer holds one tick until its function has returned. For each tick the invoker does the following (`runScheduleTick` in `internal/roles/invoker/schedules.go`):
+- The name, the creation time and `enabled` stay. To rename a schedule, delete it and create another.
+- If the interval, the cron rule or the time zone changes, the pending tick is dropped. The next one comes at the first time of the new rule.
+- If only the function, payload, jitter or overlap policy changes, the next tick does not move.
+- A tick that waits on the queue runs the schedule as it is when the tick is taken.
 
-1. It reads the schedule's record. If the record is gone, the schedule was deleted: the invoker removes the rule from codeQ and answers the tick as skipped. If the record is disabled, the tick is answered as skipped.
-2. It waits out the schedule's jitter. A wait of a second or more is spent on the queue: the tick is returned once and comes back after the wait. A shorter wait is spent in the invoker.
-3. It resolves `ref` to a version. A function, alias or version that does not exist fails the tick.
-4. It checks the version's `authz.invoke_schedule_roles` against the scheduler principal (see "Identity at fire time"). A version that does not let schedules invoke it gets the tick answered as skipped.
-5. For `overlap_policy: skip` it checks whether the previous tick of the schedule is still running (see "Overlap policies").
-6. It runs the function and answers the tick on codeQ with the outcome.
+`cs schedule delete <name>` stops the ticks. If codeQ cannot be reached at that moment, the delete still succeeds, and Sous removes the rule from codeQ later.
 
-A tick that will not run is answered, not failed: its answer on codeQ is an object `{"skipped": "<reason>"}`. Nothing is wrong with the queue's message in that case, so codeQ does not deliver it again.
+## API routes
 
-While the function runs, the invoker renews the lease of the tick on codeQ, so a function that runs longer than the lease (60 seconds) still runs once.
+All paths start with `/v1/tenants/{tenant}/namespaces/{namespace}`.
 
-### Invocation envelope
+| Action | Route | Action the token needs | Success |
+|---|---|---|---|
+| Create | `POST /schedules` | `cs:schedule:create` | `201` and the schedule |
+| List | `GET /schedules?limit=&cursor=` | `cs:schedule:read` | `200` and a page, by name |
+| Read | `GET /schedules/{name}` | `cs:schedule:read` | `200` and the schedule |
+| Update | `PUT /schedules/{name}` | `cs:schedule:update` | `200` and the schedule |
+| Delete | `DELETE /schedules/{name}` | `cs:schedule:delete` | `204` |
 
-Each tick that runs produces one `InvocationRequest`, built in `runScheduleTick`. Its fields:
+The body of an update is that of a create, without `name`:
 
-- `activation_id` is a UUID derived from the tenant, the namespace, the schedule's name and the ID of the tick on codeQ. The same tick always gives the same activation ID.
-- `request_id` is `req_` followed by a UUID derived from the activation ID.
-- `tenant`, `namespace` are copied from the schedule record.
-- `ref` is the resolved FunctionRef with the alias preserved and `version` set to the concrete integer resolved for this tick.
-- `trigger.type` is the literal string `"schedule"`.
-- `trigger.source` is a map with `schedule_name`, `tick_id` (the ID of the tick on codeQ) and `attempt` (1 for the first attempt). An attempt after the first also carries `retry_of`, the activation ID of the first attempt. There is no `tick_seq`.
-- `principal` is the system principal `sp:cs-scheduler` (see "Identity at fire time").
-- `deadline_ms` is the moment the function starts plus `version.config.timeout_ms`. A tick gets its whole timeout from the moment it starts, however long it waited on the queue.
-- `event` is the schedule's static `payload`, unmodified.
+```bash
+curl -X PUT \
+  -H "Authorization: Bearer $(cs auth token)" \
+  -H "Content-Type: application/json" \
+  -d '{"cron": "*/5 9-17 * * 1-5", "tz": "America/Sao_Paulo", "ref": {"function": "nightly", "alias": "prod"}}' \
+  "<api-url>/v1/tenants/<tenant>/namespaces/default/schedules/nightly-run"
+```
 
-The request has the same shape as the ones the HTTP gateway and the Cadence poller build; only the `trigger` and the principal differ. A function reads `trigger.source` as `ctx.trigger.source`, on every runtime.
+| Error | Cause |
+|---|---|
+| `400 CS_VALIDATION_NAME_INVALID` | The name breaks the rule for names |
+| `400 CS_VALIDATION_FAILED` | A field is out of range, both `cron` and `every_seconds` are set, or codeQ refused the rule |
+| `404 CS_NOT_FOUND` | No schedule has the name. An update never creates one |
+| `409 CS_ALREADY_EXISTS` | A create used a name that is taken. The existing schedule stays as it is |
+| `503 CS_CODEQ_UNAVAILABLE` | codeQ does not let Sous manage schedules. See [Troubleshooting](#troubleshooting) |
 
-## Overlap policies
+No route runs a schedule on demand. To run the function now, use `cs invoke`. The [REST API](Developers-REST-API) covers authentication and [pagination](Developers-REST-API#32-pagination-model).
 
-A schedule's `overlap_policy` controls what happens when a tick arrives while a prior invocation of the same schedule is still running. Three values are accepted, validated at create time.
+## When a run is still going on
 
-### skip
+`overlap_policy` decides what a tick does while an earlier run of the same schedule has not finished.
 
-`skip` is the conservative default. It is decided when a tick is taken from the queue: if the previous tick of the schedule is still running, this one is answered as skipped and the function does not run for it. Once the running tick has finished, the next tick runs normally.
+| Policy | What happens | Use it when |
+|---|---|---|
+| `skip` (default) | The tick is skipped. The first tick after the run ends starts the next one | Two runs must not overlap, and a missed run does no harm |
+| `queue`, `parallel` | Every tick runs, next to the earlier one if there is room | Every tick must run |
 
-`skip` is the right policy for reconcilers and idempotent long-running probes. If a drift-check function occasionally takes 90 seconds and the schedule runs every 30 seconds, `skip` ensures the system never runs two concurrent drift-checks; the ticks that arrive in the meantime are skipped, and the first tick after the run has finished starts the next one. The tradeoff is that a slow function effectively lowers its own tick rate.
+`queue` and `parallel` behave the same today.
 
-### queue and parallel
+With either, the version's `maxConcurrency` limits how many run at once in one invoker process. A tick without a place goes back to the queue and returns after a pause that doubles from about a second up to five minutes. With `maxConcurrency` 1, ticks run one at a time in each invoker process, but not necessarily in order. If the function is always slower than the rule, ticks pile up on the queue.
 
-For `queue` and `parallel` the invoker runs every tick and makes no overlap check of its own. How many ticks of the schedule run at once is then bounded by the `max_concurrency` of the function's version: a tick that finds all places taken goes back to the queue and comes again after a pause that doubles from about a second up to five minutes. With `max_concurrency: 1` the ticks run one after the other. codeQ does not guarantee that waiting ticks run in the order of their slots; `trigger.source.tick_id` tells them apart.
+With `skip`, a slow function runs less often than its rule: at 90 seconds per run and a tick every 30 seconds, the ticks in between are skipped.
 
-Use these policies when every tick must run eventually and dropping one is not acceptable. If the function is permanently slower than the tick rate, ticks pile up on the queue.
+`skip` works with a mark that the invoker sets before the run and removes after it. If the invoker dies during a run, the mark expires `timeoutMs` plus five seconds after it was set, and ticks run again.
 
-The invoker treats the two values alike. The policy that a schedule was created with is kept on its record.
+## What the function receives
 
-## The running mark
+The event is the schedule's `payload`. The rest is in `ctx`:
 
-The overlap check of `skip` uses one record per schedule that names the tick in progress. `BeginScheduleRun` and `EndScheduleRun` in the persistence interface (`internal/plugins/persistence/persistence.go`) write and remove it.
+| Field | Value |
+|---|---|
+| `ctx.trigger.type` | `schedule` |
+| `ctx.trigger.source.schedule_name` | The schedule's name |
+| `ctx.trigger.source.tick_id` | The ID of the tick on codeQ. It does not give an order |
+| `ctx.trigger.source.attempt` | `1` for the first attempt |
+| `ctx.trigger.source.retry_of` | From the second attempt on, the activation ID of the first |
+| `ctx.principal.sub` | `sp:cs-scheduler` |
+| `ctx.deadline_ms` | The start of the run plus the version's timeout. Time spent on the queue does not count |
 
-1. Before the function runs, the invoker sets the mark for this tick, with a lifetime of the version's `timeout_ms` plus five seconds. If the mark of another tick is there, the tick is answered as skipped.
-2. When the function has returned, the invoker removes the mark. It removes only the mark of its own tick.
-3. If the invoker dies while the function runs, the mark expires after its lifetime and ticks run again. The lifetime keeps one lost run from silencing a schedule for good.
+The activation ID follows from the schedule and the tick. If codeQ delivers a tick again after its run has finished, the function does not run again. See [Idempotency](Programming-Model-Triggers-and-Schedules#idempotency).
 
-Deleting a schedule removes its record and its mark in one step.
+## Failures and missed ticks
 
-## Reconciliation
+**The function fails.** The tick is retried only if the installation's [retry policy](Managing-Functions-Retries), `cs_invoker_pool.retry`, allows it. By default it does not. Each attempt is its own activation. After the last one, the tick goes to the dead-letter queue. The next tick of the schedule comes as usual. With `skip`, it may run while the failed one waits for its retry.
 
-The handlers tell codeQ at once when a schedule is created, updated or deleted. In addition, the control plane compares the records with the rules on codeQ when it starts and then once a minute (`reconcileSchedules` in `internal/roles/control/schedules.go`). The records are the truth and the rules follow them:
+**The function, alias or version does not exist.** The tick fails. No activation is recorded.
 
-- A schedule on record without a rule on codeQ gets one. A rule whose expression, timezone or paused state differs from the record is corrected. So is a rule whose ticks codeQ may deliver more or less often than Sous asks for now, as one that an older version registered: it is registered again, which leaves its next slot where it was.
-- A rule that carries a Sous name and has no record is removed.
+**Storage does not respond.** The tick goes back to the queue and returns after 1 second, then after longer waits up to 5 minutes. This does not count as an attempt. After 20 deliveries codeQ moves the tick to its dead-letter queue.
 
-This repairs what a failed call left behind: a rule that a delete could not remove, and the rule of a create or an update whose record was not stored. When the storage refuses the record, because the name was taken or the schedule was deleted or changed meanwhile, the handler puts codeQ back in line itself. When the storage fails, the handler leaves the rule, since the record may have been stored all the same, and the reconciliation settles it. Before it corrects a rule, a round reads the record again, so that it follows a schedule that was changed or deleted while the round ran. It is also what moves the schedules of an installation that ran the old scheduler: after the upgrade their rules appear on codeQ within a minute of the control plane starting. See [Migrations](Operators-Migrations), section "One server binary, direct invocation and schedules on codeQ".
+**Sous was down.** codeQ continued to produce ticks. They wait on the queue and run when an invoker is back, one run per missed time. A `skip` schedule skips those that arrive while another runs.
 
-When codeQ cannot be brought in line, the control plane logs one warning (`cannot bring the schedules of the queue in line with the records, retrying`) and tries again at the next round. It logs once more when the rules are in line again.
+**codeQ was down.** No ticks were produced. When it is back, codeQ fires one tick for all the missed times and continues with the next one.
 
-### Configuration
+If you need durable timers, or exactly one run for each time, use a [Cadence workflow](Programming-Model-Workflows).
 
-Three parts of the configuration concern schedules (`internal/config`):
+## How it works
+
+```mermaid
+sequenceDiagram
+  participant U as You
+  participant C as Control plane
+  participant K as CefasDB
+  participant Q as codeQ
+  participant I as Invoker
+
+  U->>C: create the schedule
+  C->>Q: register the rule
+  C->>K: store the schedule
+  loop at each time of the rule
+    Q->>Q: put a tick on cs.schedule
+    I->>Q: take the tick
+    I->>K: read the schedule and the version
+    alt deleted, disabled, not allowed, or still running (skip)
+      I->>Q: answer: skipped
+    else
+      I->>I: run the function
+      I->>K: record the activation
+      I->>Q: answer: the outcome
+    end
+  end
+  loop at start, then every minute
+    C->>Q: compare the rules with the schedules and correct them
+  end
+```
+
+- **codeQ judges the rule.** The control plane registers it first. If codeQ refuses it, nothing is stored.
+- **The tick names the schedule and nothing else.** The invoker reads the schedule when it takes the tick.
+- **Names on codeQ.** A rule is called `cs-` and 40 hexadecimal characters, a digest of the tenant, namespace and name. An interval becomes `@every <n>s`.
+- **The stored schedules are the truth.** When it starts and then every minute, the control plane adds missing rules, corrects different ones and removes those without a schedule.
+- **Consumers.** Each invoker process handles up to four ticks at once, or fewer if `cs_invoker_pool.workers.threads` is below four. A long run holds its place, and the invoker keeps the tick's 60-second lease alive while it runs.
+
+## Configure the installation
 
 ```yaml
 plugins:
@@ -165,264 +268,67 @@ plugins:
         schedule: cs.schedule   # where codeQ puts the ticks; this is the default
 cs_invoker_pool:
   retry:
-    max_attempts: 1             # 1 means a failed tick is not repeated
+    max_attempts: 1             # 1 means a failed tick is not retried
 ```
 
-The installation's codeQ API key (`plugins.messaging.codeq.credential`) needs the scope `codeq:schedules:manage` besides the worker scopes: it opens the schedules of the key's tenant and no other administrative route of codeQ. A key with `codeq:admin`, which includes it, works too. Without either, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope. Tenants' own codeQ keys do not need it. The worker scopes are what lets the invoker take the ticks: a key without them, `codeq:admin` or not, keeps the schedules and runs none ([codeQ](Enabled-Services-codeQ#what-the-scopes-open)).
+The installation's codeQ API key (`plugins.messaging.codeq.credential`) needs:
 
-The settings under `cs_scheduler` (`tick_ms`, `max_catchup_ticks`, `leader_election`) belonged to the scheduler process that no longer exists. They are ignored; a configuration file that still has them loads.
+- **the scope `codeq:schedules:manage`**, or `codeq:admin`, to create schedules;
+- **the worker scopes**, to take the ticks. Without them schedules exist but nothing runs, even with `codeq:admin`.
 
-## Missed ticks and retries
+Tenants' own codeQ keys need neither. See [what the scopes open](Enabled-Services-codeQ#what-the-scopes-open).
 
-Who was down decides what happens to the ticks of that time.
+The settings under `cs_scheduler` are ignored. Remove them if your file still has them.
 
-- **Sous was down, codeQ was up.** codeQ kept producing ticks. They wait on the queue and run when an invoker is back, one invocation per missed slot. For a `skip` schedule, a waiting tick that is taken while another tick of the schedule runs is skipped.
-- **codeQ was down.** No ticks were produced. Slots missed in that time are not made up for one by one: codeQ fires one tick and resumes with the next slot.
+There is no limit on how many schedules a tenant creates. Many one-second schedules can overload codeQ.
 
-A tick whose function fails is repeated only if the installation's retry policy says so (`cs_invoker_pool.retry`; by default it does not). Each attempt is an activation of its own, and a tick that failed for good is answered on codeQ as failed and leaves a dead letter. The next tick of the schedule is independent of this. See [Retries and dead letters](Managing-Functions-Retries).
+## Monitor schedules
 
-A failure that is not the function's, such as storage that does not answer, does not count as an attempt. The tick returns to the queue and comes back after a wait that grows from 1 second up to 5 minutes.
+`cs_schedule_ticks_total{outcome}`, on `/metrics` of the invoker, counts ticks by what happened to them:
 
-Functions that need exactly-once-per-wall-clock-tick semantics should use Cadence workflows instead, which provide durable timers.
+| `outcome` | Meaning |
+|---|---|
+| `ran` | The function ran and succeeded |
+| `skipped` | The tick was answered without a run |
+| `failed` | The tick failed permanently |
+| `retry` | The tick went back to the queue: for a retry, for jitter, or because there was no room |
 
-There is no `POST /schedules/{name}:trigger` endpoint that fires a schedule on demand. To run the function now, invoke it directly.
+Ticks that went back because storage or codeQ did not respond are not counted.
 
-## Schedule CRUD
+`cs_invocations_total{trigger="schedule"}` and `cs_invocation_duration_seconds{trigger="schedule"}` count and time the runs. The Grafana dashboard `deploy/observability/control-plane.json` shows the ticks.
 
-The control plane exposes a small REST surface for schedule management. The routes are wired in `internal/roles/control/main.go`.
+Creating, updating and deleting a schedule write the audit events `schedule.create`, `schedule.update` and `schedule.delete`. Read them with `cs audit list --action schedule.create`. Ticks write none.
 
-| Action | Method | Path | Required principal action |
-| --- | --- | --- | --- |
-| Create | POST | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules` | `cs:schedule:create` |
-| List | GET | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules?limit=&cursor=` | `cs:schedule:read` |
-| Read | GET | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:read` |
-| Update | PUT | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:update` |
-| Delete | DELETE | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:delete` |
+See [Observability](Operators-Observability) for all metrics.
 
-Create takes a `CreateScheduleRequest` body. It first registers the rule on codeQ and then stores the record, and it returns the stored `ScheduleRecord` with status 201. List answers a page of the schedules of the namespace by name, `{"items": [...], "next_cursor": "..."}`, as every list of the API does ([REST API](Developers-REST-API#32-pagination-model)). Creating a schedule under a name that is taken returns 409 `CS_ALREADY_EXISTS` and leaves the schedule that has it as it is, as for subscriptions and worker bindings. The record is stored only while the name is free, so of creates of one name at the same time, one is stored.
+## Troubleshooting
 
-Update takes an `UpdateScheduleRequest` body, the body of a create without the name, and replaces the rule, the overlap policy, the reference and the payload of the schedule with it. It is a replacement, not a patch: a field the body leaves out takes its default, as on create. The name, `created_at_ms` and `enabled` stay. Like create, it first gives codeQ the rule, which codeQ may refuse with 400, and then stores the record; it returns the stored `ScheduleRecord` with status 200. A schedule that does not exist returns 404 `CS_NOT_FOUND`: an update never creates one. The record is written only while the schedule is still the one the update read, so an update that crosses a delete does not bring the schedule back: it returns 404, and removes the rule it gave codeQ. An update takes the action `cs:schedule:update`, which an installation grants like the other actions (see [Migrations](Operators-Migrations#changing-a-schedule-takes-a-new-action)).
+| Symptom | Cause | Fix |
+|---|---|---|
+| Create fails with `503 CS_CODEQ_UNAVAILABLE` and names `codeq:schedules:manage` | The installation's codeQ key has neither that scope nor `codeq:admin` | Issue a key that has it. For an old local stack, run `make stack-reset`, then `make stack-up` and `make stack-config` |
+| Create fails with `400 CS_VALIDATION_FAILED` | A field or the rule is not valid. If codeQ refused the rule, the message starts with "the schedule is not valid" | Correct what the message names |
+| Update fails with `403 CS_AUTHZ_DENIED` | Your token lacks `cs:schedule:update` | [Grant the action](Operators-Migrations#changing-a-schedule-takes-a-new-action). For an old local stack, run `make stack-reset`, then `make stack-up` |
+| The function did not run right after the create | The first tick comes at the first time of the rule | Wait for it |
+| The function never runs and `skipped` grows | The version does not list a role of `sp:cs-scheduler`, or an earlier run has not finished | Publish with `--invoke-schedule-roles role:worker` and move the alias, or look at the running activation |
+| `failed` grows | The function fails, or the function, alias or version does not exist | Run `cs activation list --function <name> --status error`, and check the alias with `cs alias list <name>` |
+| The runs fail with `WRONG_TRIGGER` | The function comes from the template `http-handler` | Start from `--template scheduled-job`, or accept the trigger `schedule` in the handler |
+| No outcome grows | No invoker runs, codeQ refuses its consumers, or the rule is not on codeQ | Look for `cannot consume topic cs.schedule` in the invoker's log, and for `cannot bring the schedules of the queue in line` in the control plane's |
+| A `skip` schedule is silent for a while | An earlier run is still going on, or its invoker died | Wait: the mark expires `timeoutMs` plus five seconds after the run started |
+| A cron schedule runs at the wrong time | `tz` is not the zone you expect | Check it with `cs schedule get <name> -o json` |
+| Many runs follow a downtime of Sous | The ticks waited on the queue | Expected. `skip` drops those that would overlap |
 
-Delete removes the record and the running mark and then the rule on codeQ. If codeQ cannot be told at that moment, the delete still succeeds: the next tick finds no record and removes the rule, and so does the reconciliation.
+## Not supported
 
-Get and list read the schedules of a namespace, and the audit history (`GET /v1/tenants/{tenant}/audit?action=schedule.create`, or `schedule.update`) shows which schedules were created and changed, and by whom.
+- Cron rules with seconds. Use an interval.
+- Pausing a schedule. Delete it and create it again.
+- Skipping holidays. Check the date in the function.
+- A rate limit across a tenant's schedules.
 
-The CLI maps onto the REST surface:
+The [Roadmap](Reference-Roadmap) lists what is planned.
 
-```
-cs schedule create <name> --function reconcile@prod (--every 30s | --cron <rule> [--tz <zone>]) [--overlap skip|queue|parallel] [--jitter 5s] [--payload payload.json] [--namespace default]
-cs schedule update <name> --function reconcile@prod (--every 30s | --cron <rule> [--tz <zone>]) [--overlap skip|queue|parallel] [--jitter 5s] [--payload payload.json] [--namespace default]
-cs schedule list|get|delete [<name>] [--namespace default]
-```
+## Next steps
 
-The CLI reads `--function` as `function@aliasOrVersion` and sends a `ref` with either `alias` or `version`, depending on whether the suffix is a number. `--every` takes a number of seconds or a duration such as `5m`; `--cron` makes a cron schedule instead; `--overlap` is `skip` by default. `cs schedule update` takes the flags of `cs schedule create` and replaces the schedule with what they say: a flag left out takes its default, as there.
-
-Cross-link: see [Developers: REST API](Developers-REST-API) for envelope conventions, error codes, and authentication headers.
-
-## Identity at fire time
-
-Every scheduled invocation carries a system principal, not the identity of the operator who created the schedule. The principal is defined in `internal/roles/invoker/schedules.go`:
-
-```go
-var schedulerPrincipal = api.Principal{
-    Sub:   "sp:cs-scheduler",
-    Roles: []string{"role:worker", "sp:cs-scheduler"},
-}
-```
-
-The `sp:` prefix denotes a service principal: a non-human identity managed by Sous, not by Tikti's user database. `sp:cs-scheduler` is the subject of every scheduled activation, regardless of the operator who created the schedule. The name is kept from the time when a scheduler process existed. This is deliberate: the schedule outlives the operator's session, and the function should authorize based on "a schedule is invoking me" rather than "alice@example.com is invoking me from three months ago".
-
-The function's published version controls who may invoke it on the schedule path via `authz.invoke_schedule_roles`, a per-version allowlist. Before running the function, the invoker calls `IntersectsRoles(meta.Config.Authz.InvokeScheduleRoles, schedulerPrincipal)`. If the principal's roles do not intersect the allowlist, the tick is answered as skipped: the schedule is valid, but the function's version does not let schedules invoke it.
-
-Common allowlist values:
-
-- `["role:worker"]` accepts any service principal that carries `role:worker`. The scheduler principal always does.
-- `["sp:cs-scheduler"]` accepts only the scheduler principal. Use it when a function should run on a schedule but not for other service principals (for example, not as a Cadence activity).
-- `[]` (empty) lets no principal in. No tick of any schedule runs the version.
-
-The schedule's IAM check is the function's lever, not the operator's. An operator who creates a schedule has `cs:schedule:create` against the namespace; whether a tick may run the function is governed by the function version's allowlist, which the function owner set at publish time. This separation lets a function owner refuse to run on schedule even if the namespace operator wires one up.
-
-Cross-link: see [Enabled Services: Tikti IAM](Enabled-Services-Tikti-IAM) for principal model, role conventions, and the `cs:schedule:*` action taxonomy.
-
-## Observability
-
-No process is dedicated to schedules, so there is no port of its own to scrape: nothing listens on `:8083` any more. The measurements of schedules are part of what every Sous process serves at `/metrics`.
-
-Metrics:
-
-- `cs_schedule_ticks_total{outcome}` counts the ticks an invoker took from the queue, by what became of them. `ran` is a tick whose function ran, `skipped` a tick that was answered without a run, `failed` a tick that failed for good, and `retry` a tick that was returned to the queue to come back later: for a retry of a failed attempt, for the wait of `jitter_ms`, or for want of room in the invoker. A tick that went back because storage or codeQ did not answer is not counted.
-- `cs_invocations_total{trigger="schedule"}` and `cs_invocation_duration_seconds{trigger="schedule"}` count and time the function runs themselves.
-
-The metrics of the former scheduler process are gone; [Migrations](Operators-Migrations#one-server-binary-direct-invocation-and-schedules-on-codeq) names them. The bundled Grafana dashboard `deploy/observability/control-plane.json` reads `cs_schedule_ticks_total`.
-
-Structured logs (JSON, one line per event):
-
-- The control plane (`"service":"cs-control"`) warns when it cannot bring the rules on codeQ in line with the records, and when codeQ still produces the ticks of a deleted schedule.
-- The invoker (`"service":"cs-invoker"`) warns when a failed attempt will be retried, when it cannot remove the rule of a deleted schedule, and when it cannot clear the running mark of a finished tick.
-
-Audit events are emitted by the control plane on `schedule.create`, `schedule.update` and `schedule.delete`. Ticks produce no audit events; the activation record of each run is the trail of a tick.
-
-Cross-link: see [Operators: Observability](Operators-Observability) for the full metric catalog, dashboard layout, and SLO definitions.
-
-### Troubleshooting
-
-Symptoms an operator may see, and where to look:
-
-- **Creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE`.** If the message names the scope `codeq:schedules:manage`, the installation's codeQ API key has neither that scope nor `codeq:admin`. Issue a key that has it; a local stack whose key was created without either needs `make stack-reset`.
-- **Creating a schedule fails with `400 CS_VALIDATION_FAILED` and the text "the schedule is not valid".** codeQ refused the rule, and the message goes on with codeQ's reason: for a rule with six fields, `invalid cron: expected exactly 5 fields, found 6`.
-- **Updating a schedule fails with `403 CS_AUTHZ_DENIED`.** The token lacks the action `cs:schedule:update`, which is newer than the other actions on schedules. Grant it as [Migrations](Operators-Migrations#changing-a-schedule-takes-a-new-action) says; a local stack created before it needs `make stack-reset` and `make stack-up`.
-- **A schedule never runs.** Look at `cs_schedule_ticks_total`. If `skipped` grows, the version's `authz.invoke_schedule_roles` rejects the scheduler principal, or (for `skip`) a previous tick is still running. If `failed` grows, the function, alias or version of the schedule does not exist, or the function fails. If no outcome grows at all, no invoker is running or codeQ refuses its consumers (the ticks wait on the queue), or the rule is not on codeQ: check the control plane's log for the reconciliation warning. An invoker that codeQ refuses logs `cannot consume topic cs.schedule of this installation, retrying:`, as it does when the installation's key names no worker scope ([codeQ](Enabled-Services-codeQ#what-the-scopes-open)).
-- **A new schedule did not run right after it was created.** This is expected. The first tick comes at the first slot of the rule.
-- **A `skip` schedule is silent for a while.** The prior tick is still running, or its invoker died without clearing the running mark. The mark expires `timeout_ms` plus five seconds after the tick started, and ticks then run again.
-- **Cron schedule runs at unexpected times.** Verify that the `tz` field of the schedule matches operator expectations. codeQ evaluates the expression in that timezone.
-- **A run of ticks follows a downtime of Sous.** This is expected: the ticks of the downtime waited on the queue, and each runs once. Use `overlap_policy: skip` for functions that should not make up for missed ticks one after the other.
-
-## Roadmap
-
-Intervals remain the recommended path for reconciler-shaped workloads. Cron expressions arrived in E4.01 (`8ecacd5`) as a backward-compatible opt-in; they exist for the calendar-aligned cases (nightly reports, end-of-month aggregations) that intervals cannot express cleanly.
-
-Items deferred past v0.1:
-
-- Per-second cron granularity. Current cron resolution is per-minute; sub-minute work must use intervals.
-- List and Get REST endpoints exposed to tenants.
-- Schedule-level pause/resume distinct from delete. The `enabled` field exists on the record but is not surfaced via REST.
-- Cross-schedule rate limiting. A tenant that creates 10,000 one-second schedules can saturate codeQ today; capacity guardrails are tracked separately.
-- Calendar-aware "skip on holidays" semantics. Out of scope for v0.1; expressible via function-level guards.
-
-Cross-link: see [Reference: Roadmap](Reference-Roadmap) for the full delivery sequence.
-
-## Worked operator scenarios
-
-### Creating an interval schedule that calls an aliased function
-
-An operator wants `reconcile@prod` to run every 30 seconds with skip-on-overlap semantics. The CLI invocation:
-
-```
-cs schedule create reconcile-30s --every 30 --function reconcile@prod --namespace payments
-```
-
-The CLI loads the auth config, builds a `CreateScheduleRequest`, POSTs to `/v1/tenants/{tenant}/namespaces/payments/schedules`, and prints the persisted record. The control plane validates the request, registers the rule `@every 30s` on codeQ, stores the schedule, and emits a `schedule.create` audit event. The first tick comes at the first slot of the rule, and from then on codeQ produces one tick every 30 seconds.
-
-The function's published `prod` version must include `sp:cs-scheduler` or `role:worker` in `authz.invoke_schedule_roles`. The publish CLI surfaces this via `--invoke-schedule-roles`:
-
-```
-cs publish reconcile <dir> --alias prod --invoke-schedule-roles role:worker
-```
-
-If the allowlist is empty, codeQ still produces the ticks, but `IntersectsRoles` returns false and each tick is answered as skipped: the schedule exists, but no activations are produced. This is intentional defensive behavior: a function owner has the final say.
-
-### Promoting an alias under a running schedule
-
-The schedule from the prior example points at `reconcile@prod`. The team publishes `reconcile` version 18 and promotes the `prod` alias from version 17 to 18:
-
-```
-cs publish reconcile <dir>     # creates version 18
-cs alias set reconcile prod 18
-```
-
-The schedule record is unchanged. For the very next tick the invoker calls `ResolveVersion(tenant, namespace, "reconcile", "prod", 0)`, which now returns 18, and runs version 18. Activations of version 17 already running under the prior alias resolution complete normally; new activations target 18.
-
-If `prod` is rolled back to 17, the next tick re-resolves to 17. The schedule is immune to alias churn: it always invokes whatever `prod` currently points to.
-
-### Switching a schedule from interval to cron
-
-The operator updates the schedule in place:
-
-```
-cs schedule update reconcile-30s --function reconcile@prod --cron '*/5 9-17 * * 1-5' --tz America/Sao_Paulo --namespace payments
-```
-
-or, with the REST API, puts `reconcile.json`:
-
-```
-curl -X PUT -H "Authorization: Bearer $TOKEN" \
-  -d @reconcile.json \
-  "$API/v1/tenants/$TENANT/namespaces/payments/schedules/reconcile-30s"
-```
-
-```json
-{
-  "kind": "cron",
-  "cron": "*/5 9-17 * * 1-5",
-  "tz": "America/Sao_Paulo",
-  "overlap_policy": "skip",
-  "ref": { "function": "reconcile", "alias": "prod" }
-}
-```
-
-The schedule keeps its name, its time of creation and its running mark. Its rule on codeQ is replaced, and it ticks for the first time by the new rule at the next cron-aligned time in `America/Sao_Paulo`; the tick the interval was waiting for does not come. The body names everything the schedule should be: the payload it had is gone unless the body gives it again. A schedule cannot be renamed: for another name, delete it and create it again.
-
-### Cron expression cookbook
-
-A handful of patterns that come up repeatedly:
-
-- `*/5 * * * *` is every five minutes on the multiples of five.
-- `*/15 * * * *` is every fifteen minutes, at `:00, :15, :30, :45`.
-- `0 9-17 * * 1-5` is hourly during business hours, Monday through Friday, evaluated in the schedule's timezone.
-- `0 3 1 * *` is 03:00 local on the first day of every month. Useful for end-of-billing-cycle aggregations.
-- `@daily` is equivalent to `0 0 * * *`. Use cron macros when expressing daily or hourly intent so future readers can read the intent at a glance.
-- `0 0 * * 0` is Sunday midnight. `7` is Sunday too.
-
-Per-second cron is not supported. Sub-minute work must use interval schedules.
-
-## Comparison with other event sources
-
-Schedules sit alongside three other event sources. All four end in the same invoker and leave the same kind of activation record; the differences are in how the invocation reaches the invoker, in identity, and in what happens after a failure.
-
-| Aspect | Schedule | HTTP | Cadence | codeQ subscription |
-| --- | --- | --- | --- | --- |
-| Origin | Tick produced by codeQ's cron | External HTTP request | Cadence ActivityTask poll | Message on a topic of the tenant |
-| Path to the invoker | Through codeQ (`cs.schedule`) | Direct, the caller waits | Direct, Cadence waits | Through codeQ (the tenant's topic) |
-| `trigger.type` | `schedule` | `http` | `cadence` | `subscription` |
-| Principal | `sp:cs-scheduler` | Caller's Tikti principal | `sp:cs-cadence-poller` | `subscription:<name>` |
-| Authorization | `authz.invoke_schedule_roles` | `authz.invoke_http_roles` | `authz.invoke_cadence_roles` | `cs:subscription:create`, when the subscription is created |
-| Ordering | None guaranteed; `tick_id` tells ticks apart | None across requests | Per-tasklist FIFO | None guaranteed; `ordered` mode handles one message at a time per invoker process |
-| Overlap protection | `skip\|queue\|parallel` | None (concurrency-limited by version) | Cadence-side `max_concurrency` | None |
-| Payload | Static per-schedule JSON | HTTP request mapped to event shape | Cadence ActivityTask input | Message body |
-| Retries on failure | By `cs_invoker_pool.retry` (none by default); the next tick is independent | Caller retries | Cadence retries via its policy | By `cs_invoker_pool.retry` (none by default), then a dead letter |
-
-The mental model: schedules are the "platform-internal cron" of Sous. They produce a stream of activations independent of any external caller, with system identity. If a function only runs on a schedule and never accepts HTTP traffic, its published version can leave `authz.invoke_http_roles` empty.
-
-## End-to-end flow
-
-```mermaid
-sequenceDiagram
-  participant O as Operator
-  participant C as Control plane
-  participant K as CefasDB
-  participant Q as codeQ
-  participant I as Invoker
-  participant F as Function
-
-  O->>C: POST .../schedules
-  C->>Q: register the rule (topic cs.schedule)
-  C->>K: CreateSchedule
-  C-->>O: 201 ScheduleRecord
-  opt the operator changes the schedule
-    O->>C: PUT .../schedules/{name}
-    C->>K: GetSchedule
-    C->>Q: replace the rule
-    C->>K: ReplaceSchedule, if it is still as read
-    C-->>O: 200 ScheduleRecord
-  end
-  loop every slot of the rule
-    Q->>Q: put a tick on cs.schedule
-    I->>Q: claim the tick
-    I->>K: GetSchedule, ResolveVersion, GetVersion
-    alt record gone, disabled, or roles do not match
-      I->>Q: answer the tick as skipped
-    else overlap_policy = skip and the previous tick still runs
-      I->>Q: answer the tick as skipped
-    else
-      I->>F: execute (sub=sp:cs-scheduler, tick_id)
-      F-->>I: result
-      I->>K: record the activation
-      I->>Q: answer the tick with the result
-    end
-  end
-  loop when the control plane starts, then every minute
-    C->>Q: list the rules
-    C->>K: ListAllSchedules
-    C->>Q: create, correct or remove rules
-  end
-```
+- [Triggers and Schedules](Programming-Model-Triggers-and-Schedules): compare schedules with the other triggers.
+- [Retries and dead letters](Managing-Functions-Retries): retry failed ticks, and find the ones that failed permanently.
+- [`cs schedule create`](Reference-CLI#cs-schedule-create): every flag of the command.
+- [Functions](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities): roles and capabilities of a version.

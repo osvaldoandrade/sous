@@ -1,27 +1,97 @@
 # Operators: Configuration Reference
 
-Sous is one server binary, `cs-server`, that reads exactly one YAML file at start-up. The path is supplied with the `--config` flag (default `config.yaml`) and the file is parsed into `config.Config`, defined in `internal/config/config.go` with a type and a file for each section next to it. The YAML is the source of truth, apart from the few variables listed under [Environment variable overrides](#environment-variable-overrides), and operators distribute it through ConfigMaps, sealed secrets, or whatever pipeline they already use for declarative configuration.
+`cs-server` reads one YAML file when it starts. This page lists every setting in that file, the command-line flags and the environment variables.
 
-The schema is split into two halves. The `plugins.*` section selects the drivers that every role shares — authentication, persistence, messaging, secrets, audit, signing — and the per-role sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_cadence_poller`) tune the behaviour of one role of the server. The file is validated as a whole whatever roles a process has, so `cs_control.http.addr`, `cs_http_gateway.http.addr` and `cs_invoker_pool.http.addr` are required in every file, and the same YAML file is deployed to every process without per-pod templating. `cs_cadence_poller.http.addr` may be left out: a file without it gets `:8084`. The legacy top-level `tikti:` block and the `cs_scheduler` section are still parsed so older files load, but nothing uses them.
+## How to read this page
+
+Each section below is one block of the file. It shows the block as an example, then a table with one row per setting.
+
+- **Default** is what the server uses when the file leaves the setting out. `config.example.yaml`, at the root of the repository, sets some settings to other values; those rows show both.
+- **Required** means the server does not start without the setting.
+- "The load fails" means the server prints the reason and exits before any role starts.
+- Durations and sizes carry their unit in the name: `_ms`, `_seconds`, `_bytes`, `_mb`.
+
+The file has these parts:
+
+| Part | What it sets |
+| --- | --- |
+| `cluster_name`, `environment` | The name of the installation |
+| `server` | What every role of a process shares: shutdown, metrics, tracing, reads |
+| `plugins.*` | The services Sous uses: identity, database, queue, secrets, audit, signing |
+| `cs_control` | The control plane: the REST API |
+| `cs_http_gateway` | The HTTP gateway |
+| `cs_invoker_pool` | The invoker, which runs functions |
+| `cs_cadence_poller` | The connection to Cadence, and the Cadence poller |
+
+Things to know before you edit the file:
+
+- **Use the same file for every process.** The whole file is checked, whatever roles the process has.
+- **A change needs a restart.** A process reads the file only when it starts.
+- **Unknown keys are ignored.** A misspelled setting causes no error, and its default applies.
+
+### Settings every file needs
+
+These settings have no default. The rest of the file is optional.
+
+```yaml
+cluster_name: cs-prod-1
+environment: prod
+plugins:
+  authn:
+    tikti:
+      issuer_url: https://tikti.example.com
+      audience: sous
+  persistence:
+    cefasdb:
+      addr: cefasdb.example.com:9090
+      credential_file: /run/secrets/cefasdb
+  messaging:
+    codeq:
+      base_url: https://codeq.example.com
+      credential_file: /run/secrets/codeq
+cs_control:
+  http:
+    addr: :8080
+  limits:
+    max_bundle_bytes: 16777216
+    draft_ttl_seconds: 86400
+    activation_ttl_seconds: 604800
+cs_http_gateway:
+  http:
+    addr: :8081
+cs_invoker_pool:
+  http:
+    addr: :8082
+  workers:
+    threads: 32
+    max_inflight: 2048
+```
+
+The two `workers` settings are not required, but set them: each defaults to `1`, so an invoker without them runs one invocation at a time.
 
 ## Command line
 
-```sh
+```bash
 cs-server --config <file> [--roles <list>]
 ```
 
-`--roles` names the jobs the process does, separated by commas:
-
-| Role | Job | Listens on |
+| Flag | Default | Meaning |
 | --- | --- | --- |
-| `control` | The control-plane API | `cs_control.http.addr` |
-| `gateway` | The HTTP gateway | `cs_http_gateway.http.addr` |
+| `--config` | `config.yaml` | Path of the YAML file |
+| `--roles` | `control,gateway,invoker` | The roles of this process, separated by commas |
+| `--version` | | Prints the version and exits |
+
+| Role | What it does | Listens on |
+| --- | --- | --- |
+| `control` | Serves the control-plane API | `cs_control.http.addr` |
+| `gateway` | Serves the HTTP gateway | `cs_http_gateway.http.addr` |
 | `invoker` | Runs functions | `cs_invoker_pool.http.addr` |
-| `cadence` | Polls Cadence | `cs_cadence_poller.http.addr`, `:8084` when left out |
+| `cadence` | Polls Cadence | `cs_cadence_poller.http.addr`, by default `:8084` |
 
-The default is `control,gateway,invoker`: a whole installation in one process. `cadence` starts only when it is named. A name the server does not know is refused before anything starts. A process without the `invoker` role needs `cs_invoker_pool.url` and refuses to start without it. Each listener serves `/healthz`, `/readyz` and `/metrics`.
-
-The canonical example lives at `config.example.yaml` in the repository root. The walkthrough below follows it block by block.
+- The default roles are a whole installation in one process. `cadence` starts only when you name it.
+- The server does not start with a role name it does not know.
+- A process without the `invoker` role needs [`cs_invoker_pool.url`](#cs_invoker_pool) and does not start without it.
+- Each listener serves `/healthz`, `/readyz` and `/metrics`.
 
 ## Top-level identity
 
@@ -30,7 +100,12 @@ cluster_name: cs-prod-1
 environment: prod
 ```
 
-`cluster_name` and `environment` are free-form strings stamped onto outbound audit events and structured log records. They do not feed any routing decision but make multi-cluster log aggregation trivial. Operators set `cluster_name` to a stable identifier that survives blue/green swaps and `environment` to one of the deployment tiers in use (`dev`, `staging`, `prod`).
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `cluster_name` | string | Required | Name of the installation. Trace spans carry it as `cs.cluster` |
+| `environment` | string | Required | Deployment tier, such as `dev`, `staging` or `prod`. Trace spans carry it as `deployment.environment.name` |
+
+Both are free text and change no behaviour. Logs, metrics and audit events do not carry them, so add such labels in your log collector and in Prometheus.
 
 ## server
 
@@ -51,17 +126,50 @@ server:
     attempts: 2
 ```
 
-- `shutdown_grace_ms` — how long the requests in flight get to finish when the process is told to stop, for every role of the process; the server takes no new requests meanwhile and closes those still open when it runs out. A synchronous invocation may run for its version's whole `timeout_ms` (up to 15 minutes), so an installation that serves long synchronous functions sets this to the longest of them, and keeps Kubernetes' `terminationGracePeriodSeconds` above it (the Helm chart sets 30000 and 40). After the roles stopped, a process with the invoker role takes up to 5 seconds more to write the activations it holds for functions with `durability: async`, which the grace period must also cover. Default `10000`. A negative value fails the load of the file.
-- `metrics.function_labels` — when `true`, `cs_invocations_total` and `cs_invocation_duration_seconds` carry the `namespace` and the `function` of each invocation besides its `tenant`, one series per function, which grows with the functions of the installation without bound. Default `false`: the series are by tenant, trigger, runtime and outcome. See [Cardinality](Operators-Observability#cardinality).
-- `tracing` — traces of the requests and invocations, with OpenTelemetry, exported over OTLP/gRPC. See [Tracing](Operators-Observability#tracing).
-  - `endpoint` — `host:port` of the OTLP/gRPC receiver, with no scheme. Empty or left out, the process traces nothing, and neither reads nor sends the W3C trace context. A value that is not `host:port` fails the load of the file.
-  - `insecure` — `true` sends the spans without TLS, as to a collector beside the process. Default `false`.
-  - `sample_ratio` — the share of the traces that begin in the process that are kept, from 0 to 1; a trace a caller began is kept when the caller kept it. Default `1`. A value outside `[0, 1]` fails the load of the file.
-  - `tenant_topics` — `true` puts the `traceparent` of an invocation, and nothing else of its trace context, on the messages it publishes to its tenant's topics, and has the invocations of subscriptions link to the one their message carries. Whoever reads those topics then sees it. Only processes with the `invoker` role use it, and it does nothing without `endpoint`. Default `false`. See [Topics of tenants](Operators-Observability#topics-of-tenants).
-- `invocation_reads` — how the roles of a process read what an invocation names from CefasDB: the function, the version its alias points at, the record of the version, the signing key of a signed version and the egress policy of the tenant. The bundle is cached apart, by `cs_invoker_pool.cache`.
-  - `cache_entries` — how many records of each kind the process keeps in memory for the invocations that follow, from 0 to 1000000. Default `10000`; `0` keeps none, and every invocation reads them all.
-  - `cache_ttl_ms` — how long a record that can change is trusted after it was read: that a function is live, where an alias points, a signature that verified, the egress policy of a tenant. A version never changes and is kept until it is pushed out. A change made through the process itself (a delete, an alias set or deleted, a publish that moves an alias, an egress policy put, a key rotated or revoked) is seen by its invocations at once; one made through another process within this time, which bounds how long a function deleted elsewhere may still run here. At most 60000; left out or `0`, `1000`.
-  - `attempt_timeout_ms`, `attempts` — how long one attempt of a read may take, and how many attempts are made, before the invocation fails with `503 CS_STORAGE_UNAVAILABLE`. At most 30000 and 10; left out or `0`, `300` and `2`. The bundle and the calls of the control plane keep the timeouts and attempts of `plugins.persistence.cefasdb`.
+These settings apply to every role of a process.
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `shutdown_grace_ms` | integer | `10000` | How long requests in flight may take to finish after the process is told to stop. A negative value fails the load |
+| `metrics.function_labels` | boolean | `false` | Adds `namespace` and `function` to `cs_invocations_total` and `cs_invocation_duration_seconds`. The number of series then grows with your functions. See [Cardinality](Operators-Observability#cardinality) |
+
+### Shutdown
+
+When the process is told to stop, it accepts no new requests. It closes the ones still open when `shutdown_grace_ms` runs out. A second signal ends the process at once.
+
+A synchronous call may run for its version's whole `timeout_ms`, up to 15 minutes. If you serve long synchronous functions, set `shutdown_grace_ms` to the longest timeout.
+
+After the roles stop, a process with the `invoker` role takes up to 5 more seconds to write the activations it holds for functions with `durability: async`. On Kubernetes, `terminationGracePeriodSeconds` must cover both. The Helm chart sets `shutdown_grace_ms: 30000` and `terminationGracePeriodSeconds: 40`.
+
+### server.tracing
+
+Tracing sends OpenTelemetry spans over OTLP/gRPC. [Tracing](Operators-Observability#tracing) explains what a trace holds.
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `endpoint` | string | empty | `host:port` of the OTLP/gRPC receiver, without a scheme. Empty turns tracing off: the process neither reads nor sends the W3C trace context. Any other form fails the load |
+| `insecure` | boolean | `false` | Sends spans without TLS, for example to a collector beside the process |
+| `sample_ratio` | number | `1` | Share of the traces that begin in this process to keep, from `0` to `1`. A trace that a caller began is kept when the caller kept it. A value outside the range fails the load |
+| `tenant_topics` | boolean | `false` | Adds the invocation's `traceparent` to the messages it publishes to its tenant's topics, and links subscription invocations to it. Everyone who reads those topics sees it. Used by processes with the `invoker` role, and only with an `endpoint`. See [Topics of tenants](Operators-Observability#topics-of-tenants) |
+
+### server.invocation_reads
+
+To run a function, a process reads several records from CefasDB: the function, the alias, the version, the signing key of a signed version and the tenant's egress policy. These settings control how it caches and reads them. The bundle has its own cache, `cs_invoker_pool.cache`.
+
+| Setting | Type | Default | Range | Meaning |
+| --- | --- | --- | --- | --- |
+| `cache_entries` | integer | `10000` | `0` to `1000000` | Records of each kind to keep in memory. `0` turns these caches off, and every invocation reads all the records |
+| `cache_ttl_ms` | integer | `1000` | up to `60000` | How long to trust a cached record that can change |
+| `attempt_timeout_ms` | integer | `300` | up to `30000` | How long one attempt of a read may take |
+| `attempts` | integer | `2` | up to `10` | Attempts before the invocation fails with `503 CS_STORAGE_UNAVAILABLE` |
+
+A value outside its range fails the load. For the last three, `0` means the default.
+
+- **Records that can change** are whether a function exists, where an alias points, a verified signature and a tenant's egress policy. A version never changes, so it stays cached until the cache needs the space.
+- **Changes through the same process** are visible at once: deleting a function, setting or deleting an alias, publishing with an alias, changing an egress policy, rotating or revoking a key.
+- **Changes through another process** are visible within `cache_ttl_ms`. A function deleted elsewhere may still run here for that long.
+
+Bundle reads and control-plane calls use the timeouts of `plugins.persistence.cefasdb` instead.
 
 ## plugins.authn
 
@@ -75,13 +183,20 @@ plugins:
       jwks_cache_seconds: 300
 ```
 
-`plugins.authn.driver` selects the authentication backend. The shipped driver is `tikti`, which verifies access tokens issued by a [Tikti IAM](Enabled-Services-Tikti-IAM) installation against its published signing keys. Sous does not start without it.
+Sous verifies access tokens with the public signing keys of a [Tikti IAM](Enabled-Services-Tikti-IAM) installation.
 
-- `tikti.issuer_url` — base URL of the Tikti installation. Required; it must equal the `iss` claim of the access tokens. The control plane gives it to clients in `GET /v1/auth/provider`, and `cs auth login` exchanges its API key at `<issuer_url>/v1/oauth2/token`, so it has to be an address that users reach. When Sous itself reaches Tikti by another address, set `tikti.jwks_url` and the two `token_url` settings below to that address.
-- `tikti.audience` — the Tikti client that tokens for this Sous installation are issued to. Required; it must appear in the `aud` claim.
-- `tikti.jwks_url` — where the signing keys are fetched. Default `<issuer_url>/v1/.well-known/jwks.json`.
-- `tikti.jwks_cache_seconds` — how long the key set is cached. Default `300`.
-- `tikti.introspection_url`, `tikti.cache_ttl_seconds`, `tikti.api_key` — ignored; they belonged to an earlier integration and are parsed only so older files load.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `driver` | string | `tikti` | The only driver |
+| `tikti.issuer_url` | string | Required | Base URL of Tikti. Must equal the `iss` claim of the access tokens |
+| `tikti.audience` | string | Required | The Tikti client that tokens for this installation are issued to. Must be in the `aud` claim |
+| `tikti.jwks_url` | string | `<issuer_url>/v1/.well-known/jwks.json` | Where to fetch the signing keys |
+| `tikti.jwks_cache_seconds` | integer | `300` | How long to cache the signing keys |
+| `tikti.introspection_url`, `tikti.cache_ttl_seconds`, `tikti.api_key` | | | Ignored. Accepted so that older files load |
+
+Your users must be able to reach `issuer_url`. The control plane returns it from `GET /v1/auth/provider`, and `cs auth login` exchanges its API key at `<issuer_url>/v1/oauth2/token`.
+
+If Sous itself reaches Tikti at another address, set that address in `tikti.jwks_url`, `plugins.persistence.cefasdb.token_url` and `plugins.messaging.codeq.token_url`.
 
 ## plugins.persistence
 
@@ -99,15 +214,21 @@ plugins:
         ca_file: ""
 ```
 
-`plugins.persistence.driver` selects the database. The shipped driver is `cefasdb`. Sous does not start without it. [CefasDB](Enabled-Services-CefasDB) describes how to run it and how to create the credential.
+Sous keeps its state in CefasDB. [CefasDB](Enabled-Services-CefasDB) explains how to run it and create the credential.
 
-- `cefasdb.addr` — host and port of CefasDB's gRPC listener. Required. The variable `CS_CEFASDB_ADDR` overrides it.
-- `cefasdb.credential`, `cefasdb.credential_file` — a Tikti API key of the tenant reserved for the installation, with the scopes of its tables. One of the two is required. The variable `CS_CEFASDB_CREDENTIAL` sets `credential`.
-- `cefasdb.token_url` — Tikti's token endpoint. Default `<plugins.authn.tikti.issuer_url>/v1/oauth2/token`.
-- `cefasdb.table_prefix` — start of the table names; lower-case letters, digits and `_`. Installations that share a CefasDB need different prefixes. Default `sous`.
-- `cefasdb.timeout_ms` — how long one attempt of a call may take. A call is tried up to four times while CefasDB does not answer. Default `3000`.
-- `cefasdb.tls.enabled` — connect with TLS. Default `false`.
-- `cefasdb.tls.ca_file` — PEM file with the authorities to trust instead of the system's.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `driver` | string | `cefasdb` | The only driver |
+| `cefasdb.addr` | string | Required | `host:port` of CefasDB's gRPC listener. `CS_CEFASDB_ADDR` overrides it |
+| `cefasdb.credential` | string | Required, here or in a file | Tikti API key of the tenant reserved for this installation, with the scopes of its tables. `CS_CEFASDB_CREDENTIAL` overrides it |
+| `cefasdb.credential_file` | string | | File that holds the key instead. Setting both is an error |
+| `cefasdb.token_url` | string | `<plugins.authn.tikti.issuer_url>/v1/oauth2/token` | Tikti's token endpoint |
+| `cefasdb.table_prefix` | string | `sous` | Start of the table names: a lower-case letter, then up to 31 lower-case letters, digits or `_`. Installations that share a CefasDB need different prefixes |
+| `cefasdb.timeout_ms` | integer | `3000` | How long one attempt of a call may take. Sous tries a call up to four times while CefasDB does not answer |
+| `cefasdb.tls.enabled` | boolean | `false` | Connects with TLS |
+| `cefasdb.tls.ca_file` | string | the system's authorities | PEM file of the certificate authorities to trust instead |
+
+> **Warning:** The access token travels with every call to CefasDB. Turn TLS on unless CefasDB runs on the same host.
 
 ## plugins.messaging
 
@@ -122,17 +243,33 @@ plugins:
       credential_file: /run/secrets/codeq
 ```
 
-`plugins.messaging.driver` selects the queue behind the work nobody waits for: API calls in `async` mode, the ticks of schedules and the messages of subscriptions. Calls whose caller waits do not use it. The shipped driver is `codeq`, which talks to codeQ with codeQ's own Go clients and needs the codeQ they are of, the version in `go.mod`. [Enabled Services: codeQ](Enabled-Services-codeQ) explains how to create the credentials and how tenants connect their own queues.
+codeQ holds the queued work: asynchronous API calls, schedule ticks and subscription messages. Synchronous calls do not use it. Run the codeQ version that `go.mod` names, because Sous uses that version's Go clients. [codeQ](Enabled-Services-codeQ) explains how to create the credentials and how tenants connect their own queues.
 
-- `codeq.base_url`: address of the HTTP API of the codeQ installation. Required. An address without a scheme is taken as `http://`. The variable `CS_CODEQ_BASE_URL` overrides it.
-- `codeq.worker_stream_addr`: codeQ's gRPC stream for workers (its `workerStreamAddr`), as `host:port`. The consumers take their tasks from it. Left out, they use the HTTP API at `base_url`.
-- `codeq.producer_stream_addr`: codeQ's gRPC stream for producers (its `producerStreamAddr`), as `host:port`. The tasks of the installation's own queues are created over it. Left out, they are created over the HTTP API, as what functions publish to the topics of their tenant always is. Both streams are encrypted when `base_url` is an `https` URL, with the certificate authorities of the system, and in plaintext otherwise.
-- `codeq.credential`: Tikti API key of the tenant reserved for this installation's own queues. Required, here or through the next setting. The variable `CS_CODEQ_CREDENTIAL` overrides it. The key needs the scope `codeq:schedules:manage` besides `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`, because Sous keeps the schedules of all tenants on these queues; without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope. A key that has `codeq:admin` in its place works too. The four worker scopes are what lets its token work on tasks, and `codeq:admin` does not stand in for them ([codeQ](Enabled-Services-codeQ#what-the-scopes-open)). Tenants' own codeQ keys need the four worker scopes only. A token of this key is also how the processes of an installation recognize each other when the invoker runs apart (see `cs_invoker_pool.url`).
-- `codeq.credential_file`: file that holds that key. Read at start. Setting both `credential` and `credential_file` is an error.
-- `codeq.token_url`: Tikti's token endpoint, where API keys are exchanged for access tokens. Default `<plugins.authn.tikti.issuer_url>/v1/oauth2/token`.
-- `codeq.topics.invoke`: topic of the invocations nobody waits for (API calls in `async` mode). Default `cs.invoke`.
-- `codeq.topics.schedule`: topic where codeQ puts the ticks of schedules. Default `cs.schedule`.
-- `codeq.topics.dlq_invoke`: topic of the dead-letter envelopes of queued work that failed for good. Default `cs.dlq.invoke`.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `driver` | string | `codeq` | The only driver |
+| `codeq.base_url` | string | Required | Address of codeQ's HTTP API. Without a scheme, `http://` is assumed. `CS_CODEQ_BASE_URL` overrides it |
+| `codeq.worker_stream_addr` | string | uses `base_url` | `host:port` of codeQ's gRPC stream for workers (its `workerStreamAddr`). Consumers receive their tasks from it |
+| `codeq.producer_stream_addr` | string | uses `base_url` | `host:port` of codeQ's gRPC stream for producers (its `producerStreamAddr`). Sous creates the tasks of its own queues over it |
+| `codeq.credential` | string | Required, here or in a file | Tikti API key of the tenant reserved for this installation's own queues. `CS_CODEQ_CREDENTIAL` overrides it |
+| `codeq.credential_file` | string | | File that holds the key instead, read at start. Setting both is an error |
+| `codeq.token_url` | string | `<plugins.authn.tikti.issuer_url>/v1/oauth2/token` | Tikti's token endpoint, where API keys are exchanged for access tokens |
+| `codeq.topics.invoke` | string | `cs.invoke` | Topic of asynchronous API calls |
+| `codeq.topics.schedule` | string | `cs.schedule` | Topic where codeQ puts schedule ticks |
+| `codeq.topics.dlq_invoke` | string | `cs.dlq.invoke` | Topic for the dead-letter envelopes of queued work that failed permanently |
+
+**Streams.** Both streams use TLS, with the system's certificate authorities, when `base_url` is an `https` URL. Otherwise they are plaintext. What functions publish to their tenant's topics always goes over the HTTP API.
+
+**Scopes of the key.** The installation's key needs:
+
+- `codeq:claim`, `codeq:heartbeat`, `codeq:nack` and `codeq:result`, to work on tasks. `codeq:admin` does not replace these four.
+- `codeq:schedules:manage`, because Sous keeps every tenant's schedules on these queues. `codeq:admin` works in its place. Without either, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope.
+
+A tenant's own codeQ key needs only the first four. See [What the scopes open](Enabled-Services-codeQ#what-the-scopes-open).
+
+The processes of an installation also use this key to recognize each other when the invoker runs apart (`cs_invoker_pool.url`).
+
+> **Warning:** Keep everyone else out of the tenant reserved for the installation. Its members could queue invocations for every tenant.
 
 ## plugins.secrets
 
@@ -151,23 +288,24 @@ plugins:
       timeout_ms: 2000
 ```
 
-`plugins.secrets.driver` selects the secret-provider plugin that the invoker uses to resolve `VersionConfig.Secrets` before a function runs. Two drivers ship in tree:
+This driver supplies the secrets that a version declares. The invoker looks them up before the function runs.
 
-- `memory` — reads from the seed map below. Suitable for local development and integration tests. Tenants in production are expected to switch to `vault`.
-- `vault` — speaks HashiCorp Vault KV v2 over plain HTTP through the standard library, with no Vault SDK dependency.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `driver` | string | `memory` | `memory` reads the `seed` map: use it for development and tests. `vault` reads HashiCorp Vault KV v2: use it in production |
+| `memory.seed` | map | empty | `<tenant>/<path>` to value |
+| `vault.addr` | string | Required with `vault` | Base URL of Vault, with scheme and port |
+| `vault.token` | string | empty | Static Vault token. Leave it empty to keep the token out of the file |
+| `vault.token_env` | string | `VAULT_TOKEN` | Environment variable to read when `vault.token` is empty |
+| `vault.kv_mount` | string | `secret` | Name of the KV v2 mount. The driver reads `<kv_mount>/data/sous/<tenant>/<path>` |
+| `vault.namespace` | string | empty | Vault Enterprise namespace, sent as `X-Vault-Namespace`. Leave it empty for open-source Vault |
+| `vault.timeout_ms` | integer | `2000` | Timeout of each request to Vault. The activation's deadline does not shorten it, but a caller that disconnects cancels the request |
 
-`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")` in cs-js and `cs_env_get` in cs-wasm (cs-python functions do not receive secrets). The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
+- **How a function gets a secret.** A function of tenant `acme` declares `STRIPE_KEY=payments/stripe_key`. The `memory` driver looks up `seed["acme/payments/stripe_key"]`. The function reads it with `cs.env.get("STRIPE_KEY")` in cs-js and cs-python, and with `cs_env_get` in cs-wasm.
+- **codeQ credentials of tenants.** The entry `<tenant>/codeq/credential` connects that tenant's codeQ queues.
+- **Vault authentication.** Only a static token works: no AppRole, no Kubernetes auth and no lease renewal. The process reads the token once, at start.
 
-Vault-specific settings:
-
-- `vault.addr` — base URL of the Vault cluster, including scheme and port. Required when `driver == "vault"`.
-- `vault.token` — static authentication token, the only Vault auth method the driver supports (no AppRole, no Kubernetes auth, no lease renewal). Leaving this empty is the recommended posture; the driver reads `token_env` instead so the YAML can stay sealed. Either way the token is read once, when the process starts.
-- `vault.token_env` — name of the environment variable the driver consults when `token` is blank. Default `VAULT_TOKEN`.
-- `vault.kv_mount` — name of the KV v2 mount. The driver reads `<kv_mount>/data/sous/<tenant>/<path>` for a `SecretRef.Path`.
-- `vault.namespace` — Vault Enterprise namespace forwarded as `X-Vault-Namespace`. Leave blank for OSS Vault.
-- `vault.timeout_ms` — per-request HTTP timeout, default `2000`. The activation's deadline does not shorten a lookup; a caller that goes away does cancel it.
-
-The injection contract and redaction guarantees are covered in [Operators Security](Operators-Security) and [Vault Secrets](Enabled-Services-Vault-Secrets).
+See [Vault Secrets](Enabled-Services-Vault-Secrets) and [Security](Operators-Security).
 
 ## plugins.audit
 
@@ -181,18 +319,23 @@ plugins:
     history_limit: 1000
 ```
 
-`plugins.audit` configures the control-plane audit stream. Every successful mutation in the control plane produces a JSON event after the persistence write commits.
+After each successful change, the control plane sends a JSON event to the audit sink.
 
-- `sink` — selects the delivery target. One of:
-  - `stdout` — one JSON line per event on the stdout of the process with the `control` role. Best for development and any deployment that already aggregates pod logs.
-  - `codeq` — publishes each event as an `AuditEvent` envelope on `<topic_prefix>.<tenant>`, on the installation's own queues.
-  - `webhook` — POSTs each event to `webhook_url` with an HMAC-SHA256 signature in `X-CS-Audit-Signature`. Compatible with Splunk HEC, Datadog logs, and any SIEM that accepts signed JSON.
-- `topic_prefix` — codeQ topic prefix when `sink == codeq`. The effective topic per event is `<topic_prefix>.<tenant>`. Default `cs.audit`.
-- `webhook_url` — POST target when `sink == webhook`. The request body is the canonical event JSON.
-- `hmac_secret` — symmetric key used to sign webhook payloads. The signature is `hex(hmac_sha256(secret, body))`.
-- `history_limit` — how many stored events a page of `GET /v1/tenants/{tenant}/audit` looks at, at most, to find the ones its filters select. Default `1000`. It bounds the work of one request; the cursor of the page reaches the older events, which stay until `cs_control.limits.activation_ttl_seconds`.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `sink` | string | `stdout` | Where events go: `stdout`, `codeq` or `webhook` |
+| `topic_prefix` | string | `cs.audit` | For `codeq`: events go to the topic `<topic_prefix>.<tenant>` |
+| `webhook_url` | string | Required with `webhook` | Where to send events with `POST`. The body is the event's JSON |
+| `hmac_secret` | string | empty | For `webhook`: the key that signs each body. Empty sends events unsigned |
+| `history_limit` | integer | `1000` | How many stored events one page of `GET /v1/tenants/{tenant}/audit` examines at most to find those its filters select. The page's cursor reaches older events |
 
-The full event schema and the replay endpoint are documented in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
+| Sink | What it does |
+| --- | --- |
+| `stdout` | Writes one JSON line per event to the standard output of the process with the `control` role |
+| `codeq` | Publishes each event as an `AuditEvent` envelope on the installation's own queues |
+| `webhook` | Posts each event with the header `X-CS-Audit-Signature`, which is `hex(hmac_sha256(secret, body))` |
+
+Stored events expire after `cs_control.limits.activation_ttl_seconds`. [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) documents the event schema and the history endpoint.
 
 ## plugins.signing
 
@@ -202,15 +345,11 @@ plugins:
     required: false
 ```
 
-`plugins.signing.required` controls publish-time enforcement of the Ed25519 signature scheme described in [Signing and SBOM](Managing-Functions-Signing-and-SBOM). The default `false` keeps the pre-E5.02 contract: signatures are recorded when supplied but not required. Operators flip the knob to `true` once every active tenant has rotated a signing key; subsequent unsigned publishes then fail with `CS_SIGNATURE_MISSING`. The invoker verifies the signature of a signed version again when it runs it, regardless of this flag, so versions published in the unsigned window keep running unchanged while signed versions are guarded forever.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `required` | boolean | `false` | `true` rejects an unsigned publish with `CS_SIGNATURE_MISSING`. `false` accepts it, and records a signature when there is one |
 
-## Legacy top-level block
-
-```yaml
-tikti: { ... }
-```
-
-The top-level `tikti:` block belonged to an earlier integration. It is parsed so older files load, and nothing uses it. A top-level `kvrocks:` or `codeq:` block is ignored, and so is `cs_scheduler` (see [cs_scheduler](#cs_scheduler)).
+Set it to `true` once every active tenant has a signing key. Versions published unsigned before that keep running. Whatever this setting says, the invoker verifies the signature of a signed version when it runs it. See [Signing and SBOM](Managing-Functions-Signing-and-SBOM).
 
 ## cs_control
 
@@ -235,20 +374,47 @@ cs_control:
       timeout_ms: 10000
 ```
 
-`cs_control` tunes the `control` role, which exposes the REST API.
+### Listener
 
-- `http.addr` — listen address for the HTTP server. Required. The standard pattern is `:8080` so the role can be reached from any pod IP.
-- `http.read_timeout_ms` — how long the server takes to read a request, its body included. Default `10000`.
-- `http.write_timeout_ms` — how long the server takes from the end of a request's headers to the end of its answer. A synchronous `:invoke` counts it from the deadline of its invocation instead, which is the version's `timeout_ms` after the call, so a function may use its whole timeout (up to 15 minutes) and its answer still gets this long to be written. Default `30000`.
-- `http.idle_timeout_ms` — how long a kept-alive connection waits for its next request. Default `60000`.
-- `limits.max_bundle_bytes` — hard cap on the size of an uploaded function bundle, enforced by `PUT .../draft`. Bundles above this size fail with `413 CS_BUNDLE_TOO_LARGE`. Default `16777216` (16 MiB).
-- `limits.draft_ttl_seconds` — lifetime of an uploaded draft. Drafts that expire become unresolvable; the publish handler refuses to promote them. Default `86400` (24 hours).
-- `limits.activation_ttl_seconds` — lifetime of activation records and their logs. Reading a finished activation past this point returns `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes, and "not found" after that. Default `604800` (7 days).
-- `subscriptions.worker_pool_default` — default worker-pool size used when a `SubscriptionBinding` omits `max_concurrency`. Only consumed for unordered bindings; ordered bindings always run a single goroutine. Default `4`.
-- `subscriptions.refresh_seconds` — interval at which the invoker re-reads the persisted binding set and reconciles its consumers. The setting kept its place under `cs_control`, but it is the `invoker` role that reads it, because the subscription consumers run there. New bindings start consuming on the next refresh; deletions stop their consumer, and a change of topic, mode, filter, `max_concurrency` or function restarts it with the new settings once the old consumer has answered the message in hand. Default `10`.
-- `publish.imports.allowed_mirrors` — list of hostnames the publish-time import resolver may fetch from. Each entry is a bare hostname (no scheme, no port), matched case-insensitively. Empty by default, which disables all remote fetching; only `path:` imports already in the uploaded bundle resolve.
-- `publish.imports.max_bytes_per_import` — per-import byte cap. The bundle-wide `max_bundle_bytes` still caps the frozen bundle as a whole. Default `4194304` (4 MiB).
-- `publish.imports.timeout_ms` — per-import HTTP fetch timeout. Default `10000`.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `http.addr` | string | Required | Listen address, usually `:8080` |
+| `http.read_timeout_ms` | integer | `10000` | How long reading a request may take, body included |
+| `http.write_timeout_ms` | integer | `30000` | Time from the end of the request's headers to the end of the response |
+| `http.idle_timeout_ms` | integer | `60000` | How long a kept-alive connection waits for its next request |
+
+A negative timeout fails the load. For a synchronous `:invoke`, the write timeout starts at the invocation's deadline. The function can therefore use its whole `timeout_ms`, up to 15 minutes.
+
+### Limits and lifetimes
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `limits.max_bundle_bytes` | integer | Required (example: `16777216`, 16 MiB) | Largest function bundle. A larger one fails with `413 CS_BUNDLE_TOO_LARGE` |
+| `limits.draft_ttl_seconds` | integer | Required (example: `86400`, 24 hours) | How long you can publish a draft after uploading it |
+| `limits.activation_ttl_seconds` | integer | Required (example: `604800`, 7 days) | How long activations and their logs are kept |
+
+Each must be above `0`. Reading an expired activation returns `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes, and "not found" after that.
+
+### Subscriptions
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `subscriptions.worker_pool_default` | integer | `4` | `max_concurrency` of an unordered subscription that sets none. An ordered one always handles one message at a time |
+| `subscriptions.refresh_seconds` | integer | `10` | How often the invoker reads the stored subscriptions again and adjusts its consumers |
+
+The `invoker` role reads `refresh_seconds`, although the setting is under `cs_control`. At each refresh:
+
+- a new subscription starts consuming;
+- a deleted one stops;
+- one whose topic, mode, filter, `max_concurrency` or function changed restarts, after its old consumer has finished the message in hand.
+
+### Imports at publish
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `publish.imports.allowed_mirrors` | list | empty | Hosts from which a publish may fetch imports: names only, without scheme or port, in any case. Empty turns remote fetching off, so only `path:` imports in the bundle work |
+| `publish.imports.max_bytes_per_import` | integer | `4194304` (4 MiB) | Largest single import. `max_bundle_bytes` still limits the whole bundle |
+| `publish.imports.timeout_ms` | integer | `10000` | Timeout of each fetch |
 
 ## cs_http_gateway
 
@@ -268,19 +434,32 @@ cs_http_gateway:
     function_rps: 0
 ```
 
-`cs_http_gateway` tunes the `gateway` role, the HTTP-invoke ingress.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `http.addr` | string | Required | Listen address, usually `:8081` |
+| `http.read_timeout_ms` | integer | `15000` | How long reading a request may take, body included |
+| `http.write_timeout_ms` | integer | `60000` | Time from the end of the request's headers to the end of the response. For a call on `/v1/web/...` it starts at the invocation's deadline |
+| `http.idle_timeout_ms` | integer | `60000` | How long a kept-alive connection waits for its next request |
+| `limits.max_body_bytes` | integer | `6291456` (6 MiB) | Largest request body. Above it: `413 CS_BODY_TOO_LARGE` |
+| `limits.max_header_bytes` | integer | `65536` (64 KiB) | Largest total of request headers. Above it: `400 CS_VALIDATION_FAILED` |
+| `limits.max_query_bytes` | integer | `16384` (16 KiB) | Longest query string. Above it: `400 CS_VALIDATION_FAILED` |
+| `rate_limits.tenant_rps` | integer | `200` | Requests per second of each tenant |
+| `rate_limits.function_rps` | integer | `0` (no limit) | Requests per second of each function, on top of `tenant_rps` |
 
-- `http.addr` — listen address. Required. Standard pattern `:8081`.
-- `http.read_timeout_ms` — how long the server takes to read a request, its body included. Default `15000`.
-- `http.write_timeout_ms` — how long the server takes from the end of a request's headers to the end of its answer. An invocation on `/v1/web/...` counts it from its deadline instead, so a function may use its whole timeout (up to 15 minutes) and its answer still gets this long to be written. Default `60000`.
-- `http.idle_timeout_ms` — how long a kept-alive connection waits for its next request. Default `60000`.
-- `limits.max_body_bytes` — maximum request body size on `/v1/web/{tenant}/...`. Requests above the cap fail with `413 CS_BODY_TOO_LARGE`. Default `6291456` (6 MiB).
-- `limits.max_header_bytes` — total header bytes per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `65536` (64 KiB).
-- `limits.max_query_bytes` — combined query-string size per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `16384` (16 KiB).
-- `rate_limits.tenant_rps` — steady-state per-tenant token-bucket rate enforced in-process per replica. When the bucket empties the gateway returns `429 CS_RATE_LIMITED` with a `Retry-After` header. Default `200`.
-- `rate_limits.function_rps` — steady-state token-bucket rate of each function of a tenant, on top of `tenant_rps`, enforced in-process per replica on the same routes. A function over it gets `429 CS_RATE_LIMITED` with a `Retry-After` header and the message `function rate limit exceeded`, while the other functions of its tenant go on: its refused requests do not count against `tenant_rps`. A function is named by its tenant, namespace and name, whatever alias or version a call names. Default `0`, which sets no rate per function.
+A negative timeout fails the load.
 
-The burst of a tenant's bucket equals `tenant_rps`, and that of a function's bucket `function_rps`; there is no separate setting for them. The gateway has no timeout setting of its own for the invocation: a call waits for the invoker until the deadline of the invocation, which is the version's timeout, and 15 seconds more for the invoker to record the outcome and answer. A load balancer or proxy in front of the gateway or the control plane must allow a request as long: the longest `timeout_ms` of the functions it serves plus that margin. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
+### Rate limits
+
+- **Where they apply.** To the gateway's `/v1/web/...` routes and to the control plane's `:invoke` route. Each role of each process counts on its own, so the total rate grows with the number of replicas.
+- **Bursts.** A burst may be as large as the rate. There is no separate setting.
+- **Over the limit.** The response is `429 CS_RATE_LIMITED` with a `Retry-After` header. The message is `tenant rate limit exceeded` or `function rate limit exceeded`.
+- **One busy function.** Requests refused by `function_rps` do not count against `tenant_rps`, so the tenant's other functions keep working. All aliases and versions of a function share one limit.
+
+### Timeouts of load balancers
+
+The gateway has no setting for the length of an invocation. A call waits until the invocation's deadline, which is the version's timeout, plus 15 seconds for the invoker to record the outcome and respond.
+
+Any load balancer or proxy in front of the gateway or the control plane must allow that long: the longest `timeout_ms` it serves, plus 15 seconds. See [Capacity and Limits](Operators-Capacity-and-Limits).
 
 ## cs_invoker_pool
 
@@ -322,46 +501,130 @@ cs_invoker_pool:
     dlq_topic: ""
 ```
 
-`cs_invoker_pool` tunes the `invoker` role, which runs the functions.
+### Addresses
 
-- `http.addr` — listen address of the invoker. Required. Besides `/healthz`, `/readyz` and `/metrics` it serves `POST /internal/v1/invoke`, where the other processes of the installation send the invocations whose callers wait. Standard pattern `:8082`.
-- `url` — where the processes without the `invoker` role reach the ones that have it: `http://host:port` of the invoker's `http.addr`, or of a load balancer in front of several, for example `http://cs-invoker-pool:8082`. It must be an `http` or `https` URL. Not needed when every role runs in one process, which is the default of `cs-server`; required in a process without the `invoker` role, which refuses to start without it. The invoker accepts a call only with a Tikti token of the installation's own codeQ key (`plugins.messaging.codeq.credential`), so no further secret or setting is needed.
-- `parent_activation_hosts` — the host names under which functions reach this installation's HTTP gateway, for example `sous.example.com`: names only, without scheme, port or path, compared without regard to case. A `cs.http.fetch` (cs-js or cs-wasm) to one of them carries `X-CS-Parent-Activation` with the calling activation, which the gateway records as `parent_activation_id` and `GET /v1/tenants/{tenant}/activations/{id}/tree` follows. A request to any other host never carries the header, also after a redirect and also when the function set it itself, so that third parties do not learn the activations of a tenant. Empty, the default, sends the header nowhere. Another value fails the load of the file.
-- `workers.threads` — the number of handlers of the consumer of `cs.invoke` in one process. Each takes one message at a time. The ticks of schedules have a consumer of their own, with as many handlers as `threads` and at most 4. The example sets `32`; a missing value means `1`.
-- `workers.max_inflight` — how many invocations one process holds a place for at once, counting both the calls whose callers wait and the queued work. A caller that waits is refused at once with `429 CS_CONCURRENCY_LIMIT` when no place is free; queued work goes back to its queue and comes again later. The example sets `2048`; a missing value means `1`. The tenant's share is separate: 64 at once per tenant in one process (`internal/limits.DefaultTenantMaxInflight`), changed at process start with `CS_INVOKER_TENANT_INFLIGHT`. A waiting caller above it is refused with `429 CS_TENANT_INFLIGHT_LIMIT`. Both answers carry `Retry-After: 1`. With `isolation.mode: process`, every place in use is a function process: size `max_inflight` to the memory of the machine (see [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function)).
-- `isolation.mode` — where the code of functions runs. `process`: every function runs in a process of its own, which the invoker starts from its own program; nothing else has to be installed. A process runs one version of one function of one tenant and nothing else, it is held to the function's memory (`memory_mb`) and processor time as far as its runtime allows, and when it breaks or is ended only its invocation fails. `none`: functions run inside the invoker process; there is no hand-over to a process, a cs-js function has no memory limit, and a function that fills the memory of the process takes the invoker, and everything else it runs, with it. `none` is for installations that run only code they trust. A file without the setting means `process`, and `none` on Windows, where process isolation is not available. Any other value fails the load of the file. With `process`, the server does not start when it cannot start a function process, which is always the case on Windows.
-- `isolation.spare` — how many fresh function processes wait ready, at the most, for functions that have none of their own. The invoker keeps as many ready as invocations took fresh processes (spare or started on demand) in the busiest second of the last minute, from `spare_min` to `spare`: a burst of such functions finds the next burst like it ready, and a minute without one ends the spares beyond `spare_min`. An invocation that finds none ready starts one, which takes a few milliseconds more and is counted in `cs_invoker_function_processes_total{start="on_demand"}`. Default `4`; a missing value or one below `1` means the default; a value above `256` fails the load of the file. Used only with `mode: process`.
-- `isolation.spare_min` — how many fresh function processes wait ready however few were taken lately. Default `1`, or `spare` when that is less; `0` keeps none ready while no invocation needs one, so that the first one after a quiet minute starts its own; a value below `0` or above `spare` fails the load of the file. Used only with `mode: process`.
-- `isolation.keep` — how many processes that ran a function are kept, in all, for the next invocation of the same version of that function. A kept process waits up to one minute and runs at most 1000 invocations; neither is configurable. Default `32`; `0` keeps none, so that every invocation runs in a process that nothing ran in before, at the cost of starting one each time; a value below `0` or above `4096` fails the load of the file. Used only with `mode: process`.
-- `isolation.python` — how cs-python interpreters run. `namespaces`: each interpreter runs in Linux namespaces of its own, as an unprivileged user that sees only its scratch directory and what `python3` needs, with no network; where the system or the container's policy refuses the namespaces, a cs-python function fails with `IsolationUnavailable` instead of running unisolated. The invoker tries one interpreter so as it starts, on Linux, and says what it found in its log, in the last line of its `/readyz` and in `cs_python_isolation_available` (see [Security](Operators-Security#the-runtimes) and [cs-python and its namespaces](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces)). `none`: each interpreter runs as the user of the server, which the server warns of at start, for installations that run only code they trust; it also warns when that user is root. A file without the setting means `namespaces`; any other value fails the load of the file. Systems other than Linux have no such namespaces, and run every interpreter as the user of the server.
-- `cache.bundles_max`, `cache.bytes_max` — bounds of the invoker's bundle cache: how many bundles it keeps and how many bytes they may be together. Bundles are cached by their SHA-256, so an entry never goes stale; when a bound is passed, the bundle used longest ago is dropped. A bundle is verified against its digest when it is read from storage. A missing or zero value for either turns the cache off, and every invocation reads its bundle from the database.
-- `cache.code_bytes_max` — how much memory the compiled code of functions may take in one process, in bytes. The runtimes compile the code of a function once, the files of a cs-js function into goja programs and a cs-wasm module through wazero, and keep it for the next invocations, named by the SHA-256 digest of the code, so an entry never goes stale; when the bound is passed, the code used longest ago is dropped, and compiled again when it runs again. Every invocation still runs the compiled code in a goja runtime or a wazero instance of its own, so nothing of one invocation reaches the next. The size of an entry is estimated from the size of its code: eight times the source of a cs-js file, about what it takes compiled, and four times a cs-wasm module, about what it takes compiled and its bytes, which the runtime keeps to find the module again without hashing them. With `isolation.mode: process` each function process has this bound for the code of its own function; with `none` the invoker has it for all functions. Default `134217728` (128 MiB); a missing or zero value means the default, and a value below `0` fails the load of the file.
-- `limits.max_result_bytes` — maximum size of the result a function returns, encoded as JSON as it is stored. The end of a longer body is cut until the result fits, and the answer carries `X-CS-Truncated`. Default `262144` (256 KiB), at most `524288`.
-- `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
-- `limits.invoke_depth` — how many calls of `cs.invoke` deep a chain of functions may go from its first function: a function that an HTTP request, a schedule or any other trigger started is at depth 0, the function it calls at depth 1, and so on. The call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and runs nothing, so that functions that call each other, A to B to A, end. Default `8`; a missing value or `0` means the default; a value below `0` or above `32` fails the load of the file. See [Calling another function](Reference-Host-Contract#calling-another-function).
-- `limits.max_log_bytes` — cumulative per-activation log byte cap. What exceeds it is dropped, and the log ends with the line `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}`. Default `1048576` (1 MiB), at most `3145728`.
-- `limits.python_scratch_mb` — how many megabytes the scratch directory of a cs-python interpreter may hold besides the files of its bundle. The scratch directory is the interpreter's working directory and its `/tmp`, and an interpreter that a function process keeps takes it, with what its function left there, to the next invocation of the same version. With `isolation.python: namespaces`, on Linux, the directory is a tmpfs of the interpreter's own, as large as the files of the bundle and this quota, with room for one file or directory for every 16 KiB of it (4,096 with the default): a write past either fails in the function with `OSError` (`ENOSPC`), and what functions write there is memory of the invoker's container, not of its disk, which the `memory_mb` of the function does not count (see [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function)). An interpreter that is not isolated, with `isolation.python: none` or on a system other than Linux, writes to a directory of the host, where nothing holds one invocation to the quota: the function process measures the directory after each answer and does not keep an interpreter that left more than the quota there, so that its directory goes with it. In both cases no file grows beyond the quota (`EFBIG`). The quota is the invoker's, the same for every function. Default `64`; a missing value or `0` means the default; a value below `0` or above `65536` fails the load of the file, so that a value given in bytes is not taken for megabytes.
-- `retry.max_attempts` — how often, at most, the work nobody waits for runs: API calls in `async` mode, ticks of schedules and messages of subscriptions. `1`, the default, disables retry; the most is `10`, and a value outside `0` to `10` fails the load of the file. Callers that wait (HTTP, synchronous API calls, Cadence activities) are never retried by Sous.
-- `retry.base_ms` — the wait after the first failed attempt, in milliseconds. It doubles with each further attempt. Default `500`.
-- `retry.max_ms` — cap on the wait. Default `30000`.
-- `retry.jitter_pct` — how far, in percent, a wait is moved at random, either way. Default `20`. codeQ counts in whole seconds, so no wait is shorter than one second.
-- `retry.retryable_errors` — the failures that are repeated. A failure is named by the error type the runtime reported (`Timeout`, `Exception`, `MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed`, ...) or by the code of its status (`CS_RUNTIME_TIMEOUT` for status `timeout`, `CS_RUNTIME_EXCEPTION` for status `error`, whatever the error type). `CS_RUNTIME_MEMORY_LIMIT` is not one of these names; a policy names a memory failure `MemoryLimitExceeded`. The default list, shown above, repeats timeouts and nothing else.
-- `retry.dlq_topic` — the topic for the dead-letter envelopes of work that failed for good. Empty means `plugins.messaging.codeq.topics.dlq_invoke`, which is `cs.dlq.invoke` by default.
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `http.addr` | string | Required | Listen address, usually `:8082`. Besides the probes and metrics it serves `POST /internal/v1/invoke`, where the installation's other processes send synchronous calls |
+| `url` | string | empty | Where processes without the `invoker` role reach the invoker: `http://host:port` of its `http.addr`, or of a load balancer in front of several. Required in those processes. Must be an `http` or `https` URL |
+| `parent_activation_hosts` | list | empty | Host names under which functions reach this installation's gateway, such as `sous.example.com`: without scheme, port or path, in any case. Another form fails the load |
 
-How attempts, waits and dead letters work is described in [Retries and dead letters](Managing-Functions-Retries). The limits of a function, and what each isolation mode enforces, are described in [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
+**How the invoker trusts a call.** It accepts a call only with a Tikti token of the installation's own codeQ key (`plugins.messaging.codeq.credential`). You need no other secret.
 
-## cs_scheduler
+**What `parent_activation_hosts` does.** A `cs.http.fetch` to one of these hosts carries `X-CS-Parent-Activation` with the calling activation. The gateway records it as `parent_activation_id`, which links the two in the [activation tree](Operators-Observability#tracing). Requests to other hosts never carry the header, even after a redirect or when the function sets it. That keeps a tenant's activation IDs from third parties.
 
-```yaml
-cs_scheduler:
-  tick_ms: 1000
-  max_catchup_ticks: 60
-  leader_election:
-    enabled: true
-    lease_name: cs-scheduler
-```
+### Workers
 
-The `cs_scheduler` section is ignored. Sous has no scheduler of its own any more: codeQ's cron produces the ticks of schedules, the control plane registers and reconciles the rules, and the invoker runs the ticks. A file that still has `tick_ms`, `max_catchup_ticks` or `leader_election` loads, and the values change nothing; remove the section at the next edit. What schedules need instead is the scope `codeq:schedules:manage` on the installation's codeQ key and, if the default does not suit, `plugins.messaging.codeq.topics.schedule`. See [Schedule](Event-Sources-Schedule) and [Migrations](Operators-Migrations).
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `workers.threads` | integer | `1` (example: `32`) | How many messages of `cs.invoke` one process handles at once. Schedule ticks have their own handlers: as many as `threads`, up to 4 |
+| `workers.max_inflight` | integer | `1` (example: `2048`) | How many invocations one process runs at once, synchronous and queued together |
+
+What happens when there is no room:
+
+| Limit reached | Synchronous call | Queued work |
+| --- | --- | --- |
+| `max_inflight` | `429 CS_CONCURRENCY_LIMIT` with `Retry-After: 1` | Returns to its queue and comes again later |
+| The tenant's share, 64 invocations at once in one process | `429 CS_TENANT_INFLIGHT_LIMIT` with `Retry-After: 1` | Returns to its queue and comes again later |
+
+Change the tenant's share with the environment variable `CS_INVOKER_TENANT_INFLIGHT`.
+
+With `isolation.mode: process`, every running invocation is a process. Size `max_inflight` to the machine's memory: see [Sizing](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function).
+
+### Isolation
+
+| Setting | Type | Default | Range | Meaning |
+| --- | --- | --- | --- | --- |
+| `isolation.mode` | string | `process`; `none` on Windows | `process`, `none` | Whether each function runs in its own process or inside the invoker |
+| `isolation.spare` | integer | `4` | up to `256` | Most fresh processes kept ready for functions that have none. Below `1` means the default |
+| `isolation.spare_min` | integer | `1`, or `spare` if that is less | `0` to `spare` | Fewest fresh processes kept ready |
+| `isolation.keep` | integer | `32` | `0` to `4096` | Most used processes kept for the next call of the same version, across all functions |
+| `isolation.python` | string | `namespaces` | `namespaces`, `none` | How cs-python interpreters are isolated |
+
+A value outside its range fails the load. `spare`, `spare_min` and `keep` apply only to `mode: process`.
+
+**`mode: process`.** The invoker starts the processes from its own program, so you install nothing else. A process runs one version of one function of one tenant. It is held to the function's memory (`memory_mb`) and processor time, as far as the runtime allows. If it breaks, only its invocation fails. The server does not start if it cannot start a function process, which is always the case on Windows.
+
+**`mode: none`.** Functions run inside the invoker.
+
+> **Warning:** Use `mode: none` only if you trust all the code you run. A cs-js function then has no memory limit, and a function that fills the memory takes down the invoker and everything it runs.
+
+**Spare processes.** The invoker keeps as many ready as invocations needed in the busiest second of the last minute, between `spare_min` and `spare`. An invocation that finds none starts one, which takes a few more milliseconds and counts in `cs_invoker_function_processes_total{start="on_demand"}`. With `spare_min: 0`, the first such call after a quiet minute starts its own.
+
+**Kept processes.** A kept process waits up to one minute and runs at most 1000 invocations. You cannot change either number. With `keep: 0`, every invocation runs in a process that ran nothing before, and pays for starting one.
+
+**`python: namespaces`.** On Linux, each interpreter runs in its own namespaces as an unprivileged user. It sees only its scratch directory and what `python3` needs, and has no network.
+
+- If the system or the container's policy refuses the namespaces, cs-python functions fail with `IsolationUnavailable`. They do not run unisolated.
+- The invoker tests this at start. The result is in its log, in the last line of its `/readyz` and in the metric `cs_python_isolation_available`.
+- Systems other than Linux have no such namespaces. There, every interpreter runs as the server's user.
+
+**`python: none`.** Each interpreter runs as the server's user. Use it only if you trust all the code you run. The server logs a warning at start, and another if that user is root.
+
+See [Security: the runtimes](Operators-Security#the-runtimes) and [cs-python and its namespaces](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces).
+
+### Caches
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `cache.bundles_max` | integer | `0`, cache off (example: `1000`) | Most bundles the invoker keeps in memory |
+| `cache.bytes_max` | integer | `0`, cache off (example: `536870912`, 512 MiB) | Most bytes those bundles may take together |
+| `cache.code_bytes_max` | integer | `134217728` (128 MiB) | Memory one process may use for compiled code. `0` means the default; a negative value fails the load |
+
+**Bundles.** Set both bounds: if either is missing or `0`, every invocation reads its bundle from the database. Bundles are cached by their SHA-256, so an entry never goes stale. When a bound is passed, the least recently used bundle goes first.
+
+**Compiled code.** cs-js and cs-wasm compile a function once and keep the result for later invocations. Each invocation still runs in its own `goja` runtime or `wazero` instance, so nothing passes from one to the next. The least recently used code goes first and is compiled again when needed.
+
+- The size of an entry is an estimate: eight times the source of a cs-js file, or four times a cs-wasm module.
+- With `isolation.mode: process`, each function process has this bound for its own function. With `none`, the invoker has it for all functions.
+
+### Limits
+
+| Setting | Type | Default | Range | Meaning |
+| --- | --- | --- | --- | --- |
+| `limits.max_result_bytes` | integer | `262144` (256 KiB) | up to `524288` | Largest result, measured as stored JSON. The end of a longer body is cut, and the response carries `X-CS-Truncated` |
+| `limits.max_error_bytes` | integer | `65536` (64 KiB) | | Largest error message. The end of a longer one is cut |
+| `limits.max_log_bytes` | integer | `1048576` (1 MiB) | up to `3145728` | Largest log of one activation. The rest is dropped, and the log ends with `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}` |
+| `limits.invoke_depth` | integer | `8` | up to `32` | How deep a chain of `cs.invoke` calls may go |
+| `limits.python_scratch_mb` | integer | `64` | up to `65536` | Megabytes a cs-python scratch directory may hold besides the bundle's files |
+
+For every one of these, `0` means the default. The server does not start with a value above its range. A negative `invoke_depth` or `python_scratch_mb` also fails the load.
+
+**`invoke_depth`.** The function that a trigger starts is at depth 0, the one it calls is at depth 1, and so on. A call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and runs nothing. This ends functions that call each other in a loop. See [Calling another function](Reference-Host-Contract#calling-another-function).
+
+**`python_scratch_mb`.** The scratch directory is the interpreter's working directory and its `/tmp`. A kept interpreter carries the directory, with what its function left there, to the next invocation of the same version. The quota is the same for every function.
+
+| | Isolated (`python: namespaces` on Linux) | Not isolated |
+| --- | --- | --- |
+| Where the files are | In memory, on the interpreter's own tmpfs | In a directory on the host |
+| Size | The bundle's files plus the quota | No limit during one invocation |
+| Number of files | One file or directory for every 16 KiB of quota: 4,096 by default | No limit |
+| Past the quota | The write fails with `OSError` (`ENOSPC`) | After each response, the function process measures the directory. An interpreter over the quota is not kept, and its directory is deleted |
+
+In both cases, no single file can grow beyond the quota (`EFBIG`). Isolated scratch files use the memory of the invoker's container, and the function's `memory_mb` does not count them. Include them when you [size the invoker](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function).
+
+[Limits of a running function](Operators-Capacity-and-Limits#limits-of-a-running-function) describes what each isolation mode enforces.
+
+### Retry
+
+These settings apply to queued work: asynchronous API calls, schedule ticks and subscription messages. Sous never retries a synchronous call or a Cadence activity.
+
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `retry.max_attempts` | integer | `1`, no retry | Most times the work runs, the first included. A value outside `0` to `10` fails the load; `0` means `1` |
+| `retry.base_ms` | integer | `500` | Wait after the first failed attempt. It doubles with each further attempt |
+| `retry.max_ms` | integer | `30000` | Longest wait |
+| `retry.jitter_pct` | integer | `0`, no jitter (example: `20`) | How far to move a wait at random, in percent, either way. From `0` to `100` |
+| `retry.retryable_errors` | list | the four in the example above | The failures to retry |
+| `retry.dlq_topic` | string | `plugins.messaging.codeq.topics.dlq_invoke` | Topic for the dead-letter envelopes of work that failed permanently |
+
+- **Shortest wait.** codeQ counts in whole seconds, so no wait is shorter than one second.
+- **Naming a failure.** Use the error type that the runtime reports (`Timeout`, `Exception`, `MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed` and others). You can also use the code of the status: `CS_RUNTIME_TIMEOUT` for status `timeout`, `CS_RUNTIME_EXCEPTION` for status `error` with any error type.
+- **Memory failures.** Write `MemoryLimitExceeded`. `CS_RUNTIME_MEMORY_LIMIT` does not match.
+- **The default list** retries timeouts and nothing else.
+- **Never retried.** Some codes, such as validation errors, are not retried even if you list them.
+
+See [Retries and dead letters](Managing-Functions-Retries).
 
 ## cs_cadence_poller
 
@@ -387,50 +650,113 @@ cs_cadence_poller:
     max_inflight_tasks_default: 256
 ```
 
-`cs_cadence_poller` says how the processes of an installation reach Cadence, and tunes the `cadence` role, the Cadence poller. The role starts only when `--roles` names it. Sous speaks the gRPC API of the Cadence frontend (`uber.cadence.api.v1`) directly; see [Cadence Activities](Event-Sources-Cadence-Activities#how-sous-reaches-cadence).
+This section sets how the installation reaches Cadence, and tunes the Cadence poller (the `cadence` role). Without Cadence, leave `cadence.addr` empty. [How Sous reaches Cadence](Event-Sources-Cadence-Activities#how-sous-reaches-cadence) describes the connection.
 
-- `cadence.addr` — `host:port` of the gRPC API of the Cadence frontend. A host without a port uses `7833`. The variable `CS_CADENCE_ADDR` overrides it. Empty means the installation has no Cadence: the `cadence` role then refuses to start, a heartbeat of a function fails with `CS_CADENCE_HEARTBEAT_FAILED`, and a call of a function to the workflow API of Cadence (`cs.cadence.startWorkflow` and the calls beside it) with `CS_CADENCE_UNAVAILABLE`. The poller needs it to take and answer tasks, and the invoker to record the heartbeats of the activities it runs and to serve the calls of functions to Cadence, so every process with either role needs it. `cs fn test --stack` with this file reaches the same Cadence for the calls of the function it runs. The Helm chart leaves it empty and the poller out; an installation with Cadence sets it once in the chart's values, and every Deployment gets it.
-- `cadence.identity` — how the process names itself to Cadence in its answers and heartbeats. Default `sous@<hostname>`. Polls carry the `worker_id` of their binding instead.
-- `cadence.tls.enabled` — connect with TLS. Without it the connection is plain gRPC.
-- `cadence.tls.ca_file` — PEM file of the authorities the frontend's certificate must come from. Empty means those of the system.
-- `cadence.tls.cert_file`, `cadence.tls.key_file` — client certificate and key, for a frontend that asks for one. Both or neither; one without the other fails the load of the file.
-- `cadence.tls.server_name` — the name the frontend's certificate must have, when it is not the host of `addr`.
-- `tenant_domains` — the Cadence domains of each tenant, by tenant: `acme: [orders, billing]`. Cadence knows no tenants: a domain is what it keeps apart, so a tenant uses only the domains it is given here. A domain belongs to one tenant at most: a domain given to two tenants, or twice to one, and a tenant or a domain without a name, fail the load of the file. A tenant left out uses none, so an installation with Cadence lists every tenant that binds workers or whose functions call Cadence. The control plane refuses a worker binding of another domain with `403 CS_AUTHZ_DENIED`, and the poller does not poll a stored one, which it logs and counts in `cs_cadence_bindings_unowned` (see [Domains](Event-Sources-Cadence-Activities#domains)). The control plane also refuses, with `403 CS_AUTHZ_DENIED`, the publish of a version whose manifest names in `capabilities.cadence.domains` a domain that is not one of its tenant's, and the invoker refuses, with `CS_RUNTIME_CAPABILITY_DENIED`, every call of a function to a domain that is not, or is no longer, one of its tenant's. A process reads the setting when it starts. With the Helm chart it goes in `.Values.config` like the rest of the section; the local stack gives `acme-dev` the domain `sous-test` and `admin-dev` the domain `sous-admin-test`.
-- `http.addr` — listen address of the poller, where it serves `/healthz`, `/readyz` and `/metrics`. A file that leaves it out, or leaves it empty, gets `:8084`, the port the role had while its address could not be set, so an installation that sets nothing keeps it. A process without the `cadence` role does not listen there.
-- `refresh_seconds` — how often the poller re-reads the worker bindings and reconciles its long polls: it starts those of new or re-enabled bindings, restarts those of changed ones, and stops those of deleted or disabled ones. The example sets `10`; a missing value or one below `1` means one second.
-- `heartbeat.max_per_second` — how many heartbeats of one activity go to Cadence each second, at most. A heartbeat that comes sooner after the last one sent is not sent, and gets the answer the last one got. The example sets `2`; a missing value or one below `1` means `1`. See [Heartbeats](Event-Sources-Cadence-Activities#heartbeats).
-- `limits.max_inflight_tasks_default` — the `limits.max_inflight_tasks` that the control plane gives a binding created or changed without one: how many of its tasks, activities or decision tasks, one poller process has in flight at once. The example sets `256`; a missing value leaves such bindings at `0`, which the poller runs as `1`.
-- `tenant_domains` — the Cadence domains of each tenant, as `tenant: [domain, ...]`. A domain belongs to one tenant at most: a file that gives one to two tenants does not load. Cadence knows no tenants, so a workflow of a tenant may name a domain other than its run's, to start a child or to signal or cancel another run, only when it is one of these; a tenant left out names none. See [Cadence Workflows](Event-Sources-Cadence-Workflows#domains).
+| Setting | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `cadence.addr` | string | empty, no Cadence | `host:port` of the Cadence frontend's gRPC API (`uber.cadence.api.v1`). Without a port, `7833`. `CS_CADENCE_ADDR` overrides it |
+| `cadence.identity` | string | `sous@<hostname>` | How the process names itself to Cadence in responses and heartbeats. Polls carry their binding's `worker_id` instead |
+| `cadence.tls.enabled` | boolean | `false` | Connects with TLS. Otherwise the connection is plain gRPC |
+| `cadence.tls.ca_file` | string | the system's authorities | PEM file of the certificate authorities to trust |
+| `cadence.tls.cert_file`, `cadence.tls.key_file` | string | empty | Client certificate and key, if the frontend asks for them. One without the other fails the load |
+| `cadence.tls.server_name` | string | the host of `addr` | The name the frontend's certificate must have |
+| `tenant_domains` | map | empty | The Cadence domains of each tenant |
+| `http.addr` | string | `:8084` | Where the `cadence` role serves `/healthz`, `/readyz` and `/metrics` |
+| `refresh_seconds` | integer | `1` (example: `10`) | How often the poller reads the worker bindings again. It then starts, restarts or stops their polls to match |
+| `heartbeat.max_per_second` | integer | `1` (example: `2`) | Most heartbeats of one activity sent to Cadence each second. An earlier one is not sent, and gets the previous response. See [Heartbeats](Event-Sources-Cadence-Activities#heartbeats) |
+| `limits.max_inflight_tasks_default` | integer | `0`, which runs as `1` (example: `256`) | `limits.max_inflight_tasks` of a binding created or changed without one: how many of its tasks one poller process has in flight |
+
+### Who needs the Cadence address
+
+Set `cadence.addr` for every process with the `cadence` or `invoker` role. The poller takes and completes tasks. The invoker records heartbeats and serves the calls that functions make to Cadence. `cs fn test --stack` with this file reaches the same Cadence.
+
+When `cadence.addr` is empty:
+
+- the `cadence` role does not start;
+- a function's heartbeat fails with `CS_CADENCE_HEARTBEAT_FAILED`;
+- `cs.cadence.startWorkflow` and the calls beside it fail with `CS_CADENCE_UNAVAILABLE`.
+
+The Helm chart leaves the address empty and the poller out. Set the address once in the chart's values, and every Deployment gets it.
+
+### Domains of tenants
+
+Cadence does not know Sous tenants; it separates work only by domain. `tenant_domains` says which domains each tenant may use:
+
+```yaml
+cs_cadence_poller:
+  tenant_domains:
+    acme: [orders, billing]
+```
+
+A domain belongs to one tenant at most. The load fails if a domain appears twice, or if a tenant or a domain has no name. A tenant you leave out has no domains, so list every tenant that binds workers or whose functions call Cadence.
+
+| Use of a domain the tenant does not own | Result |
+| --- | --- |
+| Creating or changing a worker binding | `403 CS_AUTHZ_DENIED` |
+| Publishing a version whose manifest names it in `capabilities.cadence.domains` | `403 CS_AUTHZ_DENIED` |
+| A stored worker binding | The poller does not poll it, logs it and counts it in `cs_cadence_bindings_unowned` |
+| A function's call to Cadence | `CS_RUNTIME_CAPABILITY_DENIED` |
+| A workflow that starts a child in it, or signals or cancels a run in it | The call fails. The domain of the workflow's own run is always allowed. See [Cadence Workflows](Event-Sources-Cadence-Workflows#domains) |
+
+With the Helm chart, the setting goes in `.Values.config` like the rest of the section. The local stack gives `acme-dev` the domain `sous-test` and `admin-dev` the domain `sous-admin-test`. See [Domains](Event-Sources-Cadence-Activities#domains).
 
 ## Activation sampling
 
-Activation sampling is not a YAML knob: it is a policy of a function, declared as `sampling` in its manifest or given as `config.sampling` when a version is published, and the invoker applies it to the activations of that version. The block shape, validation rules, the invocations whose records are kept in full whatever the policy says, and the retention impact are documented in [Operators Observability](Operators-Observability#activation-sampling).
+Sampling is not in this file. Each function sets its own, as `sampling` in its manifest or `config.sampling` when you publish a version:
 
 ```json
 "sampling": { "mode": "tail", "tailOnError": true, "tailOnSlowMs": 250 }
 ```
 
+[Observability](Operators-Observability#activation-sampling) describes the modes and rules.
+
 ## Environment variable overrides
 
-Sous deliberately keeps the YAML as the main configuration surface. The environment variables it reads are:
+These variables replace a setting of the file:
 
-- `CS_CLUSTER_NAME`, `CS_ENVIRONMENT` — override `cluster_name` and `environment`.
-- `CS_CEFASDB_ADDR`, `CS_CEFASDB_CREDENTIAL` — override `plugins.persistence.cefasdb.addr` and `credential`.
-- `CS_CODEQ_BASE_URL`, `CS_CODEQ_CREDENTIAL` — override `plugins.messaging.codeq.base_url` and `credential`.
-- `CS_CADENCE_ADDR` — overrides `cs_cadence_poller.cadence.addr`.
-- `CS_INVOKER_TENANT_INFLIGHT` — how many invocations of one tenant an invoker process runs at once, instead of the default `64`. Read at the start of a process with the `invoker` role. There is no YAML key for it.
-- `VAULT_TOKEN` — read by the `vault` secrets driver when `plugins.secrets.vault.token` is blank.
+| Variable | Setting |
+| --- | --- |
+| `CS_CLUSTER_NAME` | `cluster_name` |
+| `CS_ENVIRONMENT` | `environment` |
+| `CS_CEFASDB_ADDR` | `plugins.persistence.cefasdb.addr` |
+| `CS_CEFASDB_CREDENTIAL` | `plugins.persistence.cefasdb.credential` |
+| `CS_CODEQ_BASE_URL` | `plugins.messaging.codeq.base_url` |
+| `CS_CODEQ_CREDENTIAL` | `plugins.messaging.codeq.credential` |
+| `CS_CADENCE_ADDR` | `cs_cadence_poller.cadence.addr` |
 
-`SOUS_FUNCTION_PROCESS` is not a setting. The invoker sets it to `1` in the environment of the function processes it starts, and a `cs-server` that finds it set runs one function for an invoker instead of starting as a server. Do not set it: a `cs-server` started with it does not become a server. It finds no invoker on the other end, says so on stderr and exits.
+A credential variable does not replace `credential_file`. If the file sets `credential_file`, remove it, or the server fails because both are set.
 
-No other field documented above accepts an environment-variable override; operators that need per-environment differences template the YAML at deployment time.
+Two variables have no direct equivalent in the file:
 
-## Cross-references
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CS_INVOKER_TENANT_INFLIGHT` | `64` | How many invocations of one tenant an invoker process runs at once. Read at start. A value that is not a positive number means the default |
+| `VAULT_TOKEN` | | The Vault token, when `plugins.secrets.vault.token` is empty. `vault.token_env` can name another variable |
 
-- [Operators Capacity and Limits](Operators-Capacity-and-Limits) — how each limit knob maps to a throughput ceiling.
-- [Operators Observability](Operators-Observability) — what a process emits to Prometheus.
-- [Operators Security](Operators-Security) — the threat model the defaults enforce.
-- [Operators Runbooks](Operators-Runbooks) — incident playbooks keyed off configuration thresholds.
-- [Deployment Kubernetes](Operators-Deployment-Kubernetes) — Helm values that compose into the YAML file.
-- `internal/config` — the Go types backing every field above: `Config` in `config.go`, and a file for each section (`server.go`, `plugins.go`, `control.go`, `gateway.go`, `invoker.go`, `cadence.go`) with its defaults and its checks.
-- `config.example.yaml` — the example file rendered at the repository root.
+No other setting has a variable. If your environments need different values, generate the file for each when you deploy.
+
+> **Note:** Do not set `SOUS_FUNCTION_PROCESS`. The invoker sets it to `1` for the function processes it starts. A `cs-server` that you start with it does not become a server: it finds no invoker, prints an error and exits.
+
+## Settings that do nothing
+
+Sous still accepts these, so that older files load. Remove them when you next edit the file.
+
+| Setting | What to use |
+| --- | --- |
+| `tikti` at the top level | `plugins.authn.tikti` |
+| `kvrocks` at the top level | `plugins.persistence.cefasdb` |
+| `codeq` at the top level | `plugins.messaging.codeq` |
+| `cs_scheduler`, with `tick_ms`, `max_catchup_ticks` and `leader_election` | Nothing: codeQ produces the schedule ticks. Schedules need the scope `codeq:schedules:manage` on the installation's codeQ key, and `plugins.messaging.codeq.topics.schedule` if the default topic does not suit you |
+| `CS_TIKTI_INTROSPECTION_URL`, `CS_TIKTI_API_KEY` and `CS_TIKTI_CACHE_TTL_SECONDS` in the environment | `plugins.authn.tikti` |
+
+See [Schedule](Event-Sources-Schedule) and [Migrations](Operators-Migrations).
+
+## Next steps
+
+- [Capacity and Limits](Operators-Capacity-and-Limits): how the limits translate into throughput.
+- [Observability](Operators-Observability): what a process reports about itself.
+- [Security](Operators-Security): what the defaults protect.
+- [Deployment: Kubernetes](Operators-Deployment-Kubernetes): the Helm values that become this file.
+- [Runbooks](Operators-Runbooks): what to do when a limit is reached.
+
+In the repository, `internal/config` holds the Go types, defaults and checks behind every setting.

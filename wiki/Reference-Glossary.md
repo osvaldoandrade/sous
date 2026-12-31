@@ -1,81 +1,239 @@
 # Reference: Glossary
 
-This page is the authoritative term list for Sous. It defines the nouns the rest of the wiki uses without re-introducing them — when a page says "draft" or "alias" or "WorkerBinding", it is using the definition recorded here. The terms are alphabetised so a reader scanning the wiki can land on the glossary, find the term, and follow the cross-link back to the page that uses it. Where a term is implemented by a concrete struct or package in the repo, the definition cites the path; the prose stays authoritative even when the code evolves.
+This page defines the terms that the wiki uses, in alphabetical order. Each entry links to the page that explains the term in full.
 
-## Terms
+If you are new to Sous, read these first, in this order: [function](#function), [manifest](#manifest), [capability](#capability), [draft](#draft), [version](#version), [alias](#alias), [trigger](#trigger), [activation](#activation).
 
-**Activation.** A single execution of a function version. Every activation has an `activation_id` (a UUID issued by the trigger), a tenant/namespace pair, a `ref` to a function and version, and a terminal status of `success`, `error`, or `timeout`. Activations are stored in CefasDB, expire after `activation_ttl_seconds`, and surface through the activation API. See [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
+## A
 
-**Alias.** A mutable pointer from a short name (commonly `dev`, `staging`, `prod`) to a specific `FunctionVersion`. Aliases let invokers target a moving target while versions stay immutable. The control plane writes an alias as a single record, so an alias swap is atomic — readers see either the old version or the new version, never a torn state. See [REST-API](Developers-REST-API) for the alias endpoints.
+### Activation
 
-**Binding (WorkerBinding).** A control-plane record that ties a Cadence task list to a function. The Cadence poller (the `cadence` role of `cs-server`) reads a binding to learn which domain and task list to long-poll, which activity names map to which function refs, and which codecs decode the input and encode the output. The Go type lives at `internal/domain/cadence.go` (`WorkerBinding`). See [Cadence activities](Event-Sources-Cadence-Activities).
+The record of one run of a function. It has an ID (`activation_id`), the function and version that ran, the trigger, the status (`success`, `error` or `timeout` once it ended), the result and the log. It expires after `cs_control.limits.activation_ttl_seconds`. See [the activation](Programming-Model-Functions#the-activation-the-durable-record).
 
-**Capability.** A per-version allowlist that limits what user code can do. Capabilities cover KV access (prefix and ops), codeQ publish topics, and HTTP egress hosts plus timeout. The control plane validates the capability block at publish time; the runtime enforces it at invocation time. Manifest capabilities are part of the [Reference-Schemas](Reference-Schemas) page.
+### Alias
 
-**codeQ.** The task queue Sous uses for the work nobody waits for: API calls in async mode (topic `cs.invoke`), the ticks of schedules (topic `cs.schedule`, produced by codeQ's own cron), and the messages of the topics that functions publish and subscribe to. The invoker takes this work from codeQ, answers each task with the outcome of the function, and returns a failed attempt to the queue when the retry policy repeats it. An invocation whose caller waits (HTTP, a synchronous API call, a Cadence activity) does not pass through codeQ: it goes straight to an invoker. See [codeQ](Enabled-Services-codeQ).
+A name, such as `dev` or `prod`, that points at one version of a function. You release or roll back by moving the alias. The move is atomic: a caller gets the old version or the new one. See [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases).
 
-**CefasDB.** The database of Sous. It holds functions, versions, bundles, activations, logs, schedules, bindings, policies, signing keys, audit history, and what functions store through `cs.kv`. Sous runs it as a single node. See [CefasDB](Enabled-Services-CefasDB).
+## B
 
-**Codec.** A pluggable encoder/decoder for Cadence activity input/output bytes. The `WorkerBinding` record has an `input_codec` and an `output_codec`, which the poller applies (JSON, msgpack, or raw bytes); JSON when they are empty. A binding that names another codec is refused with `CS_VALIDATION_UNSUPPORTED_CODEC`. See [Cadence activities](Event-Sources-Cadence-Activities).
+### Bundle
 
-**Cold start.** A run for which the invoker first has to read the function's bundle from CefasDB and check it against its digest. The invoker keeps the bundles it has read in a cache keyed by their SHA-256 (`cs_invoker_pool.cache.bundles_max`, `bytes_max`), so later runs of the same code skip the read. The process that runs a function also keeps its bundle unpacked and its code compiled, so later runs there skip the unpacking, the hashing and the compilation too (`cs_invoker_pool.cache.code_bytes_max`). The sandbox itself is still started for every activation, but for cs-python in a function process, which keeps the interpreter of the last activation, in its sandbox, for the next activation of the same version. The metric `cs_invoker_cold_starts_total{runtime}` counts cold starts. See [Capacity and Limits](Operators-Capacity-and-Limits).
+The files of a function, packed together with its manifest. Sous identifies a bundle by the SHA-256 of its content. See [Packages](Managing-Functions-Packages).
 
-**Control plane.** The half of Sous that owns lifecycle and policy: functions, drafts, versions, aliases, schedules, worker bindings, signing keys, and audit. The control plane is the `control` role of `cs-server` and persists state in CefasDB. It also keeps the rules of the schedules on codeQ in line with the schedule records. Control-plane writes are the only operations that can change configuration; the data plane reads them at activation time. See [Architecture](Operators-Architecture).
+## C
 
-**Cs CLI.** The first-party command-line client (`cs`) that talks to the control plane. The CLI handles bundle packaging, draft uploads, publishes, alias updates, schedule and binding management, and activation tail. `cs fn test` runs a function from a local directory, in its own runtime, without the platform, or with `--stack` on the storage and the queue of a stack. See [CLI](Developers-CLI).
+### Cadence poller
 
-**Data plane.** The half of Sous that owns execution: the HTTP gateway, the Cadence poller, and the invoker (the `gateway`, `cadence`, and `invoker` roles of `cs-server`). The gateway and the poller hand an invocation whose caller waits directly to an invoker. The invoker also takes the queued work from codeQ, runs user code under capability enforcement, records each activation, and answers each codeQ task with its result. The data plane never mutates control-plane state directly. See [Architecture](Operators-Architecture).
+The `cadence` role of `cs-server`. It takes tasks from a Cadence service and runs the function bound to each. See [Cadence Activities](Event-Sources-Cadence-Activities).
 
-**DecisionTask.** The Cadence task surface that asks a workflow to compute its next set of decisions (schedule an activity, start a timer, record a marker, complete or fail the run). A `WorkerBinding` with `kind: "workflow"` long-polls DecisionTasks and dispatches them to the workflow executor in `internal/cadence/workflow`, which replays the workflow against the run's history. Distinct from ActivityTask, which carries a unit of work. See [Cadence workflows](Event-Sources-Cadence-Workflows).
+### Capability
 
-**Determinism linter.** A publish-time static check the control plane runs against workflow bundles. The linter rejects banned APIs (`Date.now`, `Math.random`, `setTimeout`, etc.) so replays remain deterministic. Failures return `CS_WORKFLOW_NON_DETERMINISTIC` with a structured `violations[]` list. See [Cadence workflows](Event-Sources-Cadence-Workflows#determinism-requirements).
+Something the manifest lets a function reach: keys of the key-value store, codeQ topics, outside hosts, other functions and Cadence domains. A function can reach nothing else. The control plane checks the list when you publish, and the runtime applies it on every call. See [roles and capabilities](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities).
 
-**Draft.** A temporary bundle upload used to build a `FunctionVersion`. Drafts expire (after 24h by default, `draft_ttl_seconds`). Publish consumes a draft into an immutable version, and a draft has one version number: a publish that was interrupted is repeated with the same draft. Drafts are isolated per upload — concurrent uploads to the same function never share a `draft_id`. See [REST-API](Developers-REST-API).
+### CefasDB
 
-**Egress allowlist.** A per-tenant policy layered on top of the manifest's `http.allowHosts` list that the runtime consults before allowing an outbound HTTP call. Denials surface as `CS_EGRESS_DENIED` and are logged in the activation record so operators can audit blocked destinations. See [Security](Operators-Security).
+The database of Sous. It stores functions, versions, bundles, activations, logs, schedules, bindings, policies, signing keys, the audit history and what functions save with `cs.kv`. See [CefasDB](Enabled-Services-CefasDB).
 
-**Function.** A named resource in a `(tenant, namespace)` scope that groups versions and aliases. The function record itself only carries identity (name, runtime, entry, handler) and lifecycle markers (`created_at_ms`, `deleted_at_ms`). State that changes per release lives on versions and aliases. See [Functions: lifecycle](Programming-Model-Functions#lifecycle-draft-version-alias).
+### CLI
 
-**Function process.** A process in which the invoker runs a function, when `cs_invoker_pool.isolation.mode` is `process` (the default). It is `cs-server` started again by the invoker, as a child of the invoker in the same machine or container, and it runs one version of one function of one tenant, one invocation at a time. It holds the function to its memory and processor time; when it passes a limit or breaks, only its invocation fails. A process that answered may be kept for the next invocation of the same version, but every invocation starts with a fresh interpreter. See [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
+The `cs` command. It uploads and publishes functions, calls them, reads their logs, and manages aliases, schedules and bindings. `cs fn test` runs a function on your machine without a server. See [CLI](Developers-CLI).
 
-**Function version.** An immutable snapshot of code plus configuration, identified by a monotonic integer (`1`, `2`, `3`, ...) and a `sha256` of the bundle. Numbers only grow and can have gaps; once published, a version's `(version, sha256, config)` triple never mutates. Publishing the same code from a new draft creates a new version rather than overwriting one. See [Reference-Entity-State-Machines](Reference-Entity-State-Machines).
+### Codec
 
-**ledgerDB.** The append-only audit log destination operated alongside the control plane. Audit events are emitted on the success path of every mutation and shipped to one or more configured sinks (stdout JSON, a codeQ topic, an HMAC-signed webhook). See [ledgerDB-Audit](Enabled-Services-ledgerDB-Audit).
+How the bytes of a Cadence payload are read and written: `json` (the default), `msgpack` or `raw`. A worker binding names one for input and one for output. Any other name fails with `CS_VALIDATION_UNSUPPORTED_CODEC`. See [Codecs](Event-Sources-Cadence-Activities#codecs).
 
-**Manifest.** The JSON document `manifest.json` inside a bundle that declares the schema version, runtime, entry file, handler name, limits, capabilities, optional dependency imports, and optional Cadence metadata. The manifest is validated at draft upload and at publish; the wire schema is `cs.function.script.v1`. See [Reference-Schemas](Reference-Schemas).
+### codeQ
 
-**Namespace.** A logical boundary inside a tenant. Teams typically map namespaces to products or environments (for example `payments-prod`, `payments-staging`). The namespace is part of every resource path and of the identity of every stored function, so cross-namespace listing is explicit, not accidental. See [Architecture](Operators-Architecture).
+The task queue of Sous. It holds asynchronous work: asynchronous API calls (topic `cs.invoke`), the ticks of schedules (topic `cs.schedule`) and the messages of tenants' topics. Synchronous calls do not use it. See [codeQ](Enabled-Services-codeQ).
 
-**Parity harness.** The test suite in `internal/runtime/parity` that runs the JSON fixtures under `test/parity/fixtures/` against every registered runtime for which a fixture carries code, and checks each outcome against the fixture's expectation. The fixtures carry code for cs-js only today, so the cs-python and cs-wasm cells are skipped. See [Parity Harness](Development-Tools-Parity-Harness).
+### Cold start
 
-**Plugin (driver).** An interface-backed swappable component the platform loads at boot — runtime adapters, secret providers, the queue, the database, authn drivers. Plugins are registered into a typed registry; replacing one only requires implementing the interface and wiring config. See [Architecture](Operators-Architecture).
+A run for which the invoker first has to read the function's bundle from CefasDB. Later runs find it in the invoker's cache. The metric `cs_invoker_cold_starts_total` counts cold starts by runtime. See [Capacity and Limits](Operators-Capacity-and-Limits).
 
-**Principal.** An authenticated identity, taken from a verified Tikti access token. A `Principal` carries a `sub` (the subject identifier), a tenant, and a role list. Every control-plane handler and every invoke path consults the principal before mutating or executing. See [IAM-with-Tikti](Enabled-Services-Tikti-IAM).
+### Control plane
 
-**Publish.** The control-plane operation that consumes a draft and produces an immutable `FunctionVersion`. Publish runs the manifest validator, the determinism linter (for workflow bundles), the import resolver, the SBOM generator, and the signing-key check, then writes the bundle and the SBOM, the version record, and (optionally) an alias, in this order. The version exists once its record is written. See [Functions: lifecycle](Programming-Model-Functions#lifecycle-draft-version-alias).
+The part of Sous that manages functions: the `control` role of `cs-server`, which serves the REST API. It holds functions, versions, aliases, schedules, bindings, signing keys and the audit history. See [Architecture](Operators-Architecture).
 
-**Reference (ref).** The triple `(function, alias?, version?)` that identifies which executable a trigger wants. Exactly one of `alias` or `version` may be set; if neither is set the alias `latest` is assumed. The same shape is used by schedules, worker bindings, and invoke endpoints so callers learn the convention once. See [Reference-Schemas](Reference-Schemas).
+## D
 
-**Result.** The outcome of an activation. The invoker returns it as an `InvocationResult` to the caller that waits, or answers the codeQ task with it when the work came from a queue, and stores it as the `result` field of the persisted `ActivationRecord`. A result carries a status (`success`, `error`, `timeout`), a duration in milliseconds, and either a `FunctionResponse` (status code, headers, body) or an `InvocationError`. See [Reference-Schemas](Reference-Schemas).
+### Data plane
 
-**Retry/DLQ.** The policy (`cs_invoker_pool.retry`) by which the invoker repeats work nobody waits for (an API call in async mode, a tick of a schedule, a message of a subscription) after a failure the policy lists. Each attempt is an activation of its own, and between attempts the message waits on codeQ. When no attempt is left, the message is answered on codeQ as failed and a dead-letter envelope (`cs.dlq.invoke.v1`) is published to the dead-letter topic, `cs.dlq.invoke` by default; `cs_invoke_dlq_total` counts these. A caller that waits is never retried by Sous. See [Retries and dead letters](Managing-Functions-Retries).
+The part of Sous that runs functions: the `gateway`, `invoker` and `cadence` roles of `cs-server`. See [Architecture](Operators-Architecture).
 
-**Role.** A string in Tikti that grants a permission. Functions declare per-trigger role requirements through `VersionAuthz` (`invoke_http_roles`, `invoke_schedule_roles`, `invoke_cadence_roles`); the gateway, the control plane, the invoker (for the ticks of schedules), and the Cadence poller compare the principal's roles against this list before the function runs. See [IAM-with-Tikti](Enabled-Services-Tikti-IAM).
+### Dead-letter topic
 
-**Sandbox.** The runtime isolation boundary inside which user code runs. The cs-js runtime sandboxes via a fresh goja interpreter per activation; the cs-python runtime runs the host's `python3` as a subprocess with rlimits and a best-effort audit hook, on Linux in namespaces of its own that keep it from the host's files, from other processes and from the network; the cs-wasm runtime sandboxes via the WASM host's capability model. By default each function also runs in a function process of its own (see **Function process**). See [Security](Operators-Security#sandbox-model).
+The codeQ topic, `cs.dlq.invoke` by default, that receives a copy of queued work that failed permanently. The metric `cs_invoke_dlq_total` counts these. See [Retries](Managing-Functions-Retries).
 
-**Schedule.** A control-plane record that makes a function run periodically. The control plane registers each schedule as a rule on codeQ, codeQ's cron puts one tick per slot on the topic `cs.schedule`, and the invoker runs the function for each tick. A schedule has either an `every_seconds` interval (the v0.1 form) or a cron expression with timezone and jitter (the E4.01 form), an overlap policy (`skip`, `queue`, `parallel`), and an optional payload. The Go type lives at `internal/domain/schedule.go` (`Schedule`). See [Schedule](Event-Sources-Schedule).
+### Decision task
 
-**SBOM.** A CycloneDX software bill of materials generated at publish time and attached to the version record. The SBOM lists the bundle's frozen imports with their integrity hashes so downstream supply-chain audits can answer "what was inside version 12" without re-fetching the bytes. See [Security](Operators-Security).
+The Cadence task that asks a workflow what to do next, such as run an activity, start a timer or finish. An **activity task**, in contrast, asks for one piece of work. See [Cadence Workflows](Event-Sources-Cadence-Workflows).
 
-**Secret.** A reference declared in `VersionConfig.Secrets` that the invoker resolves through the configured secret provider plugin before user code runs. Resolution failures surface as `CS_SECRET_NOT_FOUND` (missing) or `CS_SECRET_UNAVAILABLE` (provider down). Sous never persists secret material in the bundle, the database, or activation results. See [Security](Operators-Security).
+### Determinism linter
 
-**Signing key.** A tenant-scoped ed25519 key pair. The publisher signs bundles with the private half, which the control plane returns once, at rotation; the control plane keeps the public half and checks signed publishes against it. A tenant has one key, its active one, and a rotation replaces it. The invoker checks a signed version against the key that is active when it runs, and refuses it with `CS_SIGNATURE_INVALID` when that fails. A signed publish by a tenant without a key answers `CS_SIGNATURE_KEY_NOT_FOUND`. See [Security](Operators-Security).
+The check of workflow code when you publish. It rejects calls whose result changes from run to run, such as `Date.now`, `Math.random` and `setTimeout`, with `CS_WORKFLOW_NON_DETERMINISTIC` and a list of `violations[]`. See [Determinism Linter](Development-Tools-Determinism-Linter).
 
-**Tenant.** The top-level security boundary in Sous. Every resource path, every stored record, and every audit event is scoped to a tenant. Tikti ties a principal to exactly one tenant, and the control plane and the gateway reject cross-tenant access when they authorize a request. A tenant name matches `[a-z][a-z0-9-]{1,62}` or `t_[a-z0-9]{6,32}`. See [IAM-with-Tikti](Enabled-Services-Tikti-IAM).
+### Draft
 
-**Tikti.** The external identity provider Sous delegates authentication and role lookup to. The platform never holds passwords or rotates user credentials directly; instead, the HTTP gateway and the control plane verify bearer tokens with Tikti's published signing keys and turn them into a `Principal`. Tikti also issues the tokens Sous uses on CefasDB and codeQ, and the token by which the processes of one installation recognize each other. See [IAM-with-Tikti](Enabled-Services-Tikti-IAM).
+An uploaded bundle that is not yet a version. It expires after 24 hours by default (`cs_control.limits.draft_ttl_seconds`). Publishing turns a draft into one version. See [Entity State Machines](Reference-Entity-State-Machines).
 
-**Trigger.** What started an invocation. Sous has five trigger types: `http` (a request to the HTTP gateway), `api` (a call to the control plane's `:invoke` endpoint), `schedule` (a tick that codeQ produced for a schedule), `subscription` (a message on a tenant's codeQ topic), and `cadence` (a task the Cadence poller received). The `trigger` field on every `InvocationRequest` carries the type and a `source` map describing the originating event. A function reads them as `ctx.trigger.type` and `ctx.trigger.source` in every runtime. See [Triggers and Schedules](Programming-Model-Triggers-and-Schedules).
+### Driver
 
-**Version.** Shorthand for "function version". See **Function version**.
+The implementation that Sous uses for a service it depends on: identity, database, queue, secrets. You choose it with a `plugins.*.driver` setting. See [Configuration Reference](Operators-Configuration-Reference).
+
+## E
+
+### Egress allowlist
+
+A tenant's own list of the hosts its functions may call. It applies on top of the hosts in each manifest. A call that it blocks fails with `CS_EGRESS_DENIED`. See [Egress allowlists](Operators-Security#egress-allowlists).
+
+## F
+
+### Function
+
+The code that you publish, under a name in a tenant and a namespace. A function has versions and aliases. See [Functions](Programming-Model-Functions).
+
+### Function process
+
+The process in which the invoker runs a function, by default. It runs one version of one function, one call at a time, and holds it to its memory and CPU limits. If it fails, no other call is affected. See [limits of a running function](Operators-Capacity-and-Limits#limits-of-a-running-function).
+
+## G
+
+### Gateway
+
+The `gateway` role of `cs-server`. It receives HTTP requests for functions at `/v1/web/...` and passes them to an invoker. See [HTTP](Event-Sources-HTTP).
+
+## H
+
+### Host call
+
+A call from a function to the platform, such as `cs.kv.get` or `cs.http.fetch`. See [Host Contract](Reference-Host-Contract#host-calls).
+
+## I
+
+### Invoker
+
+The `invoker` role of `cs-server`. It runs the functions and writes their activations. It gets synchronous calls directly and asynchronous work from codeQ. See [Architecture](Operators-Architecture).
+
+## L
+
+### ledgerDB
+
+The name of the destination for audit events. You choose it with `plugins.audit.sink`: standard output, a codeQ topic or a signed webhook. See [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
+
+## M
+
+### Manifest
+
+The file `manifest.json` of a function. It names the runtime, the code file, the limits and the capabilities, and optionally dependencies and Cadence settings. See [Schemas](Reference-Schemas).
+
+## N
+
+### Namespace
+
+A group of functions inside a tenant, such as `payments` or `payments-staging`. It is part of the path of every function, schedule and binding. See [Using Sous](Developers-Using-Sous).
+
+## P
+
+### Parity harness
+
+The test suite that runs the same functions on every runtime and checks that they give the same outcome. See [Parity Harness](Development-Tools-Parity-Harness).
+
+### Principal
+
+Who makes a call: a subject, a tenant and a list of roles, read from a verified Tikti access token. See [Tikti IAM](Enabled-Services-Tikti-IAM).
+
+### Publish
+
+To turn a draft into a version. Sous checks the manifest, the determinism of a workflow and the signature, adds the declared dependencies, and stores the bundle with its SBOM. It can also point an alias at the new version. See [lifecycle](Programming-Model-Functions#lifecycle-draft-version-alias).
+
+## R
+
+### Reference (ref)
+
+What a caller names to say which version to run: a function, with an alias or a version number. If a ref has both, the version number wins. If it has neither, the call fails with `CS_VALIDATION_FAILED`. See [Schemas](Reference-Schemas).
+
+### Result
+
+What a run returns: the status, the duration, and either the response (status code, headers, body) or the error. See [InvocationResult](Reference-Schemas#3-invocationresult).
+
+### Retry
+
+Running failed asynchronous work again. The policy `cs_invoker_pool.retry` says how often and for which errors; by default, never. Each attempt is an activation of its own. Sous does not retry synchronous calls. See [Retries](Managing-Functions-Retries).
+
+### Role
+
+The word has two meanings:
+
+- **A caller's role** is a string in its access token. Each version lists the roles that may start it, per trigger (`invoke_http_roles`, `invoke_schedule_roles`, `invoke_cadence_roles`). See [Tikti IAM](Enabled-Services-Tikti-IAM#authorization).
+- **A role of `cs-server`** is one of its jobs: `control`, `gateway`, `invoker` or `cadence`. See [Architecture](Operators-Architecture).
+
+### Runtime
+
+What runs the code of a function: `cs-js` for JavaScript, `cs-python` for Python and `cs-wasm` for WebAssembly. See [Home](Home).
+
+## S
+
+### Sandbox
+
+What keeps a function's code away from the host. `cs-js` and `cs-wasm` give the code no files, processes or network. `cs-python` is not a sandbox: on Linux, namespaces hide the host from the interpreter, and elsewhere only a best-effort check does. See [Sandbox model](Operators-Security#sandbox-model).
+
+### SBOM
+
+A software bill of materials: the list of what a version contains, in the CycloneDX format. It has every file and dependency with its hash. Sous writes one for every version. See [Signing and SBOM](Managing-Functions-Signing-and-SBOM).
+
+### Schedule
+
+A record that runs a function at an interval or on a cron rule. codeQ produces a **tick** for each time slot, and the invoker runs the function for each tick. See [Schedule](Event-Sources-Schedule).
+
+### Secret
+
+A value, such as an API key, that a version names and a provider such as Vault keeps. The invoker gets it before the function runs, and the function reads it with `cs.env.get`. Sous does not store the value. A missing secret fails with `CS_SECRET_NOT_FOUND`, and an unreachable provider with `CS_SECRET_UNAVAILABLE`. See [Vault Secrets](Enabled-Services-Vault-Secrets).
+
+### Signing key
+
+A tenant's Ed25519 key pair, which proves who published a version. You sign with the private half, and Sous checks with the public half. A key that you replaced still verifies the versions it signed, until you revoke it. See [Signing and SBOM](Managing-Functions-Signing-and-SBOM).
+
+### Subscription
+
+A record that runs a function for each message of one of the tenant's codeQ topics. See [codeQ Topics](Event-Sources-codeQ-Topics).
+
+## T
+
+### Tenant
+
+The owner of functions and data, and the main security boundary of Sous. Every record belongs to one tenant, and a caller can only use its own. A tenant's name matches `[a-z][a-z0-9-]{1,62}` or `t_[a-z0-9]{6,32}`. See [Tikti IAM](Enabled-Services-Tikti-IAM).
+
+### Tikti
+
+The identity provider of Sous. It issues the access tokens that callers present, and the ones that Sous uses on CefasDB and codeQ. Sous stores no passwords. See [Tikti IAM](Enabled-Services-Tikti-IAM).
+
+### Trigger
+
+What started a run. A function reads it as `ctx.trigger.type` and `ctx.trigger.source`.
+
+| Type | What started the function |
+|---|---|
+| `http` | A request to the gateway |
+| `api` | A call to the control plane's `:invoke` route, synchronous or not |
+| `schedule` | A tick of a schedule |
+| `subscription` | A message on a codeQ topic of the tenant |
+| `cadence` | A Cadence activity |
+| `invoke` | Another function, with `cs.invoke` |
+
+See [Triggers and their events](Reference-Host-Contract#triggers-and-their-events).
+
+## V
+
+### Version
+
+A published bundle with its configuration. It never changes. Versions of a function are numbered from 1; the numbers only grow and can have gaps. See [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases).
+
+## W
+
+### Worker binding
+
+A record that connects a Cadence task list to functions. It names the domain, the task list, the function for each activity type, and the codecs. See [Worker bindings](Event-Sources-Cadence-Activities#worker-bindings).
+
+### Workflow
+
+A function that coordinates activities, timers and signals over time, on Cadence. Sous runs workflows written for `cs-js`. See [Workflows](Programming-Model-Workflows).

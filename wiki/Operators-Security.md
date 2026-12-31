@@ -1,103 +1,179 @@
 # Operators: Security
 
-Sous executes untrusted code authored by tenants on shared infrastructure. The security model treats the platform as a multi-tenant compute layer that must enforce isolation across every dimension a tenant might exploit: process boundaries, network reachability, persistent storage, credential material, and the supply chain that produces the bundle in the first place. This page walks through the threat model, the defences the platform composes to mitigate each branch, and the pre-deployment checklist that operators run before opening a cluster to production traffic.
+Sous runs code that tenants write, on infrastructure that tenants share. This page tells you what Sous protects, what it does not, and what to check before you open an installation to production traffic.
 
-The defences fall into four categories that map cleanly onto the codebase. Process isolation lives in `internal/worker/` (a process for each function) and `internal/runtime/` (the Goja interpreter for `cs-js`, wazero for `cs-wasm`, and the Python subprocess for `cs-python`). Network isolation lives in `internal/runtime/egress/` and the per-runtime host shims. Identity and access control delegate to [Tikti IAM](Enabled-Services-Tikti-IAM). Supply-chain integrity composes SHA-256 verification, Ed25519 signing, and CycloneDX SBOMs — all detailed in [Signing and SBOM](Managing-Functions-Signing-and-SBOM).
+If you are about to go live, start with the [checklist](#pre-deploy-security-checklist). The sections before it explain each control.
+
+> **Warning:** `cs-python` is not a sandbox by itself. Its audit hook is a best-effort gate that a determined function can defeat. What separates a Python function from the host and from other functions is the Linux namespaces it runs in. Without them (`cs_invoker_pool.isolation.python: none`, or a system other than Linux), run only code you trust.
 
 ## Threat model
 
-Sous is designed against the following adversaries, ordered by how often they appear in real incidents.
+| Threat | Example | What Sous does |
+|---|---|---|
+| **Malicious function** | Reads another tenant's data, calls an internal service, steals a key, escapes into the host | A process for each function, the runtime's own limits, capability checks, a concurrency limit per tenant, the private-IP block |
+| **Leaked secret** | A function sends a secret out in a response, a log line or an HTTP call | Replaces secret values with `[redacted]` in logs and errors. The manifest and the tenant's egress policy limit which hosts a function reaches |
+| **Forged bundle** | An attacker in a tenant's deploy pipeline publishes a changed bundle | Ed25519 signatures made with the tenant's key, checked at publish and before every invocation. Signatures are optional unless you require them |
+| **Denial of service** | A tenant or a function fills the gateway, the invoker, codeQ or CefasDB | Rate limits, concurrency limits, limits of memory, processor time and call depth, size limits, bounded retries, dead-letter queues. See [Capacity and Limits](Operators-Capacity-and-Limits) |
+| **Side channels** | A tenant learns about another from shared metrics or logs | Metrics and log lines are labelled by tenant, and each activation is stored under its tenant |
 
-**Malicious tenant code.** A tenant publishes a function that attempts to read another tenant's stored data, dial an internal-only service, exfiltrate the platform's signing key, or escape the sandbox into the host process. Mitigation: a process for each function, the runtime sandbox, capability allowlists, the per-tenant inflight semaphore, and the private-IP block.
+What Sous does not protect against:
 
-**Credential exfiltration.** A function captures the secret material the invoker injects, then leaks it through a response body, a log line, an outbound HTTP call, or a side-channel encoded into a deliberate timing pattern. Mitigation: the invoker replaces the values of a version's secrets by `[redacted]` in the activation's log and in its error; the egress allowlists limit where leaked material can travel: a function reaches only the hosts its manifest lists, and a tenant's egress policy, when the tenant has one, narrows that further. The result a function returns is not searched: a function can hand a secret to its caller.
-
-**Supply-chain forgery.** An attacker who compromised a tenant's deploy pipeline pushes a tampered bundle. The bundle SHA matches what the publisher uploaded, but the bundle did not originate from the tenant. Mitigation: Ed25519 publish-time signatures pinned to the tenant's active public key, plus invoke-time re-verification.
-
-**Denial of service.** A tenant — or a single misbehaving function — saturates the gateway, the invoker pool, codeQ, or CefasDB. Mitigation: per-tenant rate limits at the gateway, per-tenant inflight semaphore at the invoker, the memory, processor-time and call-depth limits of a function, body/header/query caps, max-log-bytes truncation, retry budgets, and DLQ overflow.
-
-**Side channels.** A tenant attempts to infer another tenant's behaviour by observing shared metric labels, shared log streams, or shared timing on common infrastructure. Mitigation: per-tenant labelling on every metric and log line; activation records always stored under their tenant.
-
-The threat model explicitly does not cover defence against a compromised operator. An operator who holds cluster-admin credentials can read any tenant's secrets, rotate any signing key, and bypass every runtime check. Operator access control happens through Kubernetes RBAC and the Tikti role assignments documented in [Tikti IAM](Enabled-Services-Tikti-IAM).
+- **A compromised operator.** Whoever has cluster-admin credentials can read any tenant's secrets, rotate any signing key and bypass every check. Control operators with Kubernetes RBAC and the roles in [Tikti IAM](Enabled-Services-Tikti-IAM).
+- **A function that returns its own secrets.** Sous does not search the result of a function. A function can hand a secret to its caller.
 
 ## Sandbox model
 
-User code is held by two layers: the process it runs in, and the runtime inside that process. The runtimes share a uniform set of host functions exposed through the `cs.*` global object.
+Two layers hold a function: the process it runs in, and the runtime inside that process. Functions reach the platform only through the host calls of the runtime (`cs.kv`, `cs.http.fetch` and so on), which Sous checks.
 
 ### A process for each function
 
-With `cs_invoker_pool.isolation.mode: process`, which is the default, the invoker runs every function in a process of its own (`internal/worker/`). The process is the server's own program, started again by the invoker; there is no second binary. It talks to the invoker over two pipes.
+By default (`cs_invoker_pool.isolation.mode: process`) the invoker runs each function in its own process. The process is the `cs-server` program, started again by the invoker. The two talk over pipes.
 
-What this gives:
+What this gives you:
 
-- **One function, one tenant.** A process runs one version of one function of one tenant and nothing else for as long as it lives. A process that answered may be kept for the next invocation of the same version of the same function; it is never given to another function, and so never to another tenant. Each invocation still gets a fresh interpreter, so nothing one invocation left in memory is visible to the next.
-- **Limits.** The process is held to the function's memory (`memory_mb`) and to a limit of processor time. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) says how, for each runtime.
-- **Containment.** When the process passes a limit, crashes, or is ended, its invocation fails and nothing else does. The invoker and the functions of other tenants go on.
-- **A small environment.** The process gets none of the invoker's environment except `PATH`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ` and `GORACE`, plus `SOUS_FUNCTION_PROCESS=1` and `GOMAXPROCS=2`. The credentials that reach the server through its environment (`CS_CEFASDB_CREDENTIAL`, `CS_CODEQ_CREDENTIAL`, `VAULT_TOKEN`) are not in it. The process holds no connection to CefasDB, codeQ or Vault.
-- **Platform calls stay with the invoker.** The process is handed the bundle, the request, the secrets of the version, the tenant's egress policy and the limits. `cs.kv` and `cs.codeq` calls go back to the invoker, which serves them as the tenant of the invocation, whatever the process says. `cs.http.fetch` calls leave from the function's process, under the same checks as before.
-- **Clean endings.** The process runs in a process group of its own, so that it and whatever it started are ended together. When the invoker ends, its function processes end too. On Linux the process raises its `oom_score_adj` to 500, so that a kernel that runs out of memory chooses it before the invoker; where the value it inherited is already higher, it keeps that, and the kernel chooses by memory alone.
-- **Closed to other processes of the same user, on Linux.** The server, every function process and every cs-python interpreter that runs as the server's user mark themselves as not dumpable (`PR_SET_DUMPABLE`), so their entries under `/proc` (open files, environment, memory) are open only to root with `CAP_SYS_PTRACE`. A cs-python interpreter that runs as the server's user (`cs_invoker_pool.isolation.python: none`, or a system other than Linux), which can open files under `/proc`, cannot read the server's credentials from its environment, nor open the pipes between the invoker and the processes of other functions, nor the bridge of another interpreter, to read or forge what passes there. An interpreter does it itself, through `_ctypes`, after its limits and before any code of its function runs, since the kernel makes a process dumpable again when it starts a program; one that cannot stops there. In exchange these processes write no core dumps, and a debugger running as the same user cannot attach to them.
+- **One function per process.** A process runs one version of one function of one tenant for its whole life. The invoker can keep it for the next invocation of the same version, but never gives it to another function or tenant.
+- **Limits.** The process is held to the function's memory and to a limit of processor time. See [Limits of a running function](Operators-Capacity-and-Limits#limits-of-a-running-function).
+- **Containment.** When a process passes a limit, crashes or is ended, only its invocation fails.
+- **No server credentials.** The process gets only `PATH`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ` and `GORACE` from the invoker's environment, plus `SOUS_FUNCTION_PROCESS=1` and `GOMAXPROCS=2`. `CS_CEFASDB_CREDENTIAL`, `CS_CODEQ_CREDENTIAL` and `VAULT_TOKEN` are not in it. It holds no connection to CefasDB, codeQ or Vault.
+- **Platform calls stay with the invoker.** The process receives the bundle, the request, the version's secrets, the tenant's egress policy and the limits. The invoker serves its `cs.kv`, `cs.codeq`, `cs.invoke` and `cs.cadence` calls, always as the tenant of the invocation. `cs.http.fetch` calls leave from the function's process.
+- **Clean endings.** The process has its own process group, so the invoker ends it together with whatever it started. When the invoker ends, its function processes end too.
+- **The invoker survives memory pressure.** On Linux a function process raises its `oom_score_adj` to 500, so that the kernel ends it before the invoker. If the inherited value is already higher, the process keeps it, and the kernel chooses by memory alone.
+- **Closed to other processes of the same user, on Linux.** The server, every function process and every `cs-python` interpreter that runs as the server's user mark themselves as not dumpable (`PR_SET_DUMPABLE`). Only root with `CAP_SYS_PTRACE` can then open their files, environment and memory under `/proc`. The cost: these processes write no core dumps, and a debugger of the same user cannot attach.
 
-What this does not give:
+What an invocation finds from earlier ones depends on the runtime. In `cs-js` and `cs-wasm`, each invocation gets a fresh interpreter or module instance, so nothing stays in memory. In `cs-python`, a kept process can also keep its interpreter, so module globals, files in the scratch directory and running threads can carry over to the next invocation of the same version. See [Kept interpreters](Creating-Functions-Python#kept-interpreters).
 
-- **No cgroups, no seccomp filter, no namespaces, no filesystem sandbox for the function process.** A function process runs as the same user as the server, in the same container, with the same network and the same view of the filesystem. Nothing but the runtime inside it keeps cs-js and cs-wasm code from the system. A cs-python interpreter is a process apart, and on Linux has namespaces of its own (see [The runtimes](#the-runtimes)).
-- **No exact memory limit for cs-js.** The limit is kept by a guard inside the process that looks every 2 ms; a spike shorter than that can pass, and the process can be over the limit for as long as one collection of its garbage takes.
+What this does not give you:
+
+- **No operating-system sandbox for the function process.** It has no cgroup, no seccomp filter, no namespaces and no filesystem sandbox. It runs as the server's user, in the same container, with the same network and files. Only the runtime keeps `cs-js` and `cs-wasm` code from the system.
+- **No exact memory limit for `cs-js`.** A guard in the process checks every 2 ms. A shorter spike can pass, and the process can stay over the limit for as long as one garbage collection takes.
 - **Nothing on Windows.** Process isolation needs a Unix system. On Windows the default mode is `none`.
 
-With `mode: none` functions run inside the invoker process, as they did before process isolation: a cs-js function has no memory limit, and a function that fills the memory of the process takes the invoker and the work of every tenant with it. Use it only for installations that run only code they trust.
-
-Process isolation and the memory limit of cs-python were tested on Linux in a container and on macOS, and so was its bridge, through the namespaces on Linux. The namespaces of cs-python were tested on Linux in Docker containers, as root and as another user, under Docker's default seccomp profile and without one, and with the container's `/proc` both masked, as Docker masks it by default, and unmasked. The Helm chart was not run on a cluster with them.
+> **Warning:** With `mode: none`, functions run inside the invoker process. A `cs-js` function then has no memory limit, and a function that fills the memory takes down the invoker and every tenant's work with it. Use it only when you trust all the code.
 
 ### The runtimes
 
-`cs-js` runs JavaScript inside a Goja interpreter. Goja is a pure-Go ECMAScript implementation with no FFI surface: there is no `require`, no `process`, no `fs`, no native module loader, and no way for user code to obtain a reference to a host pointer. The boundary between user code and the process around it is enforced at the language level by Goja: a hostile script cannot construct a runtime value that escalates outside the interpreter. With `mode: process` that process is the function's own; with `mode: none` it is the invoker, and the OS enforces no memory boundary between the function and the invoker.
+| | `cs-js` | `cs-wasm` | `cs-python` |
+|---|---|---|---|
+| Runs in | Goja, a JavaScript interpreter in Go | wazero, a WebAssembly runtime in Go | A `python3` subprocess |
+| Files | None | None, WASI is not registered | On Linux: its scratch directory and what `python3` needs, read-only. Elsewhere: what the server's user can read |
+| Starting processes | Not available | Not available | Refused by the audit hook |
+| Raw sockets | Not available | Not available | Refused by the audit hook. On Linux its network namespace reaches nothing |
+| Native code | Not available | Not available | `ctypes` is refused by the audit hook. On Linux nothing in its scratch directory can be loaded as a library |
 
-`cs-wasm` runs WebAssembly modules inside the wazero runtime. wazero is a pure-Go WebAssembly runtime that enforces linear-memory bounds and refuses every import the host has not explicitly registered. The runtime exports host functions for key-value access, codeQ publishing, outbound HTTP, logging and the secrets of the version (`cs_kv_*`, `cs_codeq_publish`, `cs_http_fetch2`, `cs_log_write`, `cs_env_get`, `cs_env_list`; see [Creating Functions: WebAssembly](Creating-Functions-WebAssembly#host-imports)), under the same checks as their `cs-js` counterparts; WASI is not registered. User code cannot allocate memory outside the module's linear-memory region, and that region cannot grow beyond the version's `memory_mb`.
+**`cs-js`.** Goja has no `require`, `process`, `fs` or native module loader. The language is the boundary: a script cannot get a reference to anything outside the interpreter.
 
-`cs-python` runs Python source in a `python3` subprocess, started by the function's process or, with `mode: none`, by the invoker. The subprocess launches `python3` with the `-I` (isolated) and `-S` (no site init) flags, which disable user site-packages, ignore the `PYTHON*` environment variables, and skip the usual import-site bootstrap. The child inherits a minimal environment (`PATH` and a scratch directory): neither the operator's environment nor the resolved secrets reach it there. It reaches the platform only through its bridge, two pipes the runner serves: every call of the module `cs` — keys, codeQ, HTTP, the secrets of the version through `cs.env`, heartbeats — goes to the same host as a cs-js call and is checked the same way, on the Go side, where nothing in the interpreter reaches. What the function sends on the bridge that is not a frame of its protocol ends the interpreter. Before any code of the function runs, the interpreter takes on a limit of processor time, a limit on the size of the files it writes, writes no core files and, on Linux, a limit of memory; the audit hook refuses `resource.setrlimit` and `resource.prlimit`, so the function cannot lift them. The hook also refuses signals (`os.kill`, `os.killpg`, `signal.pthread_kill`), so a function cannot end the server or other functions, and shared memory (`mmap`), which the memory limit would not count. The interpreter ends when the process that started it ends, even if it left that process's group: on Linux the system ends it, and on other systems, where the interpreter is not isolated, a thread the interpreter starts before any code of the function does. That thread is a gate inside the interpreter, as the audit hook is: a function that sets out to defeat it, or that is held in one call of native code, runs on as far as its limit of processor time lets it (see [Process isolation](Creating-Functions-Python#process-isolation)). The runner kills the child when the activation's deadline passes, and also when the caller of a synchronous invocation goes away. A function process keeps the interpreter of an activation that answered for the next activation of the same version, which finds the module as the last one left it: the interpreter is keyed by the tenant, the namespace, the function, the version and the digest of the bundle, as the function process is, and by the secrets of the version, its memory limit and its `python3`, so it never serves another tenant, another function, another version or other secrets, and its limits hold for each activation (see [Kept interpreters](Creating-Functions-Python#kept-interpreters)).
+**`cs-wasm`.** wazero refuses every import that the host has not registered. A module cannot use memory outside its linear memory, which cannot grow beyond the version's `memory_mb`. [Host imports](Creating-Functions-WebAssembly#host-imports) lists what a module can call.
 
-On Linux each interpreter runs in namespaces of its own, which is the default (`cs_invoker_pool.isolation.python: namespaces`):
+**`cs-python`.** Several controls apply to the interpreter:
 
-- **Its own user.** In its user namespace the interpreter is user 1000, holds no capability and cannot gain one (`no_new_privs`). Outside, it is the server's user, or `nobody` when the server runs as root, so that no code of a function ever runs as root.
-- **Its own files.** Its mount namespace has a root of its own that holds, read-only, only what `python3` needs to start: `/usr`, `/bin`, `/sbin`, the `/lib` directories, the cache of the dynamic linker, the time zone and, for an interpreter installed outside them, its installation. Besides those it has `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random` and `/dev/urandom`, and its scratch directory, at `/work` (its working directory and `TMPDIR`) and at `/tmp`: a tmpfs of its own, with a copy of the files of its bundle, where nothing can be run as a program or loaded as a library. What the function writes there is held to `cs_invoker_pool.limits.python_scratch_mb`, 64 MB by default, by the kernel, is never on the disk of the host, and goes with the interpreter. The server's configuration and credential files, the scratch directories of other activations and the rest of the host are not in its view.
-- **Its own processes.** In its PID namespace the interpreter is the first process and sees no other. Its `/proc` is that of its namespace; where the container's `/proc` hides some of its files, as container runtimes do by default, the kernel refuses a new one, and the interpreter gets a `/proc` that holds only its own memory figures. Either way it cannot list, signal or read the processes of other functions or of the server: not their input, their working directory or their environment.
-- **No network.** Its network namespace has nothing but a loopback of its own, which is down. A socket the interpreter opens, should one get past the audit hook, reaches nothing.
-- **Its own IPC and host name.** It shares no System V or POSIX IPC object with the host, and its host name is `cs-python`.
+- **Start.** Sous starts `python3 -I -S`, which ignores `PYTHON*` variables, user site-packages and the usual site setup.
+- **Environment.** The interpreter gets `PATH`, a scratch directory and a few fixed settings. Neither the server's environment nor the function's secrets are in it.
+- **Bridge.** The interpreter reaches the platform only over two pipes. Every call of the module `cs` is checked outside the interpreter, as a `cs-js` call is. Data on the bridge that breaks its protocol ends the interpreter.
+- **Limits.** Before any code of the function runs, the interpreter limits its processor time, the size of the files it writes and, on Linux, its memory. It writes no core files.
+- **Audit hook.** The hook refuses to start processes, open sockets, load native code through `ctypes`, lift the limits (`resource.setrlimit`, `resource.prlimit`), send signals (`os.kill`, `os.killpg`, `signal.pthread_kill`) and use shared memory (`mmap`).
+- **End.** Sous ends the interpreter at the activation's deadline, and when the caller of a synchronous call goes away. On Linux the system also ends it when its parent process ends. On other systems a thread inside the interpreter does that. A function can defeat that thread, and then runs until its limit of processor time.
+- **Reuse.** A kept interpreter serves only the same tenant, namespace, function, version, bundle, secrets, memory limit and `python3`. Its limits apply to each activation.
 
-The server's own program builds this view: the runner starts it again in the new namespaces, it mounts the interpreter's root, and then it becomes the interpreter, which keeps the limits, the audit hook, the deadline and the parent-death signal described above. This needs a kernel and a container policy that let an unprivileged process create user, mount, PID, network, IPC and UTS namespaces and mount in them. Docker's default seccomp profile does. AppArmor on recent Ubuntu releases, 24.04 among them, lets only the programs its profiles name create user namespaces (`kernel.apparmor_restrict_unprivileged_userns`), and other seccomp or AppArmor profiles may refuse the namespaces or the mounts. Where they are refused, a cs-python function fails with error type `IsolationUnavailable` (`CS_RUNTIME_EXCEPTION`), which says what was refused, and its code does not run.
+The shipped server image has no `python3`, so `cs-python` functions do not run in it.
 
-The invoker tries this once as it starts, on Linux, with the isolation on: it starts an interpreter that runs nothing in its namespaces. When that fails it logs one error that says what was refused and what to change, `/readyz` adds a line that begins `cs-python: isolation unavailable`, and the gauge `cs_python_isolation_available` reads 0. The invoker stays ready, since its cs-js and cs-wasm functions run, and its cs-python functions fail as above until the policy changes and the invoker starts again. Under AppArmor, as on most Kubernetes nodes, the container runtime's default profile refuses the mounts, and the reason reads `making the mounts private: permission denied`; [Deployment (Kubernetes)](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces) says what a pod needs, and the chart's `appArmorProfile.invokerPool` gives it.
+#### Linux namespaces for `cs-python`
 
-With `cs_invoker_pool.isolation.python: none` the interpreter runs as the server's user, with the server's view of the host, and the server logs a warning at start. A cs-python function then reads every file that user can read, the server's configuration and credential files among them, and sees the other cs-python interpreters on the same invoker, whatever their tenant, though not their files under `/proc`, their bridges among them, which each interpreter closes to the other processes of its user before any code of its function runs: use it only for installations that run only code they trust. Such a function also writes to the disk of the host, in its scratch directory or wherever that user may write, and nothing holds an invocation to the quota of the scratch directory while it runs: the quota then only keeps an interpreter that passed it from serving the next invocation (see [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function)). A server that runs as root takes this away: each interpreter then runs as root, reads every file in its view whatever its mode, those of the other interpreters and of the server among them, and, where root holds `CAP_SYS_PTRACE` (as it does outside a container; container runtimes drop it by default), their memory too, since being not dumpable does not keep root out. The server says so at start, in a warning and in the invoker's `/readyz` (`..., and the interpreters run as root`), and starts all the same, since the operator chose `none`; run it as another user, as the shipped image does (`nonroot`), or keep the namespaces, where an interpreter runs as `nobody`. Systems other than Linux have no such namespaces, and there every interpreter runs as the server's user whatever the setting; that is how cs-python runs on macOS for development.
+On Linux each interpreter runs in its own namespaces by default (`cs_invoker_pool.isolation.python: namespaces`):
 
-The namespaces are what separates an interpreter from the host and from other functions; the audit hook, which denies process spawning, raw sockets and native loading, stays a best-effort gate inside the interpreter. The interpreter has no seccomp filter and no cgroup of its own: it shares the kernel with the server, and its memory and processor time are bounded by the limits above, and what it writes by the quota of its scratch directory, which is memory of the server's container. The server image has no `python3`, so cs-python functions do not run in it as shipped.
+| Namespace | What the interpreter sees |
+|---|---|
+| **User** | It is user 1000, with no capabilities and no way to gain one (`no_new_privs`). Outside, it is the server's user, or `nobody` when the server runs as root. Function code never runs as root |
+| **Mount** | Read-only: `/usr`, `/bin`, `/sbin`, the `/lib` directories, the dynamic linker's cache, the time zone, and the Python installation if it is elsewhere. Also `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, and its scratch directory. It does not see the server's configuration and credential files or other activations' scratch directories |
+| **PID** | Only its own processes. It cannot list, signal or read those of other functions or of the server. Its `/proc` is its own, or holds only its own memory figures where the container's `/proc` hides files |
+| **Network** | A loopback that is down. A socket that gets past the audit hook reaches nothing |
+| **IPC and host name** | No System V or POSIX IPC objects of the host. Its host name is `cs-python` |
 
-`cs-js` and `cs-wasm` block the same host primitives:
+The scratch directory is at `/work` (the working directory and `TMPDIR`) and at `/tmp`. It is a tmpfs that holds a copy of the bundle's files. Nothing in it can be run as a program or loaded as a library. The kernel holds what the function writes there to `cs_invoker_pool.limits.python_scratch_mb`, 64 MB by default. Its content is never on the host's disk, and disappears with the interpreter.
 
-- No filesystem access. The runtimes have no file operations.
-- No process spawning. The runtimes have no `fork`, `exec`, `os/exec` equivalents.
-- No raw network sockets. User code cannot open TCP, UDP, or Unix sockets directly; it dials through `cs.http.fetch`, which routes through the egress matcher.
-- No native module loading. User code cannot load shared libraries or invoke FFI.
+The interpreter still shares the kernel with the server. It has no seccomp filter and no cgroup of its own.
 
-`cs-python` refuses process spawning, raw sockets and native loading through its audit hook; on Linux its namespaces keep it from the files, the processes and the network of the host, as described above. Its way to the outside is the module `cs`, whose calls the runner makes for it.
+**What the host must allow.** The server must be able to create user, mount, PID, network, IPC and UTS namespaces and to mount in them:
 
-In every runtime, user code accesses external state exclusively through the `cs.*` host functions: `cs.env.get` (`cs_env_get` in cs-wasm), `cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`, `cs.invoke`, `cs.cadence.*`, as `cs_*` imports in cs-wasm and over the bridge in cs-python. Every host function runs under the activation's tenant identity and applies the capability checks described below before performing the underlying operation. With `mode: process` the checks run in the function's process, and the invoker carries out the `cs.kv`, `cs.codeq`, `cs.invoke` and `cs.cadence` calls for the tenant of the invocation. Before it does, the invoker checks each call again, with the same checks, against the capabilities of the manifest of the bundle it resolved for the invocation, never against anything the process says (`internal/worker/check_unix.go`): the op and the prefix of a key, the topic of a message, the function a call names, the Cadence domain of a call to a workflow, and that only a Cadence activity sends heartbeats. A call to a workflow is also held to the domains `cs_cadence_poller.tenant_domains` gives the tenant, which the control plane checks at publish too ([Workflow Clients](Programming-Model-Workflow-Clients)): Cadence keeps domains apart, not tenants. A process whose checks were got around gets no more than the manifest grants, and a refused call answers the same `CS_RUNTIME_CAPABILITY_DENIED` as the check in the process.
+- Docker's default seccomp profile allows it.
+- AppArmor on recent Ubuntu releases, such as 24.04, lets only the programs its profiles name create user namespaces (`kernel.apparmor_restrict_unprivileged_userns`).
+- Under AppArmor, as on most Kubernetes nodes, the container runtime's default profile refuses the mounts. The reason reads `making the mounts private: permission denied`. Set the chart's `appArmorProfile.invokerPool`; see [Deployment: Kubernetes](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces).
+
+**When the namespaces are refused.** `cs-python` functions fail with the error type `IsolationUnavailable` (`CS_RUNTIME_EXCEPTION`), and their code does not run. `cs-js` and `cs-wasm` functions are not affected. The invoker tests this once, when it starts, and shows the result in three places:
+
+| Where | Isolated | Refused |
+|---|---|---|
+| Log at start | An information line | One error that says what was refused and what to change |
+| `/readyz` | `cs-python: isolated in Linux namespaces` | A line that begins `cs-python: isolation unavailable`. The invoker stays ready |
+| `cs_python_isolation_available` | `1` | `0` |
+
+After you change the policy, restart the invoker.
+
+#### `cs-python` without namespaces
+
+With `cs_invoker_pool.isolation.python: none`, the interpreter runs as the server's user and sees the host as that user does. The server logs a warning at start. The same happens on every system other than Linux, whatever the setting.
+
+> **Warning:** A `cs-python` function then reads every file the server's user can read, including the server's configuration and credential files. Use this only when you trust all the code.
+
+Also expect the following:
+
+- **Other interpreters are visible.** The function sees the other interpreters on the invoker, of any tenant. On Linux it cannot open their files under `/proc`, because each interpreter closes them before its function's code runs.
+- **Disk use is not bounded.** The function writes to the host's disk, wherever the server's user can. The scratch quota does not stop an invocation. It only keeps an interpreter that passed the quota from serving the next one.
+- **Never run the server as root this way.** Each interpreter would run as root and read every file in its view, including those of the server and of other interpreters. Where root holds `CAP_SYS_PTRACE`, it could read their memory too. The server warns about this in its log and in `/readyz` (`..., and the interpreters run as root`), but starts. The shipped image runs as `nonroot`.
+
+#### Where this was tested
+
+- Process isolation and the `cs-python` bridge: on Linux in a container, and on macOS. The memory limit of `cs-python` applies on Linux only.
+- The namespaces: on Linux in Docker containers, as root and as another user, with and without Docker's default seccomp profile, with `/proc` masked and unmasked.
+- The Helm chart was not run on a cluster with the namespaces.
+
+## Capability model
+
+A **capability** is something the function's manifest (`manifest.json`) lets it reach. A function reaches nothing that its manifest does not name.
+
+| Host call | Checked against |
+|---|---|
+| `cs.kv.*` | The operations and key prefixes in the manifest's `kv` section |
+| `cs.codeq.publish` | The manifest's `codeq.publishTopics`. Topics that start with `cs.` are always refused |
+| `cs.http.fetch` | The tenant's egress policy, the manifest's `http.allowHosts`, then the private-IP block. See [Egress allowlists](#egress-allowlists) |
+| `cs.invoke` | The functions in the manifest's `invoke` section |
+| Calls to Cadence workflows | The manifest's `cadence.domains`, and the domains that `cs_cadence_poller.tenant_domains` gives the tenant. See [Workflow Clients](Programming-Model-Workflow-Clients) |
+| `cs.cadence.heartbeat` | Only a Cadence activity can send one |
+| `cs.env.get` | The secrets the version declares. Any other name returns `null` |
+
+The names above are those of `cs-js`. The checks are the same in every runtime.
+
+**Checked twice.** With `mode: process`, the function's process checks each call. For the calls it serves, the invoker checks again, against the manifest of the bundle it resolved, never against what the process says. A process whose checks were bypassed gets no more keys, topics, functions or domains than the manifest grants. `cs.http.fetch` leaves from the function's process and is checked there only.
+
+**When a call is refused.** The call fails with `CS_RUNTIME_CAPABILITY_DENIED` and the reason. The function can catch the error. If it does not, the activation fails, and its record holds the error. Read it with `GET /v1/tenants/{tenant}/activations/{id}`.
+
+**Changing a capability** needs a new version, because a version never changes. The version history therefore shows every change.
 
 ## Egress allowlists
 
-The runtime denies outbound network egress by default. A function reaches the network only through the fetch of its runtime — `cs.http.fetch` in cs-js and cs-python, `cs_http_fetch` in cs-wasm — which the platform makes for it, through the same checks in every runtime: the manifest's allowlist, the tenant's policy and the private-IP block below. A cs-python interpreter has no other way out: its audit hook refuses the sockets it would open itself, and on Linux its network namespace has nothing to reach. A function that needs to reach the public internet declares the allowed hosts in its manifest:
+A function reaches the network only through `cs.http.fetch` (`cs_http_fetch` and `cs_http_fetch2` in `cs-wasm`), and only the hosts its manifest lists:
 
 ```json
 {
   "http": {
-    "allowHosts": ["api.partner.com", "*.example.com"]
+    "allowHosts": ["api.partner.com", "api.example.com"],
+    "timeoutMs": 1000
   }
 }
 ```
 
-`cs.http.fetch` consults the manifest list on every call. A wildcard entry (`*.example.com`) matches any direct subdomain (`api.example.com`, `v1.api.example.com`) but never the apex (`example.com`).
+`http` is a section of the manifest's `capabilities`. Each entry is an exact host name, compared without regard to case. **Wildcards do not work here:** `*.example.com` in a manifest matches no host.
 
-The manifest list is the per-version contract. Operators run a per-tenant policy on top of it through the **EgressPolicy** record introduced by E6.02. The policy is stored in CefasDB and is compiled into the matcher defined in `internal/runtime/egress/policy.go`:
+Sous applies three checks, in this order, and all must pass:
+
+1. The tenant's egress policy, if it has one. A refusal is `CS_EGRESS_DENIED` (HTTP 403).
+2. The manifest's `http.allowHosts`. A refusal is `CS_RUNTIME_CAPABILITY_DENIED`.
+3. [The private-IP block](#the-private-ip-block). A refusal is `CS_RUNTIME_CAPABILITY_DENIED`.
+
+Only `http` and `https` URLs are accepted. Sous applies the same checks to the target of every redirect, and follows at most five.
+
+### Limit a whole tenant
+
+An **egress policy** applies to all functions of a tenant. It can only narrow what their manifests allow:
 
 ```json
 {
@@ -108,213 +184,265 @@ The manifest list is the per-version contract. Operators run a per-tenant policy
 }
 ```
 
-The matcher evaluates `denied_hosts` first, then `allowed_hosts` (case-insensitive), then `allowed_cidrs` (when the host parses as a literal IP). With `default_deny: true` the matcher rejects any destination that does not match, returning `CS_EGRESS_DENIED` (HTTP 403) with a reason naming the rule that fired. With `default_deny: false` the matcher permits everything not on the deny list, suitable only for trusted internal tenants.
+Save it as `policy.json`, then set it and read it back:
 
-A tenant without a policy has no tenant-level limit: its functions reach the hosts their manifests list, and the private-IP block below still applies. A new tenant therefore starts without one; to deny what the tenant did not allow, put a policy with `default_deny: true`.
+```bash
+cs egress set --file policy.json
+cs egress get
+```
 
-The control plane CRUD endpoints (`GET /v1/tenants/{tenant}/egress-policy`, `PUT .../egress-policy`) gate reads and writes through the Tikti actions `cs:egress:policy:read` and `cs:egress:policy:write`. The GET answers the policy that applies, with `configured` saying whether the tenant has one of its own; for a tenant without one, that is `{"default_deny": false, "configured": false}`.
+How Sous evaluates a host:
 
-The invoker reads the policy of a tenant once, compiles it, and keeps it for `server.invocation_reads.cache_ttl_ms` (1 s by default). A policy put through a `cs-server` process applies to the invocations that process starts from then on; the other processes apply it within that time. A policy that cannot be read is not kept: the invocation denies all egress, and the next one reads the policy again.
+1. `denied_hosts`: a match is refused.
+2. `allowed_hosts`: a match is allowed.
+3. `allowed_cidrs`: a match is allowed. This applies only when the URL contains an IP address, not to the addresses a host name resolves to.
+4. No match: refused with `default_deny: true`, allowed with `default_deny: false`. Use `false` only for tenants you trust.
+
+In `allowed_hosts` and `denied_hosts`, `*.example.com` matches subdomains at any depth (`api.example.com`, `v1.api.example.com`) but not `example.com` itself.
+
+Things to know:
+
+- **A new tenant has no policy.** Its functions reach whatever their manifests list, apart from private addresses. To deny what you did not allow, set a policy with `default_deny: true`.
+- **API and permissions.** `GET` and `PUT /v1/tenants/{tenant}/egress-policy` need the actions `cs:egress:policy:read` and `cs:egress:policy:write`. For a tenant without a policy, `GET` returns `{"default_deny": false, "configured": false}`.
+- **When a change applies.** At once for new invocations in the process that received it. Other processes apply it within `server.invocation_reads.cache_ttl_ms`, 1 second by default.
+- **When the policy cannot be read,** the invocation runs with all egress denied. The next one reads the policy again.
 
 ### The private-IP block
 
-The runtime applies a non-negotiable private-IP block after the allowlist resolves. The block matches the CIDR list pinned in `isPrivateIP` (`internal/runtime/runner.go`):
+No allowlist can open a private address. Sous checks every address that a host name resolves to, and checks again when it connects. A name that changes its address between the two does not get through.
 
-```
-10.0.0.0/8
-172.16.0.0/12
-192.168.0.0/16
-127.0.0.0/8
-::1/128
-fc00::/7
-```
+The block covers:
 
-The list covers RFC 1918 private space, loopback, IPv6 unique-local addresses, and IPv6 loopback. The list is intentionally narrow and exhaustive: every entry is a hard-coded CIDR in `isPrivateIP`, evaluated against the resolved destination IP after DNS. Operators that need broader cuts (link-local `169.254.0.0/16` / `fe80::/10`, multicast `224.0.0.0/4`, instance-metadata endpoints) layer them through the cluster NetworkPolicy and the deployment guidance in [Deployment Kubernetes](Operators-Deployment-Kubernetes).
+| Range | Addresses |
+|---|---|
+| Private | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` |
+| Loopback | `127.0.0.0/8`, `::1/128` |
+| Link-local, including cloud metadata endpoints on it | `169.254.0.0/16`, `fe80::/10` |
+| Carrier-grade NAT | `100.64.0.0/10` |
+| Multicast | `224.0.0.0/4`, `ff00::/8` |
+| Unspecified and reserved | `0.0.0.0/8`, `::`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4` |
 
-An EgressPolicy entry that resolves to a private range is still rejected. The allowlist cannot override the private-IP invariant — an operator who needs to dial a private service from inside a function deploys an explicit egress proxy (under an allowed hostname on a public IP) and routes the function through it.
+The list is fixed in the code (`internal/runtime/egress/guard.go`). To block more, use a Kubernetes NetworkPolicy; see [Deployment: Kubernetes](Operators-Deployment-Kubernetes).
 
-## Capability model
-
-User code reaches the platform through `cs.*` host functions. Each host function consults a capability allowlist before it performs the underlying operation:
-
-- `cs.kv.get`, `cs.kv.set`, `cs.kv.del` validate the operation against the function manifest's `kv` allowlist (key prefixes plus permitted ops).
-- `cs.codeq.publish` validates the topic against the manifest `codeq.publishTopics` allowlist.
-- `cs.http.fetch` validates the hostname against the manifest `http.allowHosts` list, then through the EgressPolicy matcher, then through the private-IP block.
-- `cs.env.get` resolves only the secret names the function declared in `VersionConfig.Secrets`. Names not in the declaration return `null`.
-
-A capability violation fails the activation with `CS_RUNTIME_CAPABILITY_DENIED` and a reason naming the rule that fired. The invoker stamps the violation onto the activation record so operators can audit it through the standard `GET /v1/tenants/{tenant}/activations/{id}` endpoint.
-
-The capability declarations are immutable per version: changing the allowlist requires publishing a new version, which is signed and recorded under a new monotonic version number. This makes capability changes auditable through the version history rather than mutable through a separate API.
+To let a function call a private service, deploy an egress proxy with a public IP, allow its host name, and send the function's requests to it.
 
 ## Authentication and authorization
 
-Every external request to a Sous cluster but the public ones (health, metrics, the OpenAPI document, `GET /v1/info` and `GET /v1/auth/provider`) carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). The control plane and the HTTP gateway verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
+Requests carry a bearer token from [Tikti IAM](Enabled-Services-Tikti-IAM). Only health, metrics, the OpenAPI document, `GET /v1/info` and `GET /v1/auth/provider` are public.
 
-The token resolves to a `sub` (the subject identifier) and a list of roles. The control plane enforces Tikti actions on every mutation; the action name follows the colon-separated convention (`cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write`, `cs:audit:read`). There is no central action map: each handler names its action when it calls `authorize` (`internal/roles/control/main.go`), and `authz.CheckAction` (`internal/authz/authz.go`) checks it against the principal's roles. A new endpoint names its action the same way.
+- **Tokens.** The control plane and the gateway verify a token with the signing keys that Tikti publishes. They do not ask Tikti about each token, so **a revoked token is accepted until it expires**. Keep token lifetimes short.
+- **Actions.** Each control-plane operation needs an action, such as `cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write` or `cs:audit:read`. The token's roles must grant it.
+- **Tenants.** A token of one tenant cannot act on another. The request fails with `CS_AUTHZ_RESOURCE_MISMATCH`. Every record is stored and read under the tenant that was checked.
 
-When the invoker runs in a process of its own, the other processes of the installation send it the invocations whose callers wait, on `POST /internal/v1/invoke` of the invoker's listener. The processes recognize each other by a Tikti access token of the installation's own codeQ API key (`plugins.messaging.codeq.credential`): the invoker accepts a bearer token when the configured Tikti signed it, it has not expired, and it carries the same tenant and the same audience as the invoker's own token (`internal/invoke/installation.go`). A user's token for Sous, or a tenant's own codeQ key, is refused. No separate secret or setting exists for this, and the trust is not wider than before: whoever holds a token of that key can already put invocations for any tenant on the installation's queue. The endpoint takes the tenant and the principal of an invocation from the request it is sent, because the calling role has already authenticated and authorized the caller; this is why nothing but the installation's own processes may reach it. Operators rotate the key through the Kubernetes Secret behind `CS_CODEQ_CREDENTIAL`; the Deployments restart to pick up the new value.
+### Between Sous processes
 
-Cross-tenant access is denied at the authorize() layer with `CS_AUTHZ_RESOURCE_MISMATCH`. The handlers never reach another tenant's records because every record is stored and read under the tenant of the checked request.
+When the invoker runs in its own process, the other processes send it synchronous calls on `POST /internal/v1/invoke`. They identify themselves with a Tikti access token of the installation's codeQ API key (`plugins.messaging.codeq.credential`).
 
-Sous reaches CefasDB with one credential, which opens the data of all tenants. CefasDB does not know Sous's tenants; their separation is enforced by Sous. Give the credential to nothing but the Sous processes, and let only them reach CefasDB's port.
+The invoker accepts a token when Tikti signed it, it has not expired, and it has the tenant and audience of the invoker's own token. It refuses a user's token and a tenant's own codeQ key.
 
-Cadence does not know Sous's tenants either: a domain is what it keeps apart. Sous gives each tenant the domains that the operator lists in `cs_cadence_poller.tenant_domains`, each domain to one tenant at most. A worker binding names only a domain of its tenant: the control plane refuses another with `403 CS_AUTHZ_DENIED`, the same answer whether another tenant has the domain or none does, and the poller takes no task of a stored binding whose tenant does not own its domain. See [Domains](Event-Sources-Cadence-Activities#domains).
+> **Warning:** This endpoint takes the tenant and the principal from the request, because the calling process has already authorized the caller. Whoever holds a token of the installation's codeQ key can run any function of any tenant, here or through the installation's queue. Let only Sous processes reach the endpoint, and give the key to nothing else.
+
+To rotate the key, change the Kubernetes Secret behind `CS_CODEQ_CREDENTIAL`. The Deployments restart to read the new value. See [codeQ credential rotation](Operators-Administrative-Operations#codeq-credential-rotation).
+
+### Shared services
+
+- **CefasDB does not know Sous's tenants.** Sous uses one credential that opens the data of all tenants, and keeps them apart itself. Give the credential only to Sous processes, and let only them reach CefasDB's port.
+- **Cadence does not know them either.** It separates domains, not tenants. List each tenant's domains in `cs_cadence_poller.tenant_domains`; a domain belongs to one tenant at most. The control plane refuses a worker binding for any other domain with `403 CS_AUTHZ_DENIED`, without revealing whether another tenant has it. The poller takes no tasks for a stored binding whose tenant does not own its domain. See [Domains](Event-Sources-Cadence-Activities#domains).
 
 ## Secrets
 
-Sous does not inject secrets by default. A function declares the secrets it needs in `VersionConfig.Secrets` and the invoker resolves them at activation start, after bundle SHA verification and before user code runs. Three reference forms are accepted:
+A function gets only the secrets that its version declares in `secrets`. The invoker reads their values after it verifies the bundle and before the function's code runs. The function reads them with `cs.env.get`.
 
-- `"STRIPE_KEY"` — the lookup path matches the environment-variable name.
-- `"STRIPE_KEY=payments/stripe_key"` — `STRIPE_KEY` is the env var the function sees through `cs.env.get("STRIPE_KEY")`; `payments/stripe_key` is the provider-specific lookup path.
-- `"TIER=payments/multi#json-field:tier"` — the provider returns a JSON document and the invoker exposes the named field as a string.
+| Form | Meaning |
+|---|---|
+| `"STRIPE_KEY"` | The name is also the path in the provider |
+| `"STRIPE_KEY=payments/stripe_key"` | The function sees `STRIPE_KEY`. The provider's path is `payments/stripe_key` |
+| `"TIER=payments/multi#json-field:tier"` | The provider returns a JSON document, and the function sees the field `tier` as a string |
 
-The shipped providers are `memory` (development) and `vault` (production). The provider is selected through `plugins.secrets.driver`; the configuration knobs are documented in [Operators Configuration Reference](Operators-Configuration-Reference) and the production vault topology lives in [Vault Secrets](Enabled-Services-Vault-Secrets).
+Every path is resolved inside the tenant's own subtree. `plugins.secrets.driver` selects the provider: `memory` for development, `vault` for production. See [Vault Secrets](Enabled-Services-Vault-Secrets) and the [Configuration Reference](Operators-Configuration-Reference).
 
-The injection contract guarantees:
+Where secret values go:
 
-- Secret material never lands in the bundle. The publisher only stores names.
-- Sous does not store secret material in CefasDB. The invoker resolves it through the provider and hands the values to the runtime (`runtime.WithEnv`); with `mode: process` they cross the pipe to the function's process and are in no process environment. A function that stores a secret with `cs.kv` does put it there.
-- The runtime itself never appends secret material to activation logs. When a function logs a secret, or fails with one in its error, the invoker replaces the value by `[redacted]` before the activation is recorded or answered (`redactSecrets` in `internal/roles/invoker/executor.go`): in every log line, and in the message and the stack of the error, also where the value appears escaped as a JSON string. A dead-letter envelope carries the error after this replacement.
-- The replacement has limits. Values shorter than 4 characters are not looked for. Only the exact value is found, not an encoding of it such as base64 or a part of it. The result a function returns is its answer to its caller and is not touched.
-- `cs.env.list()` returns the declared names only; values do not appear in the output.
+- **Not in the bundle.** The version stores only names and paths.
+- **Not in CefasDB,** unless a function stores one itself with `cs.kv`.
+- **Not in a process environment.** With `mode: process` they cross the pipe to the function's process.
+- **Not in `cs.env.list()`,** which returns names only.
+- **Redacted in logs and errors.** Sous replaces each value with `[redacted]` in every log line and in the message and stack of the error, before it records or returns them. It also finds a value escaped as a JSON string. Dead-letter envelopes carry the redacted error.
 
-A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) before any code executes; an unreachable provider fails with `CS_SECRET_UNAVAILABLE` (HTTP 503). A caller that waits gets that error and may repeat the call; queued work goes back to the queue and is delivered again later, without using up an attempt of its retry policy.
+> **Warning:** Redaction has limits. Sous does not look for values shorter than 4 characters. It finds only the exact value, not a part of it or an encoding such as base64. It does not touch the function's result.
+
+When a secret cannot be read, no code of the function runs:
+
+| Error | Cause |
+|---|---|
+| `404 CS_SECRET_NOT_FOUND` | The provider has no such secret |
+| `503 CS_SECRET_UNAVAILABLE` | The provider cannot be reached |
+
+A synchronous caller gets the error and can repeat the call. Queued work goes back to its queue and is delivered again later, without using an attempt of its retry policy.
 
 ## Signing and SBOM
 
-Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest and the configuration of the version to the (tenant, namespace, function) tuple and the id of the key. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation, with the key that signed the version: it keeps a signature that verified, with the payload it signs, for `server.invocation_reads.cache_ttl_ms` (1 s by default), and reads the key and verifies again after that. A tampered bundle, a changed configuration, an unknown key or a revoked key all refuse to execute; a key rotation does not stop the versions signed before it.
+A publish can carry an Ed25519 signature. It covers the bundle's digest, the version's configuration, the tenant, namespace and function, and the key's ID.
+
+- **At publish,** the control plane verifies the signature with the tenant's active public key and stores it with the version. By default an unsigned publish is accepted.
+- **Before every invocation** of a signed version, the invoker verifies it again with the key that signed it. It trusts a verified signature for `server.invocation_reads.cache_ttl_ms` (1 second by default). A changed bundle, a changed configuration, an unknown key or a revoked key stops the version from running.
+- **A version without a signature runs.** The invoker has nothing to verify.
+
+To require signatures, set `plugins.signing.required: true` once every active tenant has a signing key. Unsigned publishes then fail with `CS_SIGNATURE_MISSING`. Unsigned versions published before that keep running.
+
+Every publish also produces a deterministic CycloneDX 1.5 SBOM. It lists the runtime, the bundle's digest and every file in the bundle with its SHA-256. Read it at `GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}/sbom`.
+
+[Signing and SBOM](Managing-Functions-Signing-and-SBOM) covers the signed payload, key rotation and the SBOM format.
 
 ### Revoking a signing key
 
-A rotation keeps the replaced public key so that the versions it signed go on running. A key whose private half leaked must not keep them running: whoever holds it could have signed other code. Revoke it with `POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke`, which needs the action `cs:tenant:signing-key:revoke`. From then on:
+Rotating a key does not stop the versions that the old key signed: Sous keeps its public half to verify them. If a private key may have leaked, revoke it, because whoever holds it could have signed other code.
 
-- every version the key signed fails the verification the invoker runs before every invocation, with `CS_SIGNATURE_INVALID` (a caller that waits gets `400 CS_SIGNATURE_INVALID`, and queued work fails with it);
-- a publish signed with it is refused with `400 CS_SIGNATURE_INVALID`;
-- a revoked active key stays the active key, revoked, and signs nothing until the tenant rotates.
+> **Warning:** A revocation is permanent. Every version the key signed stops running until you publish it again with a new key.
 
-The revocation is permanent: a key revoked again keeps the time of its first revocation, and no route takes a revocation back. It is stored in the key's row of the tenant's key history, and in the active slot when it is the active key, so the invoker learns it when it reads the key again: at once in the `cs-server` process that revoked it, which forgets the signatures the keys of the tenant verified, and within `server.invocation_reads.cache_ttl_ms` (1 s by default) in every other process. A rotation that runs at the same time does not undo it. The first revocation is audited as `tenant.signing_key.revoke`.
+1. Create a new key. The file holds the private key, which Sous does not store:
 
-To recover from a leaked key: rotate to a new key, revoke the leaked one, and publish again, signed with the new key, the versions it signed that must go on running; point their aliases at the new versions. Between the revocation and the new publishes, those versions do not run.
+   ```bash
+   cs signing-key rotate --out <new-key-file>
+   ```
 
-`plugins.signing.required` controls publish-time enforcement. The default is `false`, which records signatures when supplied but accepts unsigned publishes for backward compatibility. Operators flip the knob to `true` once every active tenant has rotated a signing key, after which unsigned publishes fail with `CS_SIGNATURE_MISSING`.
+2. Revoke the leaked key. This needs the action `cs:tenant:signing-key:revoke`:
 
-Every successful publish also produces a deterministic CycloneDX 1.5 SBOM that lists the runtime, every file inside the bundle with its SHA-256 hash, the bundle digest, the signing identity, and (after E5.01) every frozen import-map dependency. The SBOM is exposed at `GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}/sbom` and is the source of truth for vulnerability scanners and license audits.
+   ```bash
+   cs signing-key revoke <kid>
+   ```
 
-The end-to-end mechanics — canonical-payload format, key rotation endpoints, SBOM determinism — live in [Signing and SBOM](Managing-Functions-Signing-and-SBOM).
+3. Publish again, signed with the new key, each version that must keep running. Use `cs publish --sign-key <new-key-file>`.
+4. Point the aliases at the new versions.
+
+The API call for step 2 is `POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke`. After it:
+
+- Every version the key signed fails with `CS_SIGNATURE_INVALID`. A synchronous caller gets `400 CS_SIGNATURE_INVALID`, and queued work fails with it.
+- A publish signed with the key fails with `400 CS_SIGNATURE_INVALID`.
+- If you revoke the active key, it stays active but signs nothing until you rotate.
+- The process that received the call applies it at once. Every other process applies it within `server.invocation_reads.cache_ttl_ms`, 1 second by default.
+- Revoking a key again keeps the time of its first revocation. Only the first is audited, as `tenant.signing_key.revoke`. A rotation at the same time does not undo it.
 
 ## Audit
 
-The control plane emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/update/delete, Cadence worker create/delete, signing-key rotate and revoke, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
+The control plane writes an audit event after it stores each change:
 
-The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a warning through the structured logger.
+| Resource | Changes recorded |
+|---|---|
+| Function | Create, delete, draft upload, publish |
+| Alias | Set, delete |
+| Schedule | Create, update, delete |
+| Subscription | Create, update, enable, disable, delete |
+| Cadence worker binding | Create, update, delete |
+| Signing key | Rotate, revoke |
+| Egress policy | Write |
 
-CefasDB also keeps each tenant's events for `cs_control.limits.activation_ttl_seconds`. The replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=&cursor=` pages over them, newest first. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators consume the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
+**Where events go.** `plugins.audit.sink` selects `stdout`, `codeq` or `webhook` (HMAC-signed). If the sink fails, the change stands and the server logs a warning, so the event can be missing from the sink.
+
+**Reading them.** CefasDB also keeps each tenant's events for `cs_control.limits.activation_ttl_seconds`. List them, newest first:
+
+```bash
+cs audit list --since 24h --action function.publish
+```
+
+The API is `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=&cursor=`. It needs the action `cs:audit:read`, and a token of another tenant is refused.
+
+**Keeping them longer.** Consume the codeQ topic, or send the webhook to your SIEM. See [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the event schema and long retention.
 
 ## Pre-deploy security checklist
 
-The list below is the final gate operators run before opening a cluster to production traffic. Every item maps to an enforcement point in the codebase or in the deployment artifacts. Failures here block the launch.
+Check every item before you open an installation to production traffic. If one fails, do not launch.
 
 ### 1. Isolation
 
-- [ ] `cs_invoker_pool.isolation.mode` is `process` (the default) on every process with the `invoker` role, unless the installation runs only code it trusts.
-- [ ] `workers.max_inflight`, `isolation.spare` and `isolation.keep` fit the memory of the invoker's machine or container.
-- [ ] `SOUS_FUNCTION_PROCESS` is not set in the environment of any Deployment.
-- [ ] User code runs inside a per-runtime isolate (`cs-js` Goja, `cs-wasm` wazero, `cs-python` an interpreter in namespaces of its own).
-- [ ] `cs-js` and `cs-wasm` code cannot import host filesystem modules.
-- [ ] User code cannot spawn processes.
-- [ ] User code cannot open raw sockets.
-- [ ] User code cannot load native modules (`.so`, `.dll`, `.dylib`, Python C extensions).
-- [ ] The Python subprocess runs `python3 -I -S` with a minimal inherited environment and an activation-deadline-bound context.
-- [ ] `cs_invoker_pool.isolation.python` is `namespaces`, the default, on every Linux invoker that runs cs-python functions, and the log of its start has no warning about it.
-- [ ] The kernel and the container's seccomp and AppArmor profiles let the server create user, mount, PID, network, IPC and UTS namespaces and mount in them: the invoker's `/readyz` says `cs-python: isolated in Linux namespaces`, and `cs_python_isolation_available` is 1. Its start log and `/readyz` say what was refused otherwise.
-- [ ] No invoker runs as root with `cs_invoker_pool.isolation.python: none`: its start log has no warning that the interpreters run as root.
-- [ ] `SOUS_PYTHON_SANDBOX` is not set in the environment of any Deployment.
+- [ ] `cs_invoker_pool.isolation.mode` is `process` (the default) on every process with the `invoker` role, unless you trust all the code.
+- [ ] `workers.max_inflight`, `isolation.spare` and `isolation.keep` fit the memory of the invoker's machine or container. See [Sizing](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function).
+- [ ] `SOUS_FUNCTION_PROCESS` and `SOUS_PYTHON_SANDBOX` are not set in the environment of any Deployment.
+
+If you run `cs-python` functions:
+
+- [ ] `cs_invoker_pool.isolation.python` is `namespaces` (the default) on every Linux invoker, and the start log has no warning about it.
+- [ ] The kernel and the container's seccomp and AppArmor profiles allow the namespaces and the mounts: `/readyz` says `cs-python: isolated in Linux namespaces`, and `cs_python_isolation_available` is 1.
+- [ ] No invoker runs as root with `cs_invoker_pool.isolation.python: none`.
 
 ### 2. Capability enforcement
 
-- [ ] `cs.kv.*` validates key prefixes and the allowed operation set.
-- [ ] `cs.codeq.publish` validates topic prefixes and refuses every topic that starts with `cs.`.
-- [ ] `cs.http.fetch` validates the manifest `http.allowHosts` list.
-- [ ] `cs.http.fetch` applies the per-tenant EgressPolicy after the manifest check.
-- [ ] `cs.http.fetch` applies the private-IP block after the EgressPolicy check.
-- [ ] `cs.env.get` returns `null` for names not in `VersionConfig.Secrets`.
+Sous enforces these itself. Confirm them with a test function:
+
+- [ ] `cs.kv.*` refuses a key prefix or an operation that the manifest does not list.
+- [ ] `cs.codeq.publish` refuses a topic that the manifest does not list, and every topic that starts with `cs.`.
+- [ ] `cs.http.fetch` refuses a host that the manifest does not list, a host that the tenant's egress policy denies, and a private address.
+- [ ] `cs.env.get` returns `null` for a name that the version does not declare.
+- [ ] Each tenant that needs a tenant-wide limit has an egress policy with `default_deny: true`.
 
 ### 3. Network controls
 
 - [ ] The HTTP gateway (port 8081) is the only public ingress.
-- [ ] The control plane (port 8080) is reachable only from tenant tooling networks (CLI, CI/CD).
+- [ ] The control plane (port 8080) is reachable only from the networks of tenants' tools (CLI, CI/CD).
 - [ ] The invoker's listener (port 8082, with `POST /internal/v1/invoke`) is reachable only from the other Sous processes and from monitoring.
 - [ ] CefasDB is reachable only from the Sous processes.
-- [ ] Invokers reach CefasDB, codeQ, Tikti and Vault, plus the hosts functions may call; a NetworkPolicy denies every other egress.
-- [ ] Pollers reach Cadence, CefasDB, codeQ, Tikti and the invoker only.
+- [ ] Invokers reach CefasDB, codeQ, Tikti and Vault, plus the hosts that functions may call. A NetworkPolicy denies every other egress.
+- [ ] Pollers reach only Cadence, CefasDB, codeQ, Tikti and the invoker.
 - [ ] Vault is reachable only from the processes with the `invoker` role.
-- [ ] The metrics endpoints (`/metrics`) are reachable only from the monitoring namespace.
+- [ ] `/metrics` is reachable only from the monitoring namespace.
 
 ### 4. Token and role controls
 
-- [ ] All external requests require a Tikti token.
-- [ ] Every Sous process of the installation reads the same codeQ API key; a token of it is what the processes show each other.
-- [ ] The codeQ tenant reserved for the installation has no other members: whoever can write to `cs.invoke` can run any function of any tenant, and whoever holds a token of the installation's key can call the invoker's internal endpoint.
-- [ ] The installation's codeQ key has the scope `codeq:schedules:manage`, which schedules need, and not `codeq:admin`, which opens every administrative route of its tenant on codeQ; tenants' own codeQ keys have neither. Every codeQ key has the four worker scopes (`codeq:claim`, `codeq:heartbeat`, `codeq:nack`, `codeq:result`) and no other: with them its token may work on any task of its tenant that codeQ does not reserve.
-- [ ] The installation's credentials for CefasDB (`CS_CEFASDB_CREDENTIAL`) and codeQ (`CS_CODEQ_CREDENTIAL`) come from Kubernetes Secrets and are rotated before they expire.
-- [ ] CefasDB runs with `-identity-jwks-url`; without it, it accepts every caller. `plugins.persistence.cefasdb.tls.enabled` is `true`.
-- [ ] Each tenant's codeQ credential is stored only in that tenant's secret `codeq/credential`.
-- [ ] Vault auth tokens are sourced from the `VAULT_TOKEN` environment variable, not from the YAML.
+- [ ] Every external request, except to the public endpoints, needs a Tikti token.
 - [ ] Access tokens from Tikti have a short lifetime, because Sous accepts a revoked one until it expires.
+- [ ] Every Sous process of the installation reads the same codeQ API key.
+- [ ] The codeQ tenant reserved for the installation has no other members. Whoever can write to `cs.invoke` can run any function of any tenant.
+- [ ] The installation's codeQ key has the scope `codeq:schedules:manage`, which schedules need, and not `codeq:admin`, which opens every administrative route of its tenant on codeQ.
+- [ ] Tenants' own codeQ keys have neither of those two scopes.
+- [ ] Every codeQ key has the four worker scopes (`codeq:claim`, `codeq:heartbeat`, `codeq:nack`, `codeq:result`), and no scope beyond those named here. With the worker scopes, its token may work on any task of its tenant that codeQ does not reserve.
+- [ ] `CS_CEFASDB_CREDENTIAL` and `CS_CODEQ_CREDENTIAL` come from Kubernetes Secrets, and you rotate them before they expire.
+- [ ] CefasDB runs with `-identity-jwks-url`. Without it, CefasDB accepts every caller.
+- [ ] `plugins.persistence.cefasdb.tls.enabled` is `true`.
+- [ ] Each tenant's codeQ credential is stored only in that tenant's secret `codeq/credential`.
+- [ ] The Vault token comes from the `VAULT_TOKEN` environment variable, not from the YAML.
 - [ ] With Cadence, `cs_cadence_poller.tenant_domains` gives each tenant that binds workers its own domains, and `cs_cadence_bindings_unowned` is `0` on every poller.
 
 ### 5. Data controls
 
-- [ ] CefasDB runs with `-fsync` and its TTL reaper on, and its data directory is backed up.
-- [ ] Activation logs and results are stored under their tenant.
-- [ ] The values of a version's secrets are replaced by `[redacted]` in activation logs and errors; functions do not return secrets in their results.
-- [ ] Result truncation enforces `cs_invoker_pool.limits.max_result_bytes`.
-- [ ] Log truncation enforces `cs_invoker_pool.limits.max_log_bytes` and stamps the `CS_LOG_LIMIT_EXCEEDED` sentinel.
-- [ ] Activation records carry the `sampling_decision` field so operators can reconstruct retention choices.
+- [ ] CefasDB runs with `-fsync` and with its TTL reaper on, and its data directory is backed up.
+- [ ] Functions do not return secrets in their results, which Sous does not redact.
+- [ ] `cs_invoker_pool.limits.max_result_bytes` and `cs_invoker_pool.limits.max_log_bytes` have the values you want. A cut log ends with `CS_LOG_LIMIT_EXCEEDED`.
+- [ ] Activation records carry the field `sampling_decision`, which shows why a record was kept or reduced.
 
 ### 6. DoS protection
 
-- [ ] The gateway enforces `limits.max_body_bytes`, `limits.max_header_bytes`, `limits.max_query_bytes`.
-- [ ] The gateway rate-limits by tenant (`rate_limits.tenant_rps`).
-- [ ] The invoker enforces `workers.max_inflight` per process and `DefaultTenantMaxInflight` per tenant, and refuses callers that wait with `429` when there is no room.
-- [ ] Versions carry a `memory_mb` that fits their function; with `mode: process` a function that passes it is ended alone.
-- [ ] The Cadence poller enforces `limits.max_inflight_tasks_default` per binding.
-- [ ] The retry policy is bounded (`retry.max_attempts` is at most 10; `retry.max_ms`).
-- [ ] Schedule interval validation rejects sub-second schedules.
-- [ ] DLQ topics are wired and consumed.
+- [ ] The gateway's `limits.max_body_bytes`, `limits.max_header_bytes` and `limits.max_query_bytes` are set.
+- [ ] The rate limit per tenant (`rate_limits.tenant_rps`) fits your tenants.
+- [ ] `workers.max_inflight` is larger than the limit per tenant (64, or `CS_INVOKER_TENANT_INFLIGHT`), so that one tenant cannot fill an invoker.
+- [ ] Each version's `memory_mb` fits its function.
+- [ ] The Cadence poller's `limits.max_inflight_tasks_default` is set.
+- [ ] Retries are bounded: `retry.max_attempts` (at most 10) and `retry.max_ms`.
+- [ ] Something consumes the dead-letter topics.
 
 ### 7. Supply-chain controls
 
-- [ ] The control plane computes SHA-256 for every published bundle.
-- [ ] The invoker verifies a bundle against its SHA-256 whenever it reads it from storage; a bundle that was read and checked is kept in the cache under that digest.
-- [ ] Ed25519 publish-time signatures are recorded for every publish.
-- [ ] `plugins.signing.required` is `true` for production clusters once tenants have rotated.
-- [ ] The invoker re-verifies signatures before every invocation when `VersionRecord.Signature != nil`.
-- [ ] A signing key whose private half may have leaked is revoked (`POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke`), and the versions it signed are published again with a new key.
-- [ ] `cs:tenant:signing-key:rotate` and `cs:tenant:signing-key:revoke` are granted to the tenant's administrators only.
-- [ ] Every published version has an associated CycloneDX SBOM.
-- [ ] Container images pin base-image digests in the Helm values.
-- [ ] `cs_control.publish.imports.allowed_mirrors` is either empty (no remote fetching) or restricted to operator-owned mirrors.
+- [ ] `plugins.signing.required` is `true` in production, once tenants have signing keys.
+- [ ] `cs:tenant:signing-key:rotate` and `cs:tenant:signing-key:revoke` are granted only to the tenant's administrators.
+- [ ] Every signing key that may have leaked is revoked, and the versions it signed are published again with a new key.
+- [ ] The Helm values pin container images by digest.
+- [ ] `cs_control.publish.imports.allowed_mirrors` is empty (no remote fetching), or lists only mirrors that you own.
+
+Sous always does the following, with no setting: it computes the SHA-256 of every published bundle, verifies it when the invoker reads the bundle from storage, and stores an SBOM for every version.
 
 ### 8. Observability and audit controls
 
-- [ ] Metrics expose error rate, refusals, queue lag, inflight, and retry/DLQ counters.
-- [ ] Logs include `request_id` and `activation_id` for correlation.
-- [ ] The `traceparent` of an HTTP request is recorded in the trigger of its activation.
-- [ ] `server.tracing.tenant_topics` is off, the default, unless the consumers of the tenants' topics may see the trace IDs of the invocations that publish to them.
-- [ ] Audit events are routed to a long-retention sink (a SIEM webhook, or the codeq topic with a consumer that stores the events) — not just stdout.
-- [ ] Audit events carry actor `sub`, action, resource, and outcome.
-- [ ] Burn-rate alerts from `deploy/observability/alerts.rules.yaml` are loaded into Prometheus.
-- [ ] Each alert's `runbook_url` annotation points at an operator-owned runbook.
+- [ ] You collect the metrics of errors, refusals, queue lag, running invocations, retries and dead letters.
+- [ ] Logs include `request_id` and `activation_id`.
+- [ ] The `traceparent` of an HTTP request is recorded in its activation's trigger.
+- [ ] `server.tracing.tenant_topics` is off (the default), unless consumers of the tenants' topics may see the trace IDs of the invocations that publish to them.
+- [ ] Audit events go to a sink with long retention (a SIEM webhook, or the `codeq` topic with a consumer that stores them), not only to stdout.
+- [ ] Audit events carry the actor's `sub`, the action, the resource and the outcome.
+- [ ] Prometheus loads the burn-rate alerts of `deploy/observability/alerts.rules.yaml`.
+- [ ] Each alert's `runbook_url` points at a runbook that you own.
 
-## Cross-references
+## Next steps
 
-- [Operators Configuration Reference](Operators-Configuration-Reference) — the YAML knobs that gate the controls on this page.
-- [Operators Runbooks](Operators-Runbooks) — incident playbooks for security events (signing-key compromise, audit-sink drop).
-- [Operators Observability](Operators-Observability) — the signals that surface security failures (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_AUTHZ_RESOURCE_MISMATCH`).
-- [Tikti IAM](Enabled-Services-Tikti-IAM) — authentication and authorization.
-- [Vault Secrets](Enabled-Services-Vault-Secrets) — production secret provider.
-- [Signing and SBOM](Managing-Functions-Signing-and-SBOM) — Ed25519 signing and CycloneDX SBOM generation.
-- [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) — long-term audit retention.
-- `internal/runtime/egress/policy.go` — egress matcher implementation.
-- `internal/runtime/runner.go` — private-IP block list.
+- [Runbooks](Operators-Runbooks): what to do when a signing key leaks or the audit sink drops events.
+- [Observability](Operators-Observability): the signals behind `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED` and `CS_AUTHZ_RESOURCE_MISMATCH`.
+- [Configuration Reference](Operators-Configuration-Reference): every setting this page names.
+- [Tikti IAM](Enabled-Services-Tikti-IAM): actions, roles and keys.
