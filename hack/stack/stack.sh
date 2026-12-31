@@ -150,7 +150,19 @@ free_port() { # free_port <port> <name>: a process we did not start must not ans
   if (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; then die "port $1 is in use by another process, $2 cannot start"; fi
 }
 wait_for() { # wait_for <name> <url>
-  for _ in $(seq 1 "$WAIT_TRIES"); do curl -fsS -o /dev/null "$2" 2>/dev/null && return; sleep 0.1; done
+  local said
+  for _ in $(seq 1 "$WAIT_TRIES"); do
+    curl -fsS -o /dev/null "$2" 2>/dev/null && return
+    # A service that stopped says why in the last line of its log. codeQ
+    # opens only data of the format of its own release, and stops on what
+    # another release stored: the stack keeps nothing worth converting.
+    if [ -f "$RUN/$1.pid" ] && ! alive "$1"; then
+      said="$(tail -n 1 "$RUN/$1.log" 2>/dev/null)"
+      case "$said" in *"data format"*) said="$said. This stack holds what another release of $1 stored: run '$0 reset' and then '$0 up'" ;; esac
+      die "$1 stopped while it started: $said"
+    fi
+    sleep 0.1
+  done
   die "$1 did not become ready at $2"
 }
 
@@ -511,8 +523,9 @@ down() {
     if alive "$svc"; then
       kill "$(cat "$RUN/$svc.pid")" 2>/dev/null || true
       # Wait for it to exit, or the next `up` can reach the old process.
-      # codeQ gives its open long-polls 10 s.
-      for _ in $(seq 1 200); do alive "$svc" || break; sleep 0.1; done
+      # codeQ answers its waiting claims at once and then takes at most its
+      # shutdown.gracePeriodSeconds, 30 s, to stop.
+      for _ in $(seq 1 400); do alive "$svc" || break; sleep 0.1; done
       if alive "$svc"; then kill -9 "$(cat "$RUN/$svc.pid")" 2>/dev/null || true; fi
     fi
     rm -f "$RUN/$svc.pid"

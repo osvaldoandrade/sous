@@ -109,6 +109,9 @@ services:
     volumes:
       - stack:/stack:ro
       - codeq:/var/lib/codeq/pebble
+    # codeQ takes up to its shutdown.gracePeriodSeconds, 30 s, to stop, and
+    # asks whoever stops it to wait a little longer than that.
+    stop_grace_period: 40s
     depends_on:
       tikti:
         condition: service_healthy
