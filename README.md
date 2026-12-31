@@ -1,97 +1,85 @@
 # Sous
 
-Sous is a serverless functions runtime. You publish a JavaScript, Python
-or WebAssembly function with the `cs` CLI and call it over HTTP, on a
-schedule, from a codeQ queue or as a Cadence activity.
+Sous runs your functions. Write one in JavaScript, Python or WebAssembly,
+publish it with the `cs` CLI, and call it over HTTP, on a schedule, from a
+queue or as a Cadence activity.
 
-- **Versioned and recorded.** Versions are immutable, and aliases move
-  between them. Every call is recorded with its logs.
-- **Limited.** Each function runs in a process of its own, within its
-  memory, time and output limits. It reaches the key-value store, queues and
-  hosts only as its manifest allows.
-- **No fake modes.** Sous runs with three services, locally as in
-  production: [Tikti](https://github.com/osvaldoandrade/tikti) for identity,
-  [CefasDB](https://github.com/CefasDB/cefasdb-core) for state and
-  [codeQ](https://github.com/osvaldoandrade/codeq) for queues.
+```js
+// function.js
+export default function hello(event, ctx) {
+  const name = event.name || "world";
+  return {
+    statusCode: 200,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: `hello, ${name}` }),
+  };
+}
+```
 
-## Quickstart
+- **Versioned.** Each publish creates an immutable version. An alias such as
+  `prod` points at the one in use; move it to promote or roll back.
+- **Limited.** A function runs in its own process, with the time, memory and
+  access that its `manifest.json` gives it.
+- **Recorded.** Sous keeps the result and the log of every call.
 
-With Docker and Go:
+## Try it
+
+You need Docker and Go.
 
 ```bash
 git clone https://github.com/osvaldoandrade/sous.git && cd sous
 make quickstart
 ```
 
-This builds and starts Tikti, CefasDB, codeQ and Sous in Docker Compose. It
-logs `bin/cs` in as a development tenant, then publishes and invokes
-[examples/hello](examples/hello). The first run builds every image and takes
-several minutes. Then:
+This starts Sous and the three services it runs with
+([Tikti](https://github.com/osvaldoandrade/tikti) for identity,
+[CefasDB](https://github.com/CefasDB/cefasdb-core) for state,
+[codeQ](https://github.com/osvaldoandrade/codeq) for queues), then publishes
+and calls [examples/hello](examples/hello). The first run takes several
+minutes.
+
+Now write your own:
 
 ```bash
-bin/cs --help                  # every command; each one takes -o json, yaml or table
-bin/cs fn init myfn            # a new function from a template
-bin/cs fn test myfn            # run it on this machine
-make compose-down              # stop
+bin/cs fn init myfn      # a new function from a template
+bin/cs fn test myfn      # run it on this machine, without the server
+bin/cs fn deploy myfn --alias prod \
+  --invoke-http-roles cs:function:invoke:api,cs:function:invoke:http
+bin/cs invoke myfn@prod  # call the published version; prints the ID of the call
+bin/cs logs <id>         # the log of that call
+make compose-down        # stop everything
 ```
-
-[examples/](examples) has more functions to publish, and
-[CONTRIBUTING.md](CONTRIBUTING.md) shows how to run the same services
-without Docker.
 
 ## Install the CLI
 
-- **Release:** download `cs-<os>-<arch>` from the
+- **npm:** `npm install -g @osvaldoandrade/cs`
+- **Binary:** `cs-<os>-<arch>` from the
   [latest release](https://github.com/osvaldoandrade/sous/releases/latest)
-  and check it against `SHA256SUMS.txt`.
-- **npm:** `npm install -g @osvaldoandrade/cs` downloads the binary of the
-  matching release.
-- **From source,** with `git` and `go`:
+- **Source:** `curl -fsSL https://raw.githubusercontent.com/osvaldoandrade/sous/main/install.sh | sh`
 
-  ```bash
-  curl -fsSL https://raw.githubusercontent.com/osvaldoandrade/sous/main/install.sh | sh
-  ```
-
-`cs auth login` takes a Tikti API key of your tenant. See
-[CLI](wiki/Developers-CLI.md).
+Then log in with a Tikti API key of your tenant: `cs auth login`.
 
 ## Run the server
 
-`cs-server` is one binary, and `--roles` chooses what a process does:
-
-- `control`: the API that publishes and manages functions, on `:8080`;
-- `gateway`: HTTP calls to functions, on `:8081`;
-- `invoker`: runs the functions;
-- `cadence`: polls Cadence for activities.
-
-The default is the first three in one process. Each release publishes the
-binary and the image `ghcr.io/osvaldoandrade/sous/cs-server`.
-[deploy/helm/code-sous](deploy/helm/code-sous) runs it on Kubernetes, and
+`cs-server` is one binary, published with each release as a download and as
+the image `ghcr.io/osvaldoandrade/sous/cs-server`. Its Helm chart is in
+[deploy/helm/code-sous](deploy/helm/code-sous), and
 [config.example.yaml](config.example.yaml) shows every setting. Start with
-[Architecture](wiki/Operators-Architecture.md) and
-[Configuration Reference](wiki/Operators-Configuration-Reference.md).
+[Architecture](wiki/Operators-Architecture.md).
 
 ## Documentation
 
-The [wiki](https://github.com/osvaldoandrade/sous/wiki) is the manual. Its
-source is [wiki/](wiki/Home.md), and `make test` checks it like code.
+The [wiki](https://github.com/osvaldoandrade/sous/wiki) is the manual; its
+source is in [wiki/](wiki/Home.md).
 
-- [Getting Started](wiki/Developers-Getting-Started.md)
-- Functions in [JavaScript](wiki/Creating-Functions-JavaScript.md),
-  [Python](wiki/Creating-Functions-Python.md) and
-  [WebAssembly](wiki/Creating-Functions-WebAssembly.md). The types of what a
-  function receives are in [internal/runtime/types](internal/runtime/types).
-- [REST API](wiki/Developers-REST-API.md). The server also serves its
-  OpenAPI document at `/v1/openapi.json`.
-- [Security](wiki/Operators-Security.md): what Sous promises and what it
-  does not.
+| To | Read |
+|---|---|
+| Publish your first function | [Getting Started](wiki/Developers-Getting-Started.md) |
+| Write functions | [JavaScript](wiki/Creating-Functions-JavaScript.md), [Python](wiki/Creating-Functions-Python.md), [WebAssembly](wiki/Creating-Functions-WebAssembly.md) |
+| Use the CLI, the API and the SDKs | [CLI](wiki/Developers-CLI.md), [REST API](wiki/Developers-REST-API.md), [Clients](wiki/Developers-Clients.md) |
+| Run Sous in production | [Configuration](wiki/Operators-Configuration-Reference.md), [Security](wiki/Operators-Security.md) |
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the
-[code of conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately, as
-[SECURITY.md](SECURITY.md) explains.
-
-## License
-
-[MIT](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately, as
+[SECURITY.md](SECURITY.md) explains. Licensed under [MIT](LICENSE).
