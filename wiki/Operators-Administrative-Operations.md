@@ -210,8 +210,10 @@ The commands assume that CefasDB is the StatefulSet `cefasdb` in the namespace `
 3. Replace its data directory with the backup. When the directory is on a persistent volume, a one-shot job usually copies the backup into it.
 4. Start CefasDB with the same options as before, `-fsync` included.
 5. Scale each Deployment to its replica count, and wait until `/readyz` returns `200`.
-6. Read a few functions and their aliases, and call one function.
-7. Publish again the versions that were published after the backup, before you move traffic back.
+6. Revoke again the signing keys that were revoked after the backup: the restored records have them as valid. Find them as `tenant.signing_key.revoke` in the events your [audit sink](Enabled-Services-ledgerDB-Audit#choose-a-sink) received: the history that `cs audit` reads is in CefasDB and went back too. See [Revoke a key](Managing-Functions-Signing-and-SBOM#revoke-a-key).
+7. Apply again what else you tightened after the backup, such as an egress policy or a deleted function.
+8. Read a few functions and their aliases, and call one function.
+9. Publish again the versions that were published after the backup, before you move traffic back.
 
 Schedules follow the restored records. Within a minute of its start, the control plane removes from codeQ the rules of schedules created after the backup, and registers again those of schedules deleted after it.
 
