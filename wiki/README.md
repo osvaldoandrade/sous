@@ -28,6 +28,34 @@ repository:
 ./wiki/publish.sh myorg/sous-staging
 ```
 
+## Writing a page
+
+The wiki teaches. A reader who has never seen Sous should understand a page
+on the first read and be able to act on it.
+
+- **Say only what the code does.** Check commands, flags, settings, error
+  codes, limits and defaults against the code, and run the steps of a guide
+  before you publish it. `make test` checks links, `cs` commands and the
+  identifiers a page names.
+- **Address the reader as "you".** Present tense, active voice, one idea per
+  sentence. Use the imperative for steps: "Run", "Create".
+- **Use ordinary words:** "returns", "fails with", "permanently", "retries",
+  "dead-letter queue", "asynchronous".
+- **Open with what the page is for,** in two or three sentences. Then show
+  the smallest working example before the full reference.
+- **Tasks are numbered steps:** the action, the command, what the reader
+  should see.
+- **Reference is a table:** field or flag, type, default, meaning.
+  Troubleshooting is a table too: symptom, cause, fix.
+- **Say each thing once.** Link to the page that owns a topic instead of
+  explaining it again.
+- **Define a term where a page first uses it,** and use the same word after
+  that. The [Glossary](Reference-Glossary.md) has them all.
+- **One paragraph is one line of the file.** Paragraphs have at most four
+  sentences.
+- **Other pages link to headings.** Before you rename a heading, search the
+  repository for its anchor.
+
 ## Page conventions
 
 Page filenames map directly to wiki URL slugs. Cross-page links use the bare

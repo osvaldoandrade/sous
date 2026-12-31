@@ -1,16 +1,3 @@
-Sous is developed in the open at
-[github.com/osvaldoandrade/sous](https://github.com/osvaldoandrade/sous).
-The repository contains the server (`cs-server`, whose roles are the
-control plane, the HTTP gateway, the invoker, and the Cadence poller),
-the `cs` CLI, and the runtime adapters in a single Go module, along with
-the Helm chart for Kubernetes and the local stack described in the
-operator guides. Refer to the repository for the active
-license terms, the issue tracker, the release notes, and the source for
-each role, runtime, and client described in these pages.
+Sous is developed at [github.com/osvaldoandrade/sous](https://github.com/osvaldoandrade/sous). The repository holds the server (`cs-server`), the `cs` CLI, the runtimes, the Helm chart and the local stack, along with the license, the issues and the release notes.
 
-This documentation is generated from the project's wiki source. Pages
-live as Markdown files under `wiki/` in the main repository and are
-published through the script described in
-[Contributors Resources](Contributors-Resources); corrections,
-clarifications, and new sample applications are accepted as pull
-requests against that directory.
+These pages are the Markdown files under `wiki/` in that repository. To correct or add a page, open a pull request against that directory. [Contributors: Resources](Contributors-Resources) explains how the wiki is published.
